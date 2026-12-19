@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=MapIO display mode
+Comment=Start MapIO full screen in view-only rotation mode
+# Installed by the .deb but OFF: Hidden=true makes desktop sessions ignore it.
+# To turn it on for one user, copy it and delete the Hidden line:
+#   mkdir -p ~/.config/autostart
+#   cp /usr/share/mapio/autostart/mapio-display.desktop ~/.config/autostart/
+#   sed -i '/^Hidden=true/d' ~/.config/autostart/mapio-display.desktop
+# See packaging/linux/README.md, "Linux host display mode".
+Hidden=true
+Exec=env MAPIO_DISPLAY_MODE=1 /usr/bin/mapio
+Terminal=false
+Categories=Utility;

@@ -1,0 +1,157 @@
+{
+  "target": "nvme0n1",
+  "os": "linux",
+  "controller": "nvme0",
+  "namespace_name": "nvme0n1",
+  "identify": {
+    "vid": 6535,
+    "ssvid": 6535,
+    "serial": "FIXTURE-SERIAL-02",
+    "model": "Example NVMe SSD B",
+    "firmware": "FWTEST02",
+    "ieee_oui": [
+      0,
+      0,
+      0
+    ],
+    "cntlid": 1,
+    "ver": 66560,
+    "ctratt": 2,
+    "oacs": 23,
+    "acl": 3,
+    "aerl": 3,
+    "frmw": 18,
+    "lpa": 8,
+    "elpe": 62,
+    "npss": 4,
+    "apsta": 1,
+    "wctemp": 357,
+    "cctemp": 362,
+    "hmpre": 0,
+    "hmmin": 0,
+    "tnvmcap": 2000398934016,
+    "sanicap": 0,
+    "nn": 1,
+    "oncs": 93,
+    "fna": 0,
+    "vwc": 7
+  },
+  "active_namespaces": [
+    1
+  ],
+  "namespace_id": 1,
+  "namespace": {
+    "nsze": 3907029168,
+    "ncap": 3907029168,
+    "nuse": 3907029168,
+    "nsfeat": 0,
+    "nlbaf": 1,
+    "flbas": 0,
+    "dlfeat": 9,
+    "lbaf": [
+      {
+        "ms": 0,
+        "lbads": 9,
+        "rp": 2
+      },
+      {
+        "ms": 0,
+        "lbads": 12,
+        "rp": 1
+      }
+    ]
+  },
+  "smart": {
+    "critical_warning": 0,
+    "composite_temp_k": 300,
+    "available_spare": 100,
+    "available_spare_threshold": 5,
+    "percentage_used": 2,
+    "endurance_group_critical_warning": 0,
+    "data_units_read": 1669330021,
+    "data_units_written": 46300161,
+    "host_read_commands": 26177283456,
+    "host_write_commands": 632647087,
+    "controller_busy_time": 2353,
+    "power_cycles": 12,
+    "power_on_hours": 372,
+    "unsafe_shutdowns": 0,
+    "media_errors": 0,
+    "error_log_entries": 386,
+    "warning_temp_time_min": 0,
+    "critical_temp_time_min": 0,
+    "temp_sensors": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "tmt1_count": 0,
+    "tmt2_count": 0,
+    "tmt1_total_s": 10,
+    "tmt2_total_s": 0
+  },
+  "family": {
+    "vendor": "Phison",
+    "controller": null,
+    "basis": "PCI VID 0x1987"
+  },
+  "sysfs_ctrl": {
+    "name": "nvme0",
+    "transport": {
+      "Value": "pcie"
+    },
+    "state": {
+      "Value": "live"
+    },
+    "cntlid": {
+      "Value": 1
+    },
+    "queue_count": {
+      "Value": 23
+    },
+    "sqsize": {
+      "Value": 1023
+    },
+    "model": {
+      "Value": "Example NVMe SSD B"
+    },
+    "serial": {
+      "Value": "FIXTURE-SERIAL-02"
+    },
+    "firmware_rev": {
+      "Value": "FWTEST02"
+    },
+    "hmb": {
+      "Unknown": "missing file: /sys/class/nvme/nvme0/hmb"
+    }
+  },
+  "sysfs_queue": {
+    "discard_granularity": {
+      "Value": 512
+    },
+    "discard_max_bytes": {
+      "Value": 2199023255040
+    },
+    "logical_block_size": {
+      "Value": 512
+    },
+    "rotational": {
+      "Value": 0
+    }
+  },
+  "errors": {
+    "apst": "Get Features 0x0c not decoded on Linux: completion dword 0 is not returned by the admin path",
+    "encryption_audit": "not read: TCG Level 0 discovery is not part of the drive snapshot",
+    "hmb": "Get Features 0x0d not decoded on Linux: completion dword 0 is not returned by the admin path",
+    "lock_blockers": "not read: holder scan runs on demand, not in a drive snapshot",
+    "power_mgmt": "Get Features 0x02 not decoded on Linux: completion dword 0 is not returned by the admin path",
+    "serial_guard": "not run: a guard for a raw run, not a reading",
+    "trim_caps": "not read: needs the mount table and fstrim state, which the snapshot does not collect",
+    "usb_bridge": "not read: no USB parent walk in the snapshot"
+  }
+}

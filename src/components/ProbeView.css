@@ -1,0 +1,98 @@
+/* Drive probe cards. Wrap, never scroll: no overflow on these boxes, no scrollbar styling. */
+.probe-view {
+  --probe-fg: #1b1f24;
+  --probe-muted: #5b6470;
+  --probe-card: #f5f7fa;
+  --probe-rule: #d8dee6;
+  color: var(--probe-fg);
+  padding: 0 var(--sp-4);
+  box-sizing: border-box;
+  max-width: 100%;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .probe-view {
+    --probe-fg: #e6ebf0;
+    --probe-muted: #9aa6b2;
+    --probe-card: #1d242c;
+    --probe-rule: #34404c;
+  }
+}
+:root[data-theme="dark"] .probe-view {
+  --probe-fg: #e6ebf0;
+  --probe-muted: #9aa6b2;
+  --probe-card: #1d242c;
+  --probe-rule: #34404c;
+}
+.probe-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2) var(--sp-3);
+  margin: var(--sp-3) 0;
+}
+.probe-head h2 { margin: 0; font-size: var(--fs-xl); }
+.probe-ident { font-weight: 600; overflow-wrap: anywhere; }
+.probe-selected { color: var(--probe-muted); font-size: var(--fs-base); overflow-wrap: anywhere; }
+.probe-read { margin-left: auto; }
+.probe-empty { color: var(--probe-muted); }
+/* The Not read card spans the whole grid: name on the left, reason on the right, on one line where it fits. */
+.probe-card-wide { grid-column: 1 / -1; }
+.probe-card-wide .probe-row { grid-template-columns: minmax(0, 16rem) minmax(0, 1fr); }
+.probe-card-wide .probe-row dd { text-align: left; }
+@media (max-width: 640px) {
+  .probe-card-wide .probe-row { grid-template-columns: minmax(0, 1fr); }
+}
+.probe-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  gap: var(--sp-3);
+}
+.probe-card {
+  background: var(--probe-card);
+  border: 1px solid var(--probe-rule);
+  border-radius: 8px;
+  padding: var(--sp-3);
+  min-width: 0;
+}
+.probe-card h3 { margin: 0 0 var(--sp-2); font-size: var(--fs-lg); }
+.probe-card dl { margin: 0; }
+.probe-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: var(--sp-2);
+  padding: var(--sp-1) 0;
+  border-top: 1px solid var(--probe-rule);
+}
+.probe-row:first-child { border-top: 0; }
+.probe-row dt { color: var(--probe-muted); }
+.probe-row dd { margin: 0; overflow-wrap: anywhere; text-align: right; font-variant-numeric: tabular-nums; }
+
+.probe-compare .probe-smart { width: 100%; border-collapse: collapse; margin: var(--sp-2) 0 var(--sp-4); font-size: var(--fs-base); }
+.probe-compare .probe-smart th,
+.probe-compare .probe-smart td { text-align: left; padding: var(--sp-1) var(--sp-2); border-bottom: 1px solid var(--line, #2a3340); overflow-wrap: anywhere; }
+.probe-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: var(--sp-3); }
+.probe-side h3 { margin: 0 0 var(--sp-2); }
+.probe-purge-guard { margin: var(--sp-4) var(--sp-4) var(--sp-2); padding: var(--sp-3) var(--sp-4); border: 1px solid var(--probe-rule, #34404c); border-radius: 8px; background: var(--probe-card, rgba(255,255,255,0.03)); }
+.probe-purge-guard summary { cursor: pointer; font-weight: 600; font-size: var(--fs-lg); }
+.probe-purge-body { display: flex; flex-direction: column; gap: var(--sp-3); margin-top: var(--sp-3); font-size: var(--fs-base); }
+.probe-purge-warn { margin: 0; color: var(--probe-muted, #9aa6b2); line-height: 1.45; overflow-wrap: anywhere; }
+.probe-purge-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: var(--sp-3); }
+.probe-purge-grid label { display: flex; flex-direction: column; justify-content: space-between; gap: var(--sp-1); font-size: var(--fs-base); }
+.probe-purge-label { display: block; }
+.probe-purge-slide input[type="range"] { width: 100%; margin: 0; accent-color: var(--accent); }
+.probe-purge-slide input[type="range"]:disabled { opacity: 0.5; }
+.probe-purge-steps { margin: 0; color: var(--probe-muted, #9aa6b2); font-size: var(--fs-base); }
+.probe-purge-checks { display: flex; flex-wrap: wrap; gap: var(--sp-3); align-items: center; justify-content: space-between; }
+.probe-purge-checkboxes { display: flex; flex-wrap: wrap; gap: var(--sp-3); align-items: center; }
+.probe-purge-checks label { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-base); }
+.probe-purge-result { padding: var(--sp-2) var(--sp-3); border-radius: 6px; border: 1px solid var(--probe-rule, #34404c); overflow-wrap: anywhere; }
+.probe-purge-result.ok { border-color: #2ecc71; }
+.probe-purge-result.blocked { border-color: #e67e22; }
+.probe-purge-cmd { margin-top: var(--sp-1); font-family: monospace; font-size: var(--fs-base); }
+/* The Phison result sits on the probe row lanes (label column, value column) with no default dl margins; the raw hex wraps inside its box. */
+.probe-phison-result { margin: 0; display: grid; grid-template-columns: minmax(0, 16rem) minmax(0, 1fr); gap: var(--sp-2); }
+.probe-phison-result dt { color: var(--probe-muted); }
+.probe-phison-result dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.probe-phison-hex { display: block; overflow-wrap: anywhere; font-family: monospace; font-size: var(--fs-base); }
+/* The read button sits in the panel's left lane with the opt-in above it, not pushed to the right edge. */
+.probe-purge-body .probe-read { margin-left: 0; align-self: flex-start; }

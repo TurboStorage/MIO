@@ -1,0 +1,59 @@
+[Unit]
+Description=MapIO file activity collector (privileged eBPF helper)
+Documentation=https://github.com/TurboStorage
+After=local-fs.target
+
+[Service]
+Type=simple
+# Group=mapio makes /run/mapio root:mapio, so members of the mapio group (and only they) can reach the socket.
+# postinst creates the group before the service is enabled.
+User=root
+Group=mapio
+ExecStart=/usr/libexec/mapio/mapio-collector --socket /run/mapio/collector.sock --group mapio
+Restart=on-failure
+RestartSec=2
+# Exit status 78 = configuration error: the source the helper was asked for is not available. With the default
+# `--source auto` that means none is: no CO-RE object, no bpftrace at /usr/bin or /usr/sbin that attaches, and fanotify
+# refused. Restarting cannot fix that. Hosts without working eBPF/bpftrace can add fanotify; see packaging/linux/README.md.
+RestartPreventExitStatus=78
+RuntimeDirectory=mapio
+RuntimeDirectoryMode=0750
+# The one writable folder under ProtectSystem=strict: each desktop's overflow queue spills here (owner-only, it holds
+# other users' file paths). Without it every connection fails to open its spill file and is dropped.
+StateDirectory=mapio/collector-spill
+StateDirectoryMode=0700
+UMask=0077
+
+# Capabilities. The helper runs as root only to trace; everything else is dropped.
+#   CAP_BPF, CAP_PERFMON   load the CO-RE (or bpftrace) programs and attach tracepoints (kernel 5.8 and newer)
+#   CAP_SYS_RESOURCE       lift the locked-memory limit for BPF maps
+#   CAP_SYS_PTRACE         readlink /proc/PID/fd/N of other users' processes (the helper resolves the file paths itself)
+#   CAP_DAC_READ_SEARCH    stat the files those links point to, wherever they live
+# Kernels older than 5.8 have no CAP_BPF/CAP_PERFMON: add CAP_SYS_ADMIN there. Verified with `source core` on Ubuntu 26.04,
+# kernel 7.0: this set under ProtectSystem=strict loads and attaches the CO-RE object and resolves other users' paths
+# (scripts/linux/collector-verify.py). Each capability was not removed one by one to prove it is needed. If a source
+# reports EPERM, `journalctl -u mapio-collector` names it.
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+AmbientCapabilities=
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=no
+ProtectSystem=strict
+# Block latency and size (CAP-04-014): the collector makes its own tracefs instance (instances/mapio, never the global
+# settings) and removes it when tracing stops. ProtectSystem=strict makes /sys read-only, so the tracefs mounts are opened
+# for writing here. The `-` makes a missing mount fine. Not yet run on a host with this unit.
+ReadWritePaths=-/sys/kernel/tracing -/sys/kernel/debug/tracing
+ProtectHome=read-only
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

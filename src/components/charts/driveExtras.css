@@ -1,0 +1,23 @@
+/* Drive extras (DriveExtrasViews.tsx). No sideways scroll anywhere (app rule): tables wrap, the lane strip scales. */
+.dx-views { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; overflow-x: hidden; }
+.dx-section { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.dx-section h4 { margin: var(--sp-1) 0 0; font-size: var(--fs-lg); }
+.dx-section h5 { margin: var(--sp-2) 0 0; font-size: var(--fs-sm); color: var(--muted); font-weight: 600; }
+.dx-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--fs-sm); }
+.dx-table th, .dx-table td { padding: var(--sp-1) var(--sp-2); border-bottom: 1px solid var(--line, rgba(255,255,255,0.12)); text-align: left; overflow-wrap: anywhere; vertical-align: top; }
+.dx-table th { color: var(--muted); font-weight: 600; }
+.dx-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--sp-2); }
+.dx-card { border: 1px solid var(--line, rgba(255,255,255,0.12)); border-radius: var(--r-sm, 4px); padding: var(--sp-2) var(--sp-2); min-width: 0; }
+.dx-card h5 { margin: 0 0 var(--sp-1); }
+.dx-card dl { margin: 0; display: flex; flex-direction: column; gap: var(--sp-1); font-size: var(--fs-sm); }
+.dx-card dl div { display: flex; gap: var(--sp-2); justify-content: space-between; }
+.dx-card dt { color: var(--muted); }
+.dx-card dd { margin: 0; text-align: right; overflow-wrap: anywhere; color: var(--text); }
+.dx-lanes { width: 100%; height: auto; display: block; }
+.dx-lane { fill: var(--line, rgba(255,255,255,0.12)); }
+.dx-lane-gap { fill: none; stroke: var(--line, rgba(255,255,255,0.12)); stroke-dasharray: 4 4; }
+.dx-hit { fill: #e11d48; }
+.dx-lane-list { margin: 0; padding-left: var(--sp-4); font-size: var(--fs-sm); color: var(--muted); }
+.dx-lane-list b { color: var(--text); font-weight: 600; }
+.dx-bad { color: #fb7185; }
+.dx-dim { color: var(--muted); }

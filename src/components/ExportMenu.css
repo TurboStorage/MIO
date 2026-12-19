@@ -1,0 +1,62 @@
+/* Export menu for a view. The trigger is an ordinary .btn in its lane; the menu is inset 4 px on every side with one 2 px
+   gap between items. The error note floats so it never changes the lane's height. */
+.xm-root {
+  position: relative;
+  display: inline-flex;
+}
+.xm-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.xm-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 20;
+  min-width: 220px;
+  padding: var(--sp-1);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--glass-strong);
+}
+.xm-menu button {
+  text-align: left;
+  padding: var(--sp-2) var(--sp-3);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.xm-menu button:hover:not(:disabled),
+.xm-menu button:focus-visible {
+  background: var(--btn-hover);
+}
+.xm-menu button:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.xm-note {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 20;
+  max-width: 360px;
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--glass-strong);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+/* The export anchor only carries the menu into the title row; it adds no box of its own. */
+.cx-anchor {
+  display: contents;
+}

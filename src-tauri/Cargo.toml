@@ -1,0 +1,125 @@
+[package]
+name = "mapio"
+version = "0.1.1"
+description = "Live drive I/O heat map"
+license = "MIT"
+edition = "2021"
+rust-version = "1.89"
+default-run = "mapio"
+
+[lib]
+name = "mapio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "mapio"
+path = "src/main.rs"
+required-features = ["gui"]
+
+[[bin]]
+name = "mapio-bench"
+path = "src/bin/mapio_bench.rs"
+required-features = []
+
+[[bin]]
+name = "parity-harness"
+path = "src/bin/parity_harness.rs"
+required-features = []
+
+[[bin]]
+name = "mapio-collector"
+path = "src/bin/mapio_collector.rs"
+required-features = []
+
+[features]
+default = ["gui", "dstorage"]
+dstorage = []
+# Test-only: lets the UI test harness drive MapIO through a ui-cmd.txt file. Never part of a shipped build.
+ui-test-hook = []
+gui = [
+  "dep:tauri",
+  "dep:tauri-plugin-opener",
+  "dep:tauri-plugin-notification",
+  "dep:tauri-plugin-dialog",
+  "dep:tauri-plugin-single-instance",
+  "dep:rusqlite",
+  "dep:png",
+  "dep:base64",
+  "dep:reqwest",
+  "dep:tokio",
+  "dep:getrandom",
+]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"], optional = true }
+tauri-plugin-opener = { version = "2", optional = true }
+tauri-plugin-notification = { version = "2", optional = true }
+tauri-plugin-dialog = { version = "2.9.0", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+rusqlite = { version = "0.43", features = ["bundled"], optional = true }
+png = { version = "0.17", optional = true }
+base64 = { version = "0.22", optional = true }
+sha2 = "0.10"
+zstd = "0.13"
+memmap2 = "0.9.12"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls", "stream"], optional = true }
+tokio = { version = "1", features = ["macros", "rt", "time"], optional = true }
+getrandom = { version = "0.2", optional = true }
+zip = { version = "9.8.0", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+crossbeam-channel = "0.5"
+rusqlite = { version = "0.43", features = ["bundled"] }
+getrandom = "0.2"
+proptest = "1.12.0"
+
+[target.'cfg(windows)'.dependencies]
+ferrisetw = "1.2"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.58"
+features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_Storage_IscsiDisc",
+  "Win32_System_Threading",
+  "Win32_System_JobObjects",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_ProcessStatus",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_System_Com",
+  "Win32_System_IO",
+  "Win32_System_Ioctl",
+  "Win32_System_Registry",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Performance",
+  "Win32_System_SystemInformation",
+  "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Devices_Properties",
+  "Win32_Graphics_Imaging",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D12",
+  "Win32_System_LibraryLoader",
+]
+
+[target.'cfg(unix)'.dependencies]
+io-uring = "0.7"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

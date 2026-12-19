@@ -1,0 +1,50 @@
+/* Compare view (CompareView.tsx). Colors come from the app's theme variables; nothing here scrolls sideways. */
+.cmp { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.cmp * { min-width: 0; }
+.cmp-empty-state { display: grid; gap: var(--sp-3); min-height: 210px; padding: var(--sp-4); border: 1px solid var(--line); border-radius: var(--r-md); background: color-mix(in srgb, var(--accent) 5%, var(--panel)); }
+.cmp-empty-intro { display: grid; gap: var(--sp-1); }
+.cmp-empty-intro strong { font-size: var(--fs-lg); color: var(--text); }
+.cmp-empty-intro span { max-width: 760px; color: var(--muted); font-size: var(--fs-xs); line-height: 1.4; }
+.cmp-empty-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2); }
+.cmp-empty-cards > div { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--panel); }
+.cmp-empty-cards b { font-size: var(--fs-xs); }
+.cmp-empty-cards span { color: var(--muted); font-size: var(--fs-xs); line-height: 1.4; }
+@media (max-width: 1050px) { .cmp-empty-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 620px) { .cmp-empty-cards { grid-template-columns: minmax(0, 1fr); } }
+.cmp-pickers { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); align-items: flex-end; }
+.cmp-pickers label { display: flex; flex-direction: column; gap: var(--sp-1); font-size: var(--fs-sm); color: var(--muted); max-width: 100%; }
+.cmp-pickers label.cmp-check { flex-direction: row; align-items: center; gap: var(--sp-2); padding-bottom: var(--sp-2); }
+.cmp-pickers select, .cmp-pickers input[type="date"] { max-width: 100%; }
+.cmp-pickers select { width: min(34ch, 100%); }
+.cmp-h { font-weight: 600; margin-top: var(--sp-1); }
+.cmp-chart { width: 100%; }
+.cmp-chart svg { display: block; width: 100%; height: auto; }
+.cmp-axis { stroke: var(--line-strong); stroke-width: 1; fill: none; }
+.cmp-grid { stroke: var(--line); stroke-width: 1; }
+.cmp-tick { fill: var(--muted); font-size: var(--fs-xs); font-family: var(--font-mono); }
+.cmp-title { fill: var(--muted); font-size: var(--fs-xs); }
+.cmp-zone { fill: var(--accent); opacity: 0.1; }
+.cmp-legend { display: flex; flex-direction: column; gap: var(--sp-1); margin-top: var(--sp-2); font-size: var(--fs-sm); }
+.cmp-legend-item { display: flex; align-items: flex-start; gap: var(--sp-2); overflow-wrap: anywhere; }
+.cmp-legend-item svg { flex: none; width: 34px; height: 12px; margin-top: var(--sp-1); }
+.cmp-badge { display: inline-block; padding: 0 var(--sp-1); margin-left: var(--sp-1); border-radius: var(--r-pill); font-size: var(--fs-xs); line-height: 16px; border: 1px solid var(--line-strong); color: var(--muted); }
+.cmp-badge.void { border-color: var(--warn); color: var(--warn); }
+.cmp-badge.out { border-color: var(--danger); color: var(--danger-text); }
+.cmp-badge.pct { border-color: var(--accent); color: var(--accent); }
+.cmp-eligibility { display: block; max-width: 42ch; margin-top: var(--sp-1); color: var(--muted); font: var(--fs-xs)/1.35 var(--font-sans); overflow-wrap: anywhere; }
+.cmp-tool-key { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); font-size: var(--fs-sm); }
+.cmp-tool-chip { display: inline-flex; align-items: center; gap: var(--sp-1); overflow-wrap: anywhere; }
+.cmp-tool-chip i { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 2px; }
+.cmp-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--fs-sm); }
+.cmp-table th { text-align: left; font-weight: 600; color: var(--muted); padding: var(--sp-1) var(--sp-1); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; vertical-align: bottom; }
+.cmp-table td { padding: var(--sp-1) var(--sp-1); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; word-break: break-word; vertical-align: top; }
+.cmp-table tr.cmp-void td { color: var(--muted); }
+.cmp-table td.num, .cmp-table th.num { text-align: right; }
+.cmp-note { font-size: var(--fs-sm); color: var(--muted); overflow-wrap: anywhere; }
+.cmp-zone-line { font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.cmp-publication summary { cursor: pointer; color: var(--accent); }
+.cmp-publication-point { margin-top: var(--sp-2); padding-top: var(--sp-2); border-top: 1px solid var(--line); }
+.cmp-publication a { overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .cmp-table { font-size: var(--fs-xs); }
+}

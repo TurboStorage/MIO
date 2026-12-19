@@ -1,0 +1,240 @@
+{
+    "schema":  "mapio-trim-recovery/1",
+    "run_id":  "historical-example-run",
+    "experiment":  "MarkerTrim",
+    "experiment_id":  "G1",
+    "n":  "1 (exploratory, method 4.0 \"Repeats\")",
+    "host":  "example-host",
+    "created_utc":  "2026-11-30T21:34:41.3704297Z",
+    "result":  "refused or failed",
+    "stop_reason":  "Exception calling \"FileLevelTrim\" with \"4\" argument(s): \"Device does not support file-level TRIM\"",
+    "fields":  {
+                   "drive_state":  {
+                                       "value":  "trimmed_empty",
+                                       "reason":  null
+                                   },
+                   "state_method":  {
+                                        "value":  "retrim_volume",
+                                        "reason":  null
+                                    },
+                   "state_made_utc":  {
+                                          "value":  "2026-11-30T21:35:19.1574677Z",
+                                          "reason":  null
+                                      },
+                   "last_trim_utc":  {
+                                         "value":  "2026-11-30T21:35:19.1574677Z",
+                                         "reason":  null
+                                     },
+                   "trim_scope":  {
+                                      "value":  null,
+                                      "reason":  "not set by G1 (MarkerTrim)"
+                                  },
+                   "trim_space_pct":  {
+                                          "value":  null,
+                                          "reason":  "not set by G1 (MarkerTrim)"
+                                      },
+                   "trim_shape":  {
+                                      "value":  null,
+                                      "reason":  "not set by G1 (MarkerTrim)"
+                                  },
+                   "trim_bytes_fs":  {
+                                         "value":  null,
+                                         "reason":  "not set by G1 (MarkerTrim)"
+                                     },
+                   "trim_verified":  {
+                                         "value":  null,
+                                         "reason":  "not set by G1 (MarkerTrim)"
+                                     },
+                   "trim_path_validated":  {
+                                               "value":  null,
+                                               "reason":  "not set by G1 (MarkerTrim)"
+                                           },
+                   "read_probe":  {
+                                      "value":  null,
+                                      "reason":  "not set by G1 (MarkerTrim)"
+                                  },
+                   "idle_before_s":  {
+                                         "value":  60.6,
+                                         "reason":  null
+                                     },
+                   "settle_gate":  {
+                                       "value":  "quiet: ok 16s; min_idle_s: 60; start temp 29 C (limit 40, baseline + 3); waited for temperature 0 s; hot: False",
+                                       "reason":  null
+                                   },
+                   "fill_logical_pct":  {
+                                            "value":  0.011,
+                                            "reason":  null
+                                        },
+                   "nuse_blocks":  {
+                                       "value":  null,
+                                       "reason":  "not set by G1 (MarkerTrim)"
+                                   },
+                   "nsze_blocks":  {
+                                       "value":  488378646,
+                                       "reason":  null
+                                   },
+                   "nuse_honest":  {
+                                       "value":  null,
+                                       "reason":  "not set by G1 (MarkerTrim)"
+                                   },
+                   "dlfeat_raw":  {
+                                      "value":  9,
+                                      "reason":  null
+                                  },
+                   "dsm_supported":  {
+                                         "value":  true,
+                                         "reason":  null
+                                     },
+                   "host_written_since_trim_bytes":  {
+                                                         "value":  null,
+                                                         "reason":  "not set by G1 (MarkerTrim)"
+                                                     },
+                   "slc_cache_estimate_gb":  {
+                                                 "value":  null,
+                                                 "reason":  "not set by G1 (MarkerTrim)"
+                                             },
+                   "slc_profile_run":  {
+                                           "value":  null,
+                                           "reason":  "not set by G1 (MarkerTrim)"
+                                       },
+                   "temp_idle_baseline_c":  {
+                                                "value":  28,
+                                                "reason":  null
+                                            },
+                   "temp_start_c":  {
+                                        "value":  29,
+                                        "reason":  null
+                                    },
+                   "temp_end_c":  {
+                                      "value":  null,
+                                      "reason":  "not set by G1 (MarkerTrim)"
+                                  },
+                   "thermal_warn_s_delta":  {
+                                                "value":  null,
+                                                "reason":  "not set by G1 (MarkerTrim)"
+                                            },
+                   "thermal_crit_s_delta":  {
+                                                "value":  null,
+                                                "reason":  "not set by G1 (MarkerTrim)"
+                                            },
+                   "thermal_transitions_delta":  {
+                                                     "value":  null,
+                                                     "reason":  "not set by G1 (MarkerTrim)"
+                                                 },
+                   "disable_delete_notify":  {
+                                                 "value":  "NTFS DisableDeleteNotify = 0",
+                                                 "reason":  null
+                                             },
+                   "scheduled_trim":  {
+                                          "value":  "ScheduledDefrag Ready, next ",
+                                          "reason":  null
+                                      },
+                   "last_purge_utc":  {
+                                          "value":  null,
+                                          "reason":  "purge history was not recorded"
+                                      },
+                   "trim_bytes_device":  {
+                                             "value":  null,
+                                             "reason":  "no device counter on Windows"
+                                         },
+                   "erase_verified":  {
+                                          "value":  null,
+                                          "reason":  "S0 only"
+                                      },
+                   "recovered_gb":  {
+                                        "value":  null,
+                                        "reason":  "recovery-curve field (G4)"
+                                    },
+                   "host_written_since_purge_bytes":  {
+                                                          "value":  null,
+                                                          "reason":  "no Data Units Written reading at the last purge is on record"
+                                                      },
+                   "discard_mount_option":  {
+                                                "value":  null,
+                                                "reason":  "Linux field (mount option); Windows uses disable_delete_notify"
+                                            }
+               },
+    "flags":  [
+
+              ],
+    "flags_checked":  {
+                          "idle_short":  {
+                                             "raised":  false,
+                                             "note":  "idle_before_s \u003c min_idle_s (60)"
+                                         },
+                          "start_hot":  {
+                                            "raised":  false,
+                                            "note":  "temp_start_c \u003e 40"
+                                        },
+                          "state_unknown":  {
+                                                "raised":  false,
+                                                "note":  "S1 made by this run (ReTrim through the identified volume)"
+                                            },
+                          "cross_drive_pair":  {
+                                                   "raised":  false,
+                                                   "note":  "single drive"
+                                               }
+                      },
+    "extra":  {
+                  "run_name":  "",
+                  "plan":  {
+                               "experiment":  "MarkerTrim",
+                               "id":  "G1",
+                               "write_bytes":  1073741824,
+                               "file_trim_bytes":  536870912,
+                               "volume_retrims":  2,
+                               "steps":  [
+                                             "Identity gate: Get-Disk serial FIXTURE-RAW-SERIAL-01. (exactly one), model MapIO Test SSD, 2000398934016 B, GPT, not boot/system, one volume (G:), no page file, NTFS; Identify Controller serial FIXTURE-SERIAL-01 through IOCTL_STORAGE_QUERY_PROPERTY (and smartctl -i)",
+                                             "Wear ledger: Data Units Written since the campaign start + planned \u003c= 50 TB; free space \u003e= planned + 10%",
+                                             "Settle: ReTrim of G: through the identified volume (state S1, trimmed-empty), quiet gate (CPU \u003c 10% and G: \u003c 5 transfers/s for 10 s, up to 120 s), then 60 s with no host I/O, start temperature \u003c= 40 C and within 3 C of this session\u0027s first reading (one read per 60 s, up to 1800 s, else \u0027not run (hot)\u0027)",
+                                             "Identity re-read right before the first write",
+                                             "Create G:\\mapio-trim\\markers.bin (CREATE_NEW, unbuffered), set length 1 GiB, record extents (FSCTL_GET_RETRIEVAL_POINTERS); refuse a compressed, encrypted or sparse file",
+                                             "Write 1 GiB of 4 KiB marker blocks (nonce, block index, volume and disk offset), sequential, then read it all back unbuffered and verify every block",
+                                             "Identify Namespace NUSE; FSCTL_FILE_LEVEL_TRIM of the 8 even 64 MiB stripes (512 MiB) in one call; NumRangesProcessed must be 8",
+                                             "At +0 s, +5 s, +60 s: unbuffered read of all 16 stripes (even expected zeros per DLFEAT, odd intact); extents again (must be unchanged); NUSE again",
+                                             "Close and delete the file; ReTrim of G: (-Verbose saved); read-only raw read of the recorded clusters of all 16 stripes through the \\\\?\\Volume{GUID} handle (expected zeros); NUSE; log 02h byte check (within 2%)",
+                                             "Stop rules every second while writing: I/O error, temperature \u003e= 75 C, Critical Warning not 0, Media Errors above 0, log 02h unreadable (link drop), under 50 MB/s for over 30 s"
+                                         ],
+                               "duration_min_min":  4,
+                               "duration_min_max":  38,
+                               "refusals":  [
+
+                                            ]
+                           },
+                  "temp_idle_baseline_note":  "the session\u0027s first log 02h reading, before the ReTrim",
+                  "wear_ledger":  {
+                                      "start_duw":  23453978,
+                                      "now_duw":  23453978,
+                                      "used_bytes":  0,
+                                      "planned_bytes":  1073741824,
+                                      "after_bytes":  1073741824,
+                                      "percentage_used":  1
+                                  },
+                  "identity":  {
+                                   "disk_number":  1,
+                                   "get_disk_serial":  "FIXTURE-RAW-SERIAL-01.",
+                                   "identify_serial":  "FIXTURE-SERIAL-01",
+                                   "model":  "MapIO Test SSD",
+                                   "firmware":  "FWTEST01",
+                                   "eui64":  "0000000000000001",
+                                   "eui_match":  "direct",
+                                   "volume":  "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\",
+                                   "ioctl_access":  "query-only",
+                                   "lba_bytes":  4096,
+                                   "cluster_bytes":  4096,
+                                   "partition_offset":  16777216
+                               },
+                  "idle_before_note":  "measured from the end of Settle (ReTrim + quiet gate) to the first write: a lower bound of the idle since the ReTrim; log 02h reads (one per 60 s) happened in it",
+                  "retrim_total_text":  "1.81 TB",
+                  "marker_nonce_hex":  "B1C73D2B17E0D23B97D52836179C2C08",
+                  "bytes_written":  1073741824,
+                  "readback_counts":  {
+                                          "ok":  262144,
+                                          "zero":  0,
+                                          "ff":  0,
+                                          "other_marker":  0,
+                                          "other":  0
+                                      }
+              },
+    "finished_utc":  "2026-11-30T21:36:31.3666398Z"
+}

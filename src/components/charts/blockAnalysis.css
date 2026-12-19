@@ -1,0 +1,18 @@
+/* Block size, QD and latency analysis: no sideways scroll bars. Tables wrap their cells so every column fits the panel. */
+.bav { min-width: 0; max-width: 100%; }
+.bav-tabs { display: flex; gap: var(--sp-2); flex-wrap: wrap; margin: var(--sp-2) 0; }
+.bav-h { font-weight: 600; margin: var(--sp-3) 0 var(--sp-1); }
+.bav-wide { max-width: 100%; }
+.bav-table { width: 100%; border-collapse: collapse; margin-top: var(--sp-2); table-layout: fixed; }
+.bav-table th { text-align: left; font-weight: 600; color: var(--muted); padding: var(--sp-1) var(--sp-2); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; white-space: normal; }
+.bav-table td { padding: var(--sp-1) var(--sp-2); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; word-break: break-word; white-space: normal; }
+.bav-table td.bav-few { color: var(--warn); }
+.bav .axc { max-width: 100%; }
+.bav-legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-4); margin: var(--sp-2) 0; }
+.bav-key { display: inline-flex; align-items: center; gap: var(--sp-1); }
+.bav-key i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; }
+.bav-svg { display: block; width: 100%; height: auto; max-width: 100%; }
+.bav-grid { stroke: var(--line, rgba(255, 255, 255, 0.12)); stroke-width: 1; }
+.bav-axis { stroke: var(--line-strong, rgba(255, 255, 255, 0.22)); stroke-width: 1; }
+.bav-knee { stroke-width: 1.2; stroke-dasharray: 4 3; }
+.bav-tx { font-size: var(--fs-xs); fill: var(--muted, #94a3b8); font-family: var(--font-mono, monospace); }

@@ -1,0 +1,245 @@
+{
+  "target": "G:",
+  "os": "windows",
+  "disk_number": 1,
+  "identify": {
+    "vid": 6535,
+    "ssvid": 6535,
+    "serial": "FIXTURE-SERIAL-01",
+    "model": "MapIO Test SSD",
+    "firmware": "FWTEST01",
+    "ieee_oui": [
+      0,
+      0,
+      0
+    ],
+    "cntlid": 1,
+    "ver": 66560,
+    "ctratt": 2,
+    "oacs": 23,
+    "acl": 3,
+    "aerl": 3,
+    "frmw": 18,
+    "lpa": 8,
+    "elpe": 62,
+    "npss": 4,
+    "apsta": 1,
+    "wctemp": 343,
+    "cctemp": 383,
+    "hmpre": 0,
+    "hmmin": 0,
+    "tnvmcap": 2000398934016,
+    "sanicap": 0,
+    "nn": 1,
+    "oncs": 93,
+    "fna": 0,
+    "vwc": 7
+  },
+  "namespace_id": 1,
+  "namespace": {
+    "nsze": 488378646,
+    "ncap": 488378646,
+    "nuse": 488378646,
+    "nsfeat": 0,
+    "nlbaf": 1,
+    "flbas": 1,
+    "dlfeat": 9,
+    "lbaf": [
+      {
+        "ms": 0,
+        "lbads": 9,
+        "rp": 2
+      },
+      {
+        "ms": 0,
+        "lbads": 12,
+        "rp": 1
+      }
+    ]
+  },
+  "smart": {
+    "critical_warning": 0,
+    "composite_temp_k": 302,
+    "available_spare": 100,
+    "available_spare_threshold": 5,
+    "percentage_used": 1,
+    "endurance_group_critical_warning": 0,
+    "data_units_read": 48160808,
+    "data_units_written": 34756060,
+    "host_read_commands": 1270566306,
+    "host_write_commands": 930969594,
+    "controller_busy_time": 315,
+    "power_cycles": 110,
+    "power_on_hours": 438,
+    "unsafe_shutdowns": 24,
+    "media_errors": 0,
+    "error_log_entries": 795,
+    "warning_temp_time_min": 10,
+    "critical_temp_time_min": 0,
+    "temp_sensors": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "tmt1_count": 6,
+    "tmt2_count": 1,
+    "tmt1_total_s": 3296,
+    "tmt2_total_s": 12
+  },
+  "power_mgmt": {
+    "ps": 0,
+    "wh": 0
+  },
+  "apst": {
+    "enabled": false,
+    "entries": [
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      },
+      {
+        "itps": 0,
+        "itpt_ms": 0
+      }
+    ]
+  },
+  "family": {
+    "vendor": "Phison",
+    "controller": "E18",
+    "basis": "firmware prefix EIFM"
+  },
+  "errors": {
+    "active_namespaces": "CNS 02h returned no namespace IDs",
+    "encryption_audit": "not read: TCG Level 0 discovery is not part of the drive snapshot",
+    "hmb": "query 3/0xd on \\\\.\\PhysicalDrive1 returned no data",
+    "lock_blockers": "not read: holder scan runs on demand, not in a drive snapshot",
+    "serial_guard": "not run: a guard for a raw run, not a reading",
+    "trim_caps": "not read: needs the mount table and fstrim state, which the snapshot does not collect",
+    "usb_bridge": "not read: no USB parent walk in the snapshot"
+  }
+}

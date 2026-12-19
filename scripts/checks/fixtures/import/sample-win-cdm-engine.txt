@@ -1,0 +1,24 @@
+﻿CrystalDiskMark 9.0.3 x64 engine (bundled DiskSpd 2.2.0, CDM command lines; run by compare.ps1, not the CDM GUI)
+
+[Read]
+  SEQ     1MiB (Q=  8, T= 1):   7361.538 MB/s [   7020.5 IOPS] < 1139.00 us>
+  SEQ   128KiB (Q= 32, T= 1):   7413.160 MB/s [  56557.9 IOPS] <  562.00 us>
+  RND     4KiB (Q= 16, T=16):   3810.431 MB/s [ 930281.0 IOPS] <  270.00 us>
+  RND     4KiB (Q=  1, T= 1):     86.602 MB/s [  21143.0 IOPS] <   47.00 us>
+
+[Write]
+  SEQ     1MiB (Q=  8, T= 1):   6871.371 MB/s [   6553.1 IOPS] < 1219.00 us>
+  SEQ   128KiB (Q= 32, T= 1):   6449.634 MB/s [  49206.8 IOPS] <  649.00 us>
+  RND     4KiB (Q= 16, T=16):   5860.145 MB/s [1430699.5 IOPS] <   90.00 us>
+  RND     4KiB (Q=  1, T= 1):    296.013 MB/s [  72268.8 IOPS] <   14.00 us>
+
+Test: 1 GiB (x2) [G:] Time: Measure 5 sec / Interval 5 sec  write-through: off
+Command lines:
+  SEQ 1MiB Q8 T1 read: DiskSpd64 -b1024K -o8 -t1 -W0 -S -w0 -ag -d5 -A<pid> -L <file>
+  SEQ 128KiB Q32 T1 read: DiskSpd64 -b128K -o32 -t1 -W0 -S -w0 -ag -d5 -A<pid> -L <file>
+  RND 4KiB Q16 T16 read: DiskSpd64 -b4K -o16 -t16 -W0 -S -w0 -r -ag -d5 -A<pid> -L <file>
+  RND 4KiB Q1 T1 read: DiskSpd64 -b4K -o1 -t1 -W0 -S -w0 -r -ag -d5 -A<pid> -L <file>
+  SEQ 1MiB Q8 T1 write: DiskSpd64 -b1024K -o8 -t1 -W0 -S -w100 -Z1024K -ag -d5 -A<pid> -L <file>
+  SEQ 128KiB Q32 T1 write: DiskSpd64 -b128K -o32 -t1 -W0 -S -w100 -Z128K -ag -d5 -A<pid> -L <file>
+  RND 4KiB Q16 T16 write: DiskSpd64 -b4K -o16 -t16 -W0 -S -w100 -r -Z4K -ag -d5 -A<pid> -L <file>
+  RND 4KiB Q1 T1 write: DiskSpd64 -b4K -o1 -t1 -W0 -S -w100 -r -Z4K -ag -d5 -A<pid> -L <file>

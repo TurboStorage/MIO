@@ -1,0 +1,38 @@
+.rw-panel { display: flex; flex-direction: column; gap: var(--sp-3); margin-top: var(--sp-4); padding: var(--sp-4); min-width: 0; border: 1px solid var(--line-strong); border-radius: var(--r-lg); background: var(--panel); }
+.rw-panel * { min-width: 0; }
+.rw-head { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: var(--sp-3); }
+.rw-head h2 { margin: 0; font-size: var(--fs-xl); }
+.rw-head p, .rw-summary, .rw-source { color: var(--muted); font-size: var(--fs-sm); margin: var(--sp-1) 0 0; overflow-wrap: anywhere; }
+.rw-head label { display: flex; flex-direction: column; gap: var(--sp-1); color: var(--muted); font-size: var(--fs-sm); }
+.rw-head select { max-width: min(52ch, 80vw); }
+.rw-preflight { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); padding: var(--sp-2) 0; color: var(--muted); font-size: var(--fs-sm); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.rw-qos-preview { color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.rw-qos { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); min-width: 0; width: 100%; }
+.rw-qos label { display: flex; flex-direction: column; gap: var(--sp-1); width: min(100%, 520px); min-width: 0; }
+.rw-qos .be-in { max-width: 100%; }
+.rw-qos p { max-width: 80ch; margin: 0; color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.rw-stages { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: var(--sp-2); }
+.rw-stage { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-md); overflow-wrap: anywhere; }
+.rw-stage-top { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); width: 100%; }
+.rw-stage h3 { margin: 0; flex: 1 1 130px; font-size: var(--fs-base); }
+.rw-stage p { margin: 0; color: var(--muted); font-size: var(--fs-sm); }
+.rw-stage-num { display: grid; place-items: center; width: 22px; height: 22px; flex: none; border-radius: 50%; background: var(--surface-2); color: var(--muted); font: var(--fs-xs) var(--font-mono); }
+.rw-action { display: inline-block; padding: var(--sp-1) var(--sp-2); border: 1px solid var(--line-strong); border-radius: var(--r-pill); color: var(--muted); font-size: var(--fs-xs); }
+.rw-action.run { border-color: var(--accent); color: var(--accent); }
+.rw-action.import { border-color: var(--read); color: var(--read); }
+.rw-action.prepared { border-color: var(--warn); color: var(--warn); }
+.rw-optional { display: inline-block; padding: var(--sp-1) var(--sp-2); border: 1px solid var(--line-strong); border-radius: var(--r-pill); color: var(--muted); font-size: var(--fs-xs); }
+.rw-config { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); color: var(--muted); font: var(--fs-xs) var(--font-mono); }
+.rw-source { border-top: 1px solid var(--line); padding-top: var(--sp-2); }
+.rw-resume { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); padding: var(--sp-2) 0; color: var(--muted); font-size: var(--fs-sm); }
+.rw-stage-status { padding: var(--sp-1) var(--sp-2); border: 1px solid var(--line-strong); border-radius: var(--r-pill); color: var(--muted); font-size: var(--fs-xs); }
+.rw-stage-status.completed, .rw-stage-status.imported { color: var(--read); border-color: var(--read); }
+.rw-stage-status.skipped { color: var(--muted); border-style: dashed; }
+.rw-stage-status.failed, .rw-stage-status.stopped { color: var(--danger-text); border-color: var(--danger-text); }
+.rw-not-ready { color: var(--warn); font-size: var(--fs-sm); }
+.rw-evidence { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-2); width: 100%; }
+.rw-evidence label { display: flex; flex: 1 1 220px; flex-direction: column; gap: var(--sp-1); color: var(--muted); font-size: var(--fs-xs); }
+.rw-import-link { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); width: 100%; min-width: 0; }
+.rw-import-link label { display: flex; flex-direction: column; gap: var(--sp-1); width: min(100%, 620px); min-width: 0; color: var(--muted); font-size: var(--fs-xs); }
+.rw-import-link select { max-width: 100%; }
+.rw-linked { padding: var(--sp-2) var(--sp-2); border: 1px solid var(--read); border-radius: var(--r-md); color: var(--muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }

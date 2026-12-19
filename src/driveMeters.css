@@ -1,0 +1,105 @@
+/* Drive meter area. Sized from the container (auto-fit grid), never from the viewport: no horizontal scroll. */
+.dm-area {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.dm-group {
+  min-width: 0;
+  container: dm-group / inline-size;
+}
+.dm-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: var(--sp-2);
+  min-width: 0;
+}
+/* Stages 480-900 px wide: three columns; a last tile that would leave one or two cells empty takes the free columns. */
+@container dm-group (min-width: 480px) and (max-width: 900px) {
+  .dm-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .dm-grid > .dm-meter:last-child:nth-child(3n+2) { grid-column: span 2; }
+  .dm-grid > .dm-meter:last-child:nth-child(3n+1):not(:first-child) { grid-column: 1 / -1; }
+}
+.dm-meter {
+  background: var(--glass-hi);
+  border-radius: 10px;
+  padding: var(--sp-2) var(--sp-2) var(--sp-2);
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--sp-1);
+}
+.dm-k {
+  font-size: var(--fs-xs);
+  opacity: 0.75;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dm-v {
+  font-size: var(--fs-xl);
+  line-height: 1.15;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.dm-bar {
+  display: flex;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--glass, rgba(128, 128, 128, 0.18));
+  overflow: hidden;
+}
+.dm-seg {
+  display: block;
+  height: 100%;
+}
+.dm-r {
+  background: var(--read);
+}
+.dm-w {
+  background: var(--write);
+}
+.dm-n {
+  background: var(--accent);
+}
+.dm-s {
+  font-size: var(--fs-xs);
+  opacity: 0.8;
+  /* Wraps instead of truncating: the read/write split and the reason are the point of this line. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.dm-rk {
+  color: var(--read);
+  font-weight: 700;
+}
+.dm-wk {
+  color: var(--write);
+  font-weight: 700;
+}
+/* Unavailable, invalid and stale readings are visibly different from a measured zero. */
+.dm-unavailable .dm-v,
+.dm-invalid .dm-v {
+  font-size: var(--fs-base);
+  font-style: italic;
+  opacity: 0.7;
+}
+.dm-invalid {
+  outline: 1px dashed var(--danger);
+  outline-offset: -1px;
+}
+.dm-stale .dm-v {
+  opacity: 0.6;
+}
+.dm-stale {
+  outline: 1px dotted var(--warn);
+  outline-offset: -1px;
+}
+.dm-hot .dm-v {
+  color: var(--danger);
+}

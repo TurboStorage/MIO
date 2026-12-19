@@ -1,0 +1,7 @@
+BEGIN { @self = pid; }
+tracepoint:syscalls:sys_enter_read,tracepoint:syscalls:sys_enter_pread64 /pid != @self/ { @rfd[tid] = args->fd + 1; }
+tracepoint:syscalls:sys_exit_read,tracepoint:syscalls:sys_exit_pread64 /@rfd[tid] != 0 && args->ret > 0/ { printf("R %d %d %d\n", pid, @rfd[tid] - 1, args->ret); }
+tracepoint:syscalls:sys_exit_read,tracepoint:syscalls:sys_exit_pread64 /@rfd[tid] != 0/ { delete(@rfd[tid]); }
+tracepoint:raw_syscalls:sys_enter /pid != @self && (args->id == 1 || args->id == 18)/ { @wfd[tid] = args->args[0] + 1; }
+tracepoint:syscalls:sys_exit_write,tracepoint:syscalls:sys_exit_pwrite64 /@wfd[tid] != 0 && args->ret > 0/ { printf("W %d %d %d\n", pid, @wfd[tid] - 1, args->ret); }
+tracepoint:syscalls:sys_exit_write,tracepoint:syscalls:sys_exit_pwrite64 /@wfd[tid] != 0/ { delete(@wfd[tid]); }

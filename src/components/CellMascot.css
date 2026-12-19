@@ -1,0 +1,38 @@
+.cell-mascot {
+  --cell-ink: #13242b;
+  --cell-ink-soft: #334b53;
+  --cell-paper: #f5f6f3;
+  --cell-teal: #0c7065;
+  --cell-copper: #b87333;
+  display:block; width:100%; height:auto; overflow:visible;
+}
+.cell-mascot .gate { fill:var(--cell-teal) }
+.cell-mascot .pad, .cell-mascot .terminals rect { fill:#c9a84c }
+.cell-mascot .oxide { fill:#86ddd4; fill-opacity:.45 }
+.cell-mascot .tunnel { fill:#c9a84c; fill-opacity:.75 }
+.cell-mascot .fg { fill:var(--cell-ink); stroke:#86ddd466; stroke-width:1.2 }
+.cell-mascot .substrate { fill:var(--cell-ink-soft) }
+.cell-mascot .well { fill:#b87333; fill-opacity:.9 }
+.cell-mascot .channel { stroke:#86ddd4; stroke-opacity:.55; stroke-width:1.4; stroke-linecap:round; stroke-dasharray:1.5 3.5 }
+.cell-mascot .label-line { stroke:var(--cell-paper); stroke-opacity:.75; stroke-width:1.6; stroke-linecap:round }
+.cell-mascot .eye-white { fill:var(--cell-paper) }
+.cell-mascot .pupil-dot, .cell-mascot .lid { fill:var(--cell-ink) }
+.cell-mascot .glint, .cell-mascot .charge { fill:#86ddd4 }
+.cell-mascot .lid { transform-box:fill-box; transform-origin:top; transform:scaleY(0); animation:cell-blink 5.6s infinite }
+.cell-mascot .mouth { stroke:#86ddd4; stroke-width:1.9; stroke-linecap:round; transform-box:fill-box; transform-origin:center }
+.cell-mascot .led { fill:var(--cell-copper); opacity:.55 }
+.cell-mascot .charge { transform-box:fill-box; transform-origin:center; animation:cell-charge 3.2s ease-in-out infinite }
+.cell-mascot .c2 { animation-delay:-.8s } .cell-mascot .c3 { animation-delay:-1.6s } .cell-mascot .c4 { animation-delay:-2.4s }
+.cell-mascot .body { transform-box:fill-box; transform-origin:center bottom; animation:cell-float 4.2s ease-in-out infinite }
+.cell-mascot[data-state="thinking"] .charge { animation:cell-tunnel .9s ease-in infinite }
+.cell-mascot[data-state="thinking"] .led { animation:cell-led .28s steps(2,jump-none) infinite }
+.cell-mascot[data-state="talking"] .mouth { animation:cell-talk .32s ease-in-out infinite alternate }
+.cell-mascot[data-state="sleep"] .lid { transform:scaleY(.72) }
+.cell-mascot[data-state="sleep"] * { animation:none }
+@keyframes cell-float { 50% { transform:translateY(-2.5px) } }
+@keyframes cell-blink { 0%,92%,100% { transform:scaleY(0) } 95.5% { transform:scaleY(1) } }
+@keyframes cell-charge { 0%,100% { opacity:.55; transform:scale(.85) } 50% { opacity:1; transform:scale(1.25) } }
+@keyframes cell-tunnel { 0% { opacity:1; transform:translateY(0) } 100% { opacity:0; transform:translateY(9px) } }
+@keyframes cell-led { from { opacity:1 } to { opacity:.15 } }
+@keyframes cell-talk { from { transform:scaleY(1) } to { transform:scaleY(1.7) } }
+@media (prefers-reduced-motion:reduce) { .cell-mascot * { animation:none !important; transition:none !important } }

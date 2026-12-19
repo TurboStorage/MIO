@@ -1,0 +1,149 @@
+{
+ "run_id": "historical-profile-example",
+ "fields": {
+  "drive_state": {
+   "value": "trimmed_empty",
+   "reason": null
+  },
+  "state_method": {
+   "value": "retrim_volume",
+   "reason": null
+  },
+  "state_made_utc": {
+   "value": "2026-11-30T22:44:15.5698607Z",
+   "reason": null
+  },
+  "last_trim_utc": {
+   "value": "2026-11-30T22:44:15.5698607Z",
+   "reason": null
+  },
+  "trim_scope": {
+   "value": "volume_free",
+   "reason": null
+  },
+  "trim_space_pct": {
+   "value": null,
+   "reason": "not set by G2 (CacheProfile)"
+  },
+  "trim_shape": {
+   "value": null,
+   "reason": "not set by G2 (CacheProfile)"
+  },
+  "trim_bytes_fs": {
+   "value": null,
+   "reason": "ReTrim reports a rounded text total: '1.81 TB'"
+  },
+  "trim_verified": {
+   "value": "L1_fs_report",
+   "reason": null
+  },
+  "trim_path_validated": {
+   "value": null,
+   "reason": "G2b does not validate the trim path (see the G1b runs)"
+  },
+  "read_probe": {
+   "value": false,
+   "reason": null
+  },
+  "idle_before_s": {
+   "value": 60.7,
+   "reason": null
+  },
+  "settle_gate": {
+   "value": "quiet: TIMEOUT; min_idle_s: 60; start temp 29 C (limit 40, baseline + 3); waited for temperature 0 s; hot: False",
+   "reason": null
+  },
+  "fill_logical_pct": {
+   "value": 0.027,
+   "reason": null
+  },
+  "nuse_blocks": {
+   "value": 488378646,
+   "reason": null
+  },
+  "nsze_blocks": {
+   "value": 488378646,
+   "reason": null
+  },
+  "nuse_honest": {
+   "value": null,
+   "reason": "not set by G2 (CacheProfile)"
+  },
+  "dlfeat_raw": {
+   "value": 9,
+   "reason": null
+  },
+  "dsm_supported": {
+   "value": true,
+   "reason": null
+  },
+  "host_written_since_trim_bytes": {
+   "value": 3999361024000,
+   "reason": null
+  },
+  "slc_cache_estimate_gb": {
+   "value": 225.65,
+   "reason": null
+  },
+  "slc_profile_run": {
+   "value": "historical-profile-example",
+   "reason": null
+  },
+  "temp_idle_baseline_c": {
+   "value": 29,
+   "reason": null
+  },
+  "temp_start_c": {
+   "value": 29,
+   "reason": null
+  },
+  "temp_end_c": {
+   "value": 66,
+   "reason": null
+  },
+  "thermal_warn_s_delta": {
+   "value": 0,
+   "reason": null
+  },
+  "thermal_crit_s_delta": {
+   "value": 0,
+   "reason": null
+  },
+  "thermal_transitions_delta": {
+   "value": 1,
+   "reason": null
+  },
+  "disable_delete_notify": {
+   "value": "NTFS DisableDeleteNotify = 0",
+   "reason": null
+  },
+  "scheduled_trim": {
+   "value": "ScheduledDefrag Ready, next ",
+   "reason": null
+  },
+  "last_purge_utc": {
+   "value": null,
+   "reason": "purge history was not recorded"
+  },
+  "trim_bytes_device": {
+   "value": null,
+   "reason": "no device counter on Windows"
+  },
+  "erase_verified": {
+   "value": null,
+   "reason": "S0 only"
+  },
+  "recovered_gb": {
+   "value": null,
+   "reason": "recovery-curve field (G4)"
+  },
+  "host_written_since_purge_bytes": {
+   "value": null,
+   "reason": "no Data Units Written reading at the last purge is on record"
+  },
+  "discard_mount_option": {
+   "value": null,
+   "reason": "Linux field (mount option); Windows uses disable_delete_notify"
+  }
+ }
+}

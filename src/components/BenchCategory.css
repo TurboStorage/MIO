@@ -1,0 +1,220 @@
+/* Workload categories (colours from src/styles.css --cat-*) and the Benchmark editor's titled cards.
+   Colour marks an edge, a glyph and an underline; the words always carry the meaning, and chip text stays in the text ink. */
+
+.cat-consumer { --cat: var(--cat-consumer); }
+.cat-prosumer { --cat: var(--cat-prosumer); }
+.cat-enterprise { --cat: var(--cat-enterprise); }
+.cat-pts { --cat: var(--cat-pts); }
+.cat-custom { --cat: var(--cat-custom); }
+
+.cat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: 0 var(--sp-2) 0 var(--sp-2);
+  border-radius: var(--r-pill);
+  border: 1px solid color-mix(in srgb, var(--cat, var(--muted)) 60%, transparent);
+  background: color-mix(in srgb, var(--cat, var(--muted)) 14%, transparent);
+  color: var(--text);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.cat-chip-glyph {
+  color: var(--cat, var(--muted));
+  font-size: var(--fs-sm);
+  line-height: 1;
+}
+
+/* Picker tabs: an underline in the category colour on the selected tab. */
+.bw-lane-tabs button.cat-tab.on {
+  box-shadow: inset 0 -3px 0 var(--cat);
+}
+.bw-lane-tabs button.cat-tab .cat-chip-glyph { margin-right: var(--sp-1); }
+
+/* Workload cards: a coloured edge and a chip in the header. */
+.bw-workload-card.cat-card {
+  border-left: 4px solid var(--cat);
+}
+
+/* Saved runs: the category chip above the run label. */
+.br-run-main .cat-chip { margin-bottom: var(--sp-1); align-self: flex-start; }
+
+/* Benchmark editor: titled cards in the order a run is set up. */
+.be-card {
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--glass) 55%, transparent);
+}
+.be-card-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--text);
+}
+.be-card-num {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid var(--line-strong);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.be-card-sub {
+  font-weight: 400;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+/* One label column for the editor: the pre-flight label/value rows, the run-settings cells and the advanced grid share
+   --be-label-col, so the same width lines up down the page. */
+.be { --be-label-col: 160px; }
+
+/* Pre-flight: label/value rows in two lanes (label column, value column). */
+.be-kv {
+  display: grid;
+  grid-template-columns: var(--be-label-col) minmax(0, 1fr);
+  gap: var(--sp-2) var(--sp-3);
+  align-items: start;
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+.be-kv-k { margin: 0; padding-top: var(--sp-1); font-weight: 600; color: var(--muted); }
+.be-kv-v { margin: 0; display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); align-items: center; min-width: 0; }
+.be-kv-licence { display: grid; gap: var(--sp-2); width: 100%; }
+.be-kv-warn { color: var(--warn); }
+
+/* Run settings: label and control cells fill the card width in columns of the shared label width. */
+.be-card .be-global[data-bench-section="prepare"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(var(--be-label-col), 1fr));
+  gap: var(--sp-2) var(--sp-3);
+  align-items: end;
+}
+.be-card .be-global[data-bench-section="prepare"] > .be-row { grid-column: 1 / -1; }
+
+/* Advanced and SPRandom: four labelled groups on one grid. Engine and SPRandom span the card; Start signal and Sweep
+   share a row. Every field is a label line (text and info icon together) over its control; cells in a row share a height. */
+.be-adv-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3) var(--sp-4);
+  align-items: stretch;
+}
+.be-adv-group { display: grid; gap: var(--sp-2); align-content: start; min-width: 0; }
+.be-adv-engine, .be-adv-sprandom { grid-column: 1 / -1; }
+.be-adv-title { font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
+.be-adv-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--sp-3) var(--sp-4);
+  align-items: stretch;
+}
+/* One field = label text and its info icon on the first line, the control on the second (checkboxes stay on the first line). */
+.be .be-adv-fields > label, .be .be-adv-field {
+  display: grid;
+  grid-template-columns: max-content max-content;
+  justify-content: start;
+  align-items: center;
+  align-content: start;
+  column-gap: var(--sp-1);
+  row-gap: var(--sp-1);
+  min-width: 0;
+  font-size: var(--fs-sm);
+}
+.be .be-adv-field.be-chk { grid-template-columns: max-content max-content max-content; }
+.be .be-adv-field > :not(input[type="checkbox"]):not(.info-tip-wrap) { grid-column: 1 / -1; min-width: 0; }
+.be .be-adv-field > input.be-in, .be .be-adv-field > input[type="text"], .be .be-adv-field > select { height: 28px; box-sizing: border-box; }
+.be .be-adv-field > input[type="checkbox"] { margin: 0; }
+.be-adv-fields .info-tip-wrap { display: inline-flex; vertical-align: middle; }
+.be-adv-note { margin: 0; font-size: var(--fs-xs); color: var(--muted); }
+@media (max-width: 1100px) {
+  .be-adv-groups { grid-template-columns: minmax(0, 1fr); }
+  .be-adv-engine, .be-adv-sprandom { grid-column: auto; }
+  .be-adv-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Run settings: the test-file input and its size chips share one cell and one row. */
+.be-size-cell { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-2) var(--sp-2); grid-column: span 2; min-width: 0; }
+.be-size-cell > label { display: grid; gap: var(--sp-1); }
+.be-size-chips { gap: var(--sp-1); align-items: center; padding-bottom: 0; }
+
+/* Tests table: header and cell padding match; numeric columns (Block to Idle) right-aligned under their headers. */
+.be-table th, .be-table td { padding: var(--sp-1) var(--sp-2); }
+.be-table th:nth-child(n + 5):nth-child(-n + 12), .be-table td:nth-child(n + 5):nth-child(-n + 12) { text-align: right; }
+.be-table th:nth-child(4), .be-table td:nth-child(4), .be-table th:nth-child(14), .be-table td:nth-child(14) { text-align: left; }
+
+/* Saved-run cards: the category edge on the card. */
+.br-run-card.cat-card { border-left: 3px solid var(--cat); }
+
+/* Benchmark sections: one screen per job. A hidden section stays mounted (its state is kept); `hidden` must win over the
+   card display rules above, so it is forced here. */
+.bench-sec[hidden],
+.bw-card[hidden],
+.bw-launch-bar[hidden] { display: none !important; }
+
+.br-rail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin: var(--sp-2) 0 var(--sp-3);
+}
+.br-rail-btn {
+  flex: 1 1 160px;
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 150px;
+  padding: var(--sp-2) var(--sp-3);
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--glass) 60%, transparent);
+  color: var(--text);
+  cursor: pointer;
+}
+.br-rail-btn b { font-size: var(--fs-base); }
+.br-rail-btn.on {
+  border-color: var(--accent);
+  box-shadow: inset 0 -3px 0 var(--accent);
+}
+.br-rail-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.br-start-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+
+/* Live chart set for the drive: spans the whole drive grid. */
+.dk-live3d { grid-column: 1 / -1; min-width: 0; }
+.live-charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-3); }
+.live-charts .lc-cell { min-width: 0; }
+.live-charts .lc-wide { grid-column: 1 / -1; }
+@media (max-width: 1100px) { .live-charts { grid-template-columns: minmax(0, 1fr); } }
+
+.br-empty-results { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); padding: var(--sp-4) var(--sp-1); }
+
+/* Tests table: row action icons sit in one lane (equal 28 px squares, centred, same gap), and the table fits the card
+   with an equal inset on both sides. */
+.be-table-wrap { padding: 0 var(--sp-2); }
+.be-table .be-act-lane { display: flex; align-items: center; justify-content: flex-end; gap: var(--sp-1); }
+.be-table .be-act .be-ic {
+  width: 28px; min-width: 28px; height: 28px; min-height: 28px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center; line-height: 1;
+}
+.be-table .be-act .be-ic svg { display: block; }

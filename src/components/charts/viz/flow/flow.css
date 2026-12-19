@@ -1,0 +1,177 @@
+/* Styles for the file/process flow views. Colors come from the app tokens (--read, --write, --text, --muted) so the
+   light and dark themes follow the app; categorical slots are set inline from the validated palette in shared.ts. */
+
+.viz-flow-fig {
+  margin: 0;
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.viz-flow-cap strong {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.viz-flow-unit {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+
+.viz-flow-take {
+  margin: var(--sp-1) 0 0;
+  color: var(--text);
+  font-size: var(--fs-base);
+}
+
+.viz-flow-box {
+  position: relative;
+  min-width: 0;
+}
+
+/* The Sankey never takes more height than the Flow view's lane: its width letterboxes (xMidYMid meet), so every node and
+   label stays inside the drawing and nothing is cut at the panel edge. */
+.viz-flow-box svg.viz-flow-sankey {
+  display: block;
+  height: auto;
+  max-height: max(240px, calc(100vh - 560px));
+  margin: 0 auto;
+}
+
+.viz-flow-rain {
+  height: 320px;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.viz-flow-label {
+  fill: var(--text);
+  font-size: var(--fs-sm);
+}
+
+.viz-flow-axis {
+  fill: var(--muted);
+  font-size: var(--fs-xs);
+}
+
+.viz-flow-tip {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: 6px;
+  background: var(--glass-strong, rgba(0, 0, 0, 0.6));
+  color: var(--text);
+  font-size: var(--fs-sm);
+  pointer-events: none;
+}
+
+.viz-flow-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+
+.viz-flow-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  align-items: center;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+.viz-flow-controls button[aria-pressed="true"] {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.viz-flow-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3) var(--sp-4);
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+
+.viz-flow-legend i {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-right: var(--sp-1);
+  vertical-align: middle;
+}
+
+.viz-flow-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+}
+
+.viz-flow-table th,
+.viz-flow-table td {
+  text-align: left;
+  padding: var(--sp-1) var(--sp-2);
+  border-bottom: 1px solid var(--muted);
+}
+
+.viz-flow-page {
+  --text: #f8fafc;
+  --muted: #b0b8c8;
+  --read: #38e0f8;
+  --write: #fcc83c;
+  padding: var(--sp-4);
+  min-height: 100vh;
+  box-sizing: border-box;
+  color: var(--text);
+  background: #0b0d14;
+}
+
+.viz-flow-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-5);
+}
+
+.viz-flow-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Live "Flow" view layout (LiveFlowView): Sankey and rain full width; calendar and load share side by side. */
+.live-flow {
+  display: grid;
+  gap: var(--sp-4);
+  padding: var(--sp-3);
+  min-width: 0;
+  height: 100%;
+  overflow: auto;
+  box-sizing: border-box;
+  align-content: start;
+}
+.live-flow-wide,
+.live-flow-pair > div {
+  min-width: 0;
+}
+.live-flow-wide {
+  overflow-x: auto;
+}
+.live-flow-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--sp-4);
+  align-items: start;
+}
+@media (max-width: 1100px) {
+  .live-flow-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -1,0 +1,2558 @@
+{
+ "fixture_note": "Synthetic fixture for the viz preview: shapes only, not a measured run.",
+ "standard": "SNIA SSS PTS 2.0.2",
+ "test": "IOPS (clause 7.3.6)",
+ "class": "Enterprise",
+ "qd": 32,
+ "threads": 4,
+ "active_range_pct": 100,
+ "user_capacity_bytes": 1000204886016,
+ "target_bytes": 4000819544064,
+ "cell_secs": 60,
+ "metric": "IOPS",
+ "wipc_bytes_written": 4000000000000,
+ "rounds": [
+  [
+   {
+    "name": "RND 4096B RW0",
+    "read_pct": 0,
+    "bs": 4096,
+    "iops": 177063,
+    "mb_s": 691700000,
+    "avg_latency_us": 180.7,
+    "max_latency_us": 4000,
+    "p99999_latency_us": 2500
+   },
+   {
+    "name": "RND 131072B RW0",
+    "read_pct": 0,
+    "bs": 131072,
+    "iops": 21662,
+    "mb_s": 2707800000,
+    "avg_latency_us": 1477.2,
+    "max_latency_us": 4000,
+    "p99999_latency_us": 2500
+   },
+   {
+    "name": "RND 1048576B RW0",
+    "read_pct": 0,
+    "bs": 1048576,
+    "iops": 3553,
+    "mb_s": 3553000000,
+    "avg_latency_us": 9006.5,
+    "max_latency_us": 4000,
+    "p99999_latency_us": 2500
+   },
+   {
+    "name": "RND 4096B RW70",
+    "read_pct": 70,
+    "bs": 4096,
+    "iops": 194060,
+    "mb_s": 758000000,
+    "avg_latency_us": 164.9,
+    "max_latency_us": 4000,
+    "p99999_latency_us": 2500
+   },
+   {
+    "name": "RND 131072B RW70",
+    "read_pct": 70,
+    "bs": 131072,
+    "iops": 24124,
+    "mb_s": 3015500000,
+    "avg_latency_us": 1326.5,
+    "max_latency_us": 4000,
+    "p99999_latency_us": 2500
+   },
+   {
+    "name": "RND 1048576B RW70",
+    "read_pct": 70,
+    "bs": 1048576,
+    "iops": 3960,
+    "mb_s": 3960000000,
+    "avg_latency_us": 8080.8,
+    "max_latency_us": 4000,
+    "p99999_latency_us": 2500
+   },
+   {
+    "name": "RND 4096B RW100",
+    "read_pct": 100,
+    "bs": 4096,
+    "iops": 257036,
+    "mb_s": 1004000000,
+    "avg_latency_us": 124.5,
+    "max_latency_us": 4000,
+    "p99999_latency_us": 2500
+   },
+   {
+    "name": "RND 131072B RW100",
+    "read_pct": 100,
+    "bs": 131072,
+    "iops": 30982,
+    "mb_s": 3872800000,
+    "avg_latency_us": 1032.9,
+    "max_latency_us": 4000,
+    "p99999_latency_us": 2500
+   },
+   {
+    "name": "RND 1048576B RW100",
+    "read_pct": 100,
+    "bs": 1048576,
+    "iops": 5054,
+    "mb_s": 5054000000,
+    "avg_latency_us": 6331.6,
+    "max_latency_us": 4000,
+    "p99999_latency_us": 2500
+   }
+  ],
+  [
+   {
+    "name": "RND 4096B RW0",
+    "read_pct": 0,
+    "bs": 4096,
+    "iops": 178315,
+    "mb_s": 696500000,
+    "avg_latency_us": 179.5,
+    "max_latency_us": 4900,
+    "p99999_latency_us": 2800
+   },
+   {
+    "name": "RND 131072B RW0",
+    "read_pct": 0,
+    "bs": 131072,
+    "iops": 22323,
+    "mb_s": 2790400000,
+    "avg_latency_us": 1433.5,
+    "max_latency_us": 4900,
+    "p99999_latency_us": 2800
+   },
+   {
+    "name": "RND 1048576B RW0",
+    "read_pct": 0,
+    "bs": 1048576,
+    "iops": 3660,
+    "mb_s": 3660000000,
+    "avg_latency_us": 8743.2,
+    "max_latency_us": 4900,
+    "p99999_latency_us": 2800
+   },
+   {
+    "name": "RND 4096B RW70",
+    "read_pct": 70,
+    "bs": 4096,
+    "iops": 198901,
+    "mb_s": 777000000,
+    "avg_latency_us": 160.9,
+    "max_latency_us": 4900,
+    "p99999_latency_us": 2800
+   },
+   {
+    "name": "RND 131072B RW70",
+    "read_pct": 70,
+    "bs": 131072,
+    "iops": 24684,
+    "mb_s": 3085500000,
+    "avg_latency_us": 1296.4,
+    "max_latency_us": 4900,
+    "p99999_latency_us": 2800
+   },
+   {
+    "name": "RND 1048576B RW70",
+    "read_pct": 70,
+    "bs": 1048576,
+    "iops": 4039,
+    "mb_s": 4039000000,
+    "avg_latency_us": 7922.8,
+    "max_latency_us": 4900,
+    "p99999_latency_us": 2800
+   },
+   {
+    "name": "RND 4096B RW100",
+    "read_pct": 100,
+    "bs": 4096,
+    "iops": 251557,
+    "mb_s": 982600000,
+    "avg_latency_us": 127.2,
+    "max_latency_us": 4900,
+    "p99999_latency_us": 2800
+   },
+   {
+    "name": "RND 131072B RW100",
+    "read_pct": 100,
+    "bs": 131072,
+    "iops": 30193,
+    "mb_s": 3774100000,
+    "avg_latency_us": 1059.8,
+    "max_latency_us": 4900,
+    "p99999_latency_us": 2800
+   },
+   {
+    "name": "RND 1048576B RW100",
+    "read_pct": 100,
+    "bs": 1048576,
+    "iops": 4939,
+    "mb_s": 4939000000,
+    "avg_latency_us": 6479,
+    "max_latency_us": 4900,
+    "p99999_latency_us": 2800
+   }
+  ],
+  [
+   {
+    "name": "RND 4096B RW0",
+    "read_pct": 0,
+    "bs": 4096,
+    "iops": 183372,
+    "mb_s": 716300000,
+    "avg_latency_us": 174.5,
+    "max_latency_us": 5800,
+    "p99999_latency_us": 3100
+   },
+   {
+    "name": "RND 131072B RW0",
+    "read_pct": 0,
+    "bs": 131072,
+    "iops": 22254,
+    "mb_s": 2781800000,
+    "avg_latency_us": 1437.9,
+    "max_latency_us": 5800,
+    "p99999_latency_us": 3100
+   },
+   {
+    "name": "RND 1048576B RW0",
+    "read_pct": 0,
+    "bs": 1048576,
+    "iops": 3632,
+    "mb_s": 3632000000,
+    "avg_latency_us": 8810.6,
+    "max_latency_us": 5800,
+    "p99999_latency_us": 3100
+   },
+   {
+    "name": "RND 4096B RW70",
+    "read_pct": 70,
+    "bs": 4096,
+    "iops": 201708,
+    "mb_s": 787900000,
+    "avg_latency_us": 158.6,
+    "max_latency_us": 5800,
+    "p99999_latency_us": 3100
+   },
+   {
+    "name": "RND 131072B RW70",
+    "read_pct": 70,
+    "bs": 131072,
+    "iops": 24152,
+    "mb_s": 3019000000,
+    "avg_latency_us": 1324.9,
+    "max_latency_us": 5800,
+    "p99999_latency_us": 3100
+   },
+   {
+    "name": "RND 1048576B RW70",
+    "read_pct": 70,
+    "bs": 1048576,
+    "iops": 3940,
+    "mb_s": 3940000000,
+    "avg_latency_us": 8121.8,
+    "max_latency_us": 5800,
+    "p99999_latency_us": 3100
+   },
+   {
+    "name": "RND 4096B RW100",
+    "read_pct": 100,
+    "bs": 4096,
+    "iops": 247078,
+    "mb_s": 965100000,
+    "avg_latency_us": 129.5,
+    "max_latency_us": 5800,
+    "p99999_latency_us": 3100
+   },
+   {
+    "name": "RND 131072B RW100",
+    "read_pct": 100,
+    "bs": 131072,
+    "iops": 30775,
+    "mb_s": 3846900000,
+    "avg_latency_us": 1039.8,
+    "max_latency_us": 5800,
+    "p99999_latency_us": 3100
+   },
+   {
+    "name": "RND 1048576B RW100",
+    "read_pct": 100,
+    "bs": 1048576,
+    "iops": 5052,
+    "mb_s": 5052000000,
+    "avg_latency_us": 6334.1,
+    "max_latency_us": 5800,
+    "p99999_latency_us": 3100
+   }
+  ],
+  [
+   {
+    "name": "RND 4096B RW0",
+    "read_pct": 0,
+    "bs": 4096,
+    "iops": 180816,
+    "mb_s": 706300000,
+    "avg_latency_us": 177,
+    "max_latency_us": 6700,
+    "p99999_latency_us": 3400
+   },
+   {
+    "name": "RND 131072B RW0",
+    "read_pct": 0,
+    "bs": 131072,
+    "iops": 21611,
+    "mb_s": 2701400000,
+    "avg_latency_us": 1480.7,
+    "max_latency_us": 6700,
+    "p99999_latency_us": 3400
+   },
+   {
+    "name": "RND 1048576B RW0",
+    "read_pct": 0,
+    "bs": 1048576,
+    "iops": 3532,
+    "mb_s": 3532000000,
+    "avg_latency_us": 9060,
+    "max_latency_us": 6700,
+    "p99999_latency_us": 3400
+   },
+   {
+    "name": "RND 4096B RW70",
+    "read_pct": 70,
+    "bs": 4096,
+    "iops": 196143,
+    "mb_s": 766200000,
+    "avg_latency_us": 163.1,
+    "max_latency_us": 6700,
+    "p99999_latency_us": 3400
+   },
+   {
+    "name": "RND 131072B RW70",
+    "read_pct": 70,
+    "bs": 131072,
+    "iops": 23729,
+    "mb_s": 2966100000,
+    "avg_latency_us": 1348.6,
+    "max_latency_us": 6700,
+    "p99999_latency_us": 3400
+   },
+   {
+    "name": "RND 1048576B RW70",
+    "read_pct": 70,
+    "bs": 1048576,
+    "iops": 3887,
+    "mb_s": 3887000000,
+    "avg_latency_us": 8232.6,
+    "max_latency_us": 6700,
+    "p99999_latency_us": 3400
+   },
+   {
+    "name": "RND 4096B RW100",
+    "read_pct": 100,
+    "bs": 4096,
+    "iops": 253711,
+    "mb_s": 991100000,
+    "avg_latency_us": 126.1,
+    "max_latency_us": 6700,
+    "p99999_latency_us": 3400
+   },
+   {
+    "name": "RND 131072B RW100",
+    "read_pct": 100,
+    "bs": 131072,
+    "iops": 31414,
+    "mb_s": 3926800000,
+    "avg_latency_us": 1018.7,
+    "max_latency_us": 6700,
+    "p99999_latency_us": 3400
+   },
+   {
+    "name": "RND 1048576B RW100",
+    "read_pct": 100,
+    "bs": 1048576,
+    "iops": 5138,
+    "mb_s": 5138000000,
+    "avg_latency_us": 6228.1,
+    "max_latency_us": 6700,
+    "p99999_latency_us": 3400
+   }
+  ],
+  [
+   {
+    "name": "RND 4096B RW0",
+    "read_pct": 0,
+    "bs": 4096,
+    "iops": 176418,
+    "mb_s": 689100000,
+    "avg_latency_us": 181.4,
+    "max_latency_us": 7600,
+    "p99999_latency_us": 3700
+   },
+   {
+    "name": "RND 131072B RW0",
+    "read_pct": 0,
+    "bs": 131072,
+    "iops": 21846,
+    "mb_s": 2730800000,
+    "avg_latency_us": 1464.8,
+    "max_latency_us": 7600,
+    "p99999_latency_us": 3700
+   },
+   {
+    "name": "RND 1048576B RW0",
+    "read_pct": 0,
+    "bs": 1048576,
+    "iops": 3586,
+    "mb_s": 3586000000,
+    "avg_latency_us": 8923.6,
+    "max_latency_us": 7600,
+    "p99999_latency_us": 3700
+   },
+   {
+    "name": "RND 4096B RW70",
+    "read_pct": 70,
+    "bs": 4096,
+    "iops": 194771,
+    "mb_s": 760800000,
+    "avg_latency_us": 164.3,
+    "max_latency_us": 7600,
+    "p99999_latency_us": 3700
+   },
+   {
+    "name": "RND 131072B RW70",
+    "read_pct": 70,
+    "bs": 131072,
+    "iops": 24370,
+    "mb_s": 3046300000,
+    "avg_latency_us": 1313.1,
+    "max_latency_us": 7600,
+    "p99999_latency_us": 3700
+   },
+   {
+    "name": "RND 1048576B RW70",
+    "read_pct": 70,
+    "bs": 1048576,
+    "iops": 3999,
+    "mb_s": 3999000000,
+    "avg_latency_us": 8002,
+    "max_latency_us": 7600,
+    "p99999_latency_us": 3700
+   },
+   {
+    "name": "RND 4096B RW100",
+    "read_pct": 100,
+    "bs": 4096,
+    "iops": 256481,
+    "mb_s": 1001900000,
+    "avg_latency_us": 124.8,
+    "max_latency_us": 7600,
+    "p99999_latency_us": 3700
+   },
+   {
+    "name": "RND 131072B RW100",
+    "read_pct": 100,
+    "bs": 131072,
+    "iops": 30667,
+    "mb_s": 3833400000,
+    "avg_latency_us": 1043.5,
+    "max_latency_us": 7600,
+    "p99999_latency_us": 3700
+   },
+   {
+    "name": "RND 1048576B RW100",
+    "read_pct": 100,
+    "bs": 1048576,
+    "iops": 5003,
+    "mb_s": 5003000000,
+    "avg_latency_us": 6396.2,
+    "max_latency_us": 7600,
+    "p99999_latency_us": 3700
+   }
+  ],
+  [
+   {
+    "name": "RND 4096B RW0",
+    "read_pct": 0,
+    "bs": 4096,
+    "iops": 180107,
+    "mb_s": 703500000,
+    "avg_latency_us": 177.7,
+    "max_latency_us": 8500,
+    "p99999_latency_us": 4000
+   },
+   {
+    "name": "RND 131072B RW0",
+    "read_pct": 0,
+    "bs": 131072,
+    "iops": 22429,
+    "mb_s": 2803600000,
+    "avg_latency_us": 1426.7,
+    "max_latency_us": 8500,
+    "p99999_latency_us": 4000
+   },
+   {
+    "name": "RND 1048576B RW0",
+    "read_pct": 0,
+    "bs": 1048576,
+    "iops": 3672,
+    "mb_s": 3672000000,
+    "avg_latency_us": 8714.6,
+    "max_latency_us": 8500,
+    "p99999_latency_us": 4000
+   },
+   {
+    "name": "RND 4096B RW70",
+    "read_pct": 70,
+    "bs": 4096,
+    "iops": 200689,
+    "mb_s": 783900000,
+    "avg_latency_us": 159.5,
+    "max_latency_us": 8500,
+    "p99999_latency_us": 4000
+   },
+   {
+    "name": "RND 131072B RW70",
+    "read_pct": 70,
+    "bs": 131072,
+    "iops": 24628,
+    "mb_s": 3078500000,
+    "avg_latency_us": 1299.3,
+    "max_latency_us": 8500,
+    "p99999_latency_us": 4000
+   },
+   {
+    "name": "RND 1048576B RW70",
+    "read_pct": 70,
+    "bs": 1048576,
+    "iops": 4023,
+    "mb_s": 4023000000,
+    "avg_latency_us": 7954.3,
+    "max_latency_us": 8500,
+    "p99999_latency_us": 4000
+   },
+   {
+    "name": "RND 4096B RW100",
+    "read_pct": 100,
+    "bs": 4096,
+    "iops": 249134,
+    "mb_s": 973200000,
+    "avg_latency_us": 128.4,
+    "max_latency_us": 8500,
+    "p99999_latency_us": 4000
+   },
+   {
+    "name": "RND 131072B RW100",
+    "read_pct": 100,
+    "bs": 131072,
+    "iops": 30221,
+    "mb_s": 3777600000,
+    "avg_latency_us": 1058.9,
+    "max_latency_us": 8500,
+    "p99999_latency_us": 4000
+   },
+   {
+    "name": "RND 1048576B RW100",
+    "read_pct": 100,
+    "bs": 1048576,
+    "iops": 4952,
+    "mb_s": 4952000000,
+    "avg_latency_us": 6462,
+    "max_latency_us": 8500,
+    "p99999_latency_us": 4000
+   }
+  ],
+  [
+   {
+    "name": "RND 4096B RW0",
+    "read_pct": 0,
+    "bs": 4096,
+    "iops": 183555,
+    "mb_s": 717000000,
+    "avg_latency_us": 174.3,
+    "max_latency_us": 9400,
+    "p99999_latency_us": 4300
+   },
+   {
+    "name": "RND 131072B RW0",
+    "read_pct": 0,
+    "bs": 131072,
+    "iops": 22044,
+    "mb_s": 2755500000,
+    "avg_latency_us": 1451.6,
+    "max_latency_us": 9400,
+    "p99999_latency_us": 4300
+   },
+   {
+    "name": "RND 1048576B RW0",
+    "read_pct": 0,
+    "bs": 1048576,
+    "iops": 3596,
+    "mb_s": 3596000000,
+    "avg_latency_us": 8898.8,
+    "max_latency_us": 9400,
+    "p99999_latency_us": 4300
+   },
+   {
+    "name": "RND 4096B RW70",
+    "read_pct": 70,
+    "bs": 4096,
+    "iops": 200536,
+    "mb_s": 783300000,
+    "avg_latency_us": 159.6,
+    "max_latency_us": 9400,
+    "p99999_latency_us": 4300
+   },
+   {
+    "name": "RND 131072B RW70",
+    "read_pct": 70,
+    "bs": 131072,
+    "iops": 23920,
+    "mb_s": 2990000000,
+    "avg_latency_us": 1337.8,
+    "max_latency_us": 9400,
+    "p99999_latency_us": 4300
+   },
+   {
+    "name": "RND 1048576B RW70",
+    "read_pct": 70,
+    "bs": 1048576,
+    "iops": 3905,
+    "mb_s": 3905000000,
+    "avg_latency_us": 8194.6,
+    "max_latency_us": 9400,
+    "p99999_latency_us": 4300
+   },
+   {
+    "name": "RND 4096B RW100",
+    "read_pct": 100,
+    "bs": 4096,
+    "iops": 248258,
+    "mb_s": 969800000,
+    "avg_latency_us": 128.9,
+    "max_latency_us": 9400,
+    "p99999_latency_us": 4300
+   },
+   {
+    "name": "RND 131072B RW100",
+    "read_pct": 100,
+    "bs": 131072,
+    "iops": 31082,
+    "mb_s": 3885300000,
+    "avg_latency_us": 1029.5,
+    "max_latency_us": 9400,
+    "p99999_latency_us": 4300
+   },
+   {
+    "name": "RND 1048576B RW100",
+    "read_pct": 100,
+    "bs": 1048576,
+    "iops": 5100,
+    "mb_s": 5100000000,
+    "avg_latency_us": 6274.5,
+    "max_latency_us": 9400,
+    "p99999_latency_us": 4300
+   }
+  ],
+  [
+   {
+    "name": "RND 4096B RW0",
+    "read_pct": 0,
+    "bs": 4096,
+    "iops": 178977,
+    "mb_s": 699100000,
+    "avg_latency_us": 178.8,
+    "max_latency_us": 10300,
+    "p99999_latency_us": 4600
+   },
+   {
+    "name": "RND 131072B RW0",
+    "read_pct": 0,
+    "bs": 131072,
+    "iops": 21560,
+    "mb_s": 2695000000,
+    "avg_latency_us": 1484.2,
+    "max_latency_us": 10300,
+    "p99999_latency_us": 4600
+   },
+   {
+    "name": "RND 1048576B RW0",
+    "read_pct": 0,
+    "bs": 1048576,
+    "iops": 3529,
+    "mb_s": 3529000000,
+    "avg_latency_us": 9067.7,
+    "max_latency_us": 10300,
+    "p99999_latency_us": 4600
+   },
+   {
+    "name": "RND 4096B RW70",
+    "read_pct": 70,
+    "bs": 4096,
+    "iops": 194657,
+    "mb_s": 760400000,
+    "avg_latency_us": 164.4,
+    "max_latency_us": 10300,
+    "p99999_latency_us": 4600
+   },
+   {
+    "name": "RND 131072B RW70",
+    "read_pct": 70,
+    "bs": 131072,
+    "iops": 23845,
+    "mb_s": 2980600000,
+    "avg_latency_us": 1342,
+    "max_latency_us": 10300,
+    "p99999_latency_us": 4600
+   },
+   {
+    "name": "RND 1048576B RW70",
+    "read_pct": 70,
+    "bs": 1048576,
+    "iops": 3911,
+    "mb_s": 3911000000,
+    "avg_latency_us": 8182.1,
+    "max_latency_us": 10300,
+    "p99999_latency_us": 4600
+   },
+   {
+    "name": "RND 4096B RW100",
+    "read_pct": 100,
+    "bs": 4096,
+    "iops": 255830,
+    "mb_s": 999300000,
+    "avg_latency_us": 125.1,
+    "max_latency_us": 10300,
+    "p99999_latency_us": 4600
+   },
+   {
+    "name": "RND 131072B RW100",
+    "read_pct": 100,
+    "bs": 131072,
+    "iops": 31307,
+    "mb_s": 3913400000,
+    "avg_latency_us": 1022.1,
+    "max_latency_us": 10300,
+    "p99999_latency_us": 4600
+   },
+   {
+    "name": "RND 1048576B RW100",
+    "read_pct": 100,
+    "bs": 1048576,
+    "iops": 5113,
+    "mb_s": 5113000000,
+    "avg_latency_us": 6258.6,
+    "max_latency_us": 10300,
+    "p99999_latency_us": 4600
+   }
+  ]
+ ],
+ "tracked": [
+  {
+   "name": "RND 4KiB RW0 tracking",
+   "read_pct": 0,
+   "bs": 4096,
+   "rounds": [
+    41000,
+    43800,
+    39600,
+    42100,
+    40900,
+    41500,
+    40200,
+    41300
+   ],
+   "window": null
+  }
+ ],
+ "steady_round": 8,
+ "measurement_window": [
+  4,
+  8
+ ],
+ "not_run": [],
+ "confidence": null,
+ "confidence_p99999_us": 2600,
+ "wsat_minutes": [
+  38000,
+  38117,
+  37924,
+  37396,
+  36817,
+  36516,
+  36568,
+  36723,
+  36636,
+  36185,
+  35582,
+  35180,
+  35145,
+  35308,
+  35316,
+  34960,
+  34365,
+  33875,
+  33740,
+  33880,
+  33965,
+  33715,
+  33156,
+  32602,
+  32358,
+  32447,
+  32585,
+  32443,
+  31948,
+  31355
+ ],
+ "wsat_bytes_written": 128385884160,
+ "wsat_stop": "steady state at minute 30",
+ "series": [
+  {
+   "name": "HIR baseline",
+   "samples": [
+    {
+     "elapsed_s": 600,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 610,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 620,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 630,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 640,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 650,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 660,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 670,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 680,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 690,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 700,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 710,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 720,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 730,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 740,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 750,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 760,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 770,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 780,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 790,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 800,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 810,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 820,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 830,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 840,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 850,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 860,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 870,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 880,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 890,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 900,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 910,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 920,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 930,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 940,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 950,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 960,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 970,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 980,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 990,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    }
+   ]
+  },
+  {
+   "name": "HIR wait 1 s",
+   "samples": [
+    {
+     "elapsed_s": 600,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 610,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 620,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 630,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 640,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 650,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 660,
+     "iops": 10000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 670,
+     "iops": 12500,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 680,
+     "iops": 15000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 690,
+     "iops": 17500,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 700,
+     "iops": 20000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 710,
+     "iops": 22500,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 720,
+     "iops": 25000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 730,
+     "iops": 27500,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 740,
+     "iops": 30000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 750,
+     "iops": 32500,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 760,
+     "iops": 35000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 770,
+     "iops": 37500,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 780,
+     "iops": 40000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 790,
+     "iops": 42500,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 800,
+     "iops": 45000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 810,
+     "iops": 47500,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 820,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 830,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 840,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 850,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 860,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 870,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 880,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 890,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 900,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 910,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 920,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 930,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 940,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 950,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 960,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 970,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 980,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 990,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    }
+   ]
+  },
+  {
+   "name": "HIR wait 10 s",
+   "samples": [
+    {
+     "elapsed_s": 600,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 610,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 620,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 630,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 640,
+     "iops": 20000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 650,
+     "iops": 22000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 660,
+     "iops": 24000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 670,
+     "iops": 26000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 680,
+     "iops": 28000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 690,
+     "iops": 30000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 700,
+     "iops": 32000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 710,
+     "iops": 34000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 720,
+     "iops": 36000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 730,
+     "iops": 38000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 740,
+     "iops": 40000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 750,
+     "iops": 42000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 760,
+     "iops": 44000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 770,
+     "iops": 46000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 780,
+     "iops": 48000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 790,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 800,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 810,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 820,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 830,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 840,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 850,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 860,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 870,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 880,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 890,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 900,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 910,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 920,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 930,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 940,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 950,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 960,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 970,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 980,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    },
+    {
+     "elapsed_s": 990,
+     "iops": 50000,
+     "mb_s": 0,
+     "avg_latency_us": 300,
+     "max_latency_us": 900
+    }
+   ]
+  },
+  {
+   "name": "XSR TP",
+   "samples": [
+    {
+     "elapsed_s": 0,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 60,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 120,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 180,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 240,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 300,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 360,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 420,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 480,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 540,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 600,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 660,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 720,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 780,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 840,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 900,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 960,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1020,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1080,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1140,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1200,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1260,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1320,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1380,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1440,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1500,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1560,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1620,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1680,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1740,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1800,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1860,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1920,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 1980,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 2040,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 2100,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 2160,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 2220,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 2280,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 2340,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 2400,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 2460,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 2520,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 2580,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 2640,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 2700,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 2760,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 2820,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 2880,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 2940,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3000,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3060,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3120,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3180,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3240,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3300,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3360,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3420,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3480,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3540,
+     "iops": 0,
+     "mb_s": 900000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3600,
+     "iops": 0,
+     "mb_s": 2300000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3660,
+     "iops": 0,
+     "mb_s": 2305000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3720,
+     "iops": 0,
+     "mb_s": 2310000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3780,
+     "iops": 0,
+     "mb_s": 2315000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3840,
+     "iops": 0,
+     "mb_s": 2320000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3900,
+     "iops": 0,
+     "mb_s": 2325000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 3960,
+     "iops": 0,
+     "mb_s": 2330000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4020,
+     "iops": 0,
+     "mb_s": 2335000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4080,
+     "iops": 0,
+     "mb_s": 2340000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4140,
+     "iops": 0,
+     "mb_s": 2345000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4200,
+     "iops": 0,
+     "mb_s": 2350000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4260,
+     "iops": 0,
+     "mb_s": 2355000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4320,
+     "iops": 0,
+     "mb_s": 2360000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4380,
+     "iops": 0,
+     "mb_s": 2365000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4440,
+     "iops": 0,
+     "mb_s": 2370000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4500,
+     "iops": 0,
+     "mb_s": 2375000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4560,
+     "iops": 0,
+     "mb_s": 2380000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4620,
+     "iops": 0,
+     "mb_s": 2385000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4680,
+     "iops": 0,
+     "mb_s": 2390000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4740,
+     "iops": 0,
+     "mb_s": 2395000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4800,
+     "iops": 0,
+     "mb_s": 2400000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4860,
+     "iops": 0,
+     "mb_s": 2405000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4920,
+     "iops": 0,
+     "mb_s": 2410000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 4980,
+     "iops": 0,
+     "mb_s": 2415000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 5040,
+     "iops": 0,
+     "mb_s": 2420000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 5100,
+     "iops": 0,
+     "mb_s": 2425000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 5160,
+     "iops": 0,
+     "mb_s": 2430000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 5220,
+     "iops": 0,
+     "mb_s": 2435000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 5280,
+     "iops": 0,
+     "mb_s": 2440000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    },
+    {
+     "elapsed_s": 5340,
+     "iops": 0,
+     "mb_s": 2445000000,
+     "avg_latency_us": 200,
+     "max_latency_us": 1500
+    }
+   ]
+  }
+ ],
+ "xsr_segments": [
+  {
+   "name": "SEQ 1024KiB",
+   "minutes": 10,
+   "peak_avg_latency_us": 1200,
+   "peak_max_latency_us": 9000,
+   "peak_mb_s": 2400000000
+  },
+  {
+   "name": "RND 4KiB",
+   "minutes": 10,
+   "peak_avg_latency_us": 800,
+   "peak_max_latency_us": 7000,
+   "peak_mb_s": 900000000
+  },
+  {
+   "name": "SEQ 128KiB",
+   "minutes": 10,
+   "peak_avg_latency_us": 600,
+   "peak_max_latency_us": 5000,
+   "peak_mb_s": 2300000000
+  }
+ ],
+ "bw_recovery_secs": 212,
+ "purge": null,
+ "write_cache_enabled": true,
+ "health_before": null,
+ "health_after": null,
+ "step_temps_c": [],
+ "deviations": [],
+ "compliant": true,
+ "wsat_minute_bytes": [
+  4669440000,
+  9353256960,
+  14013358080,
+  18608578560,
+  23132651520,
+  27619737600,
+  32113213440,
+  36625735680,
+  41127567360,
+  45573980160,
+  49946296320,
+  54269214720,
+  58587832320,
+  62926479360,
+  67266109440,
+  71561994240,
+  75784765440,
+  79947325440,
+  84093296640,
+  88256471040,
+  92430090240,
+  96572989440,
+  100647198720,
+  104653332480,
+  108629483520,
+  112616570880,
+  116620615680,
+  120607211520,
+  124532981760,
+  128385884160
+ ],
+ "pts_histograms": [
+  {
+   "name": "MaxIOPS 4KiB",
+   "bins": [
+    {
+     "lo_us": 1,
+     "hi_us": 2,
+     "count": 40
+    },
+    {
+     "lo_us": 2,
+     "hi_us": 4,
+     "count": 335
+    },
+    {
+     "lo_us": 4,
+     "hi_us": 8,
+     "count": 2187
+    },
+    {
+     "lo_us": 8,
+     "hi_us": 16,
+     "count": 11109
+    },
+    {
+     "lo_us": 16,
+     "hi_us": 32,
+     "count": 43937
+    },
+    {
+     "lo_us": 32,
+     "hi_us": 64,
+     "count": 135335
+    },
+    {
+     "lo_us": 64,
+     "hi_us": 128,
+     "count": 324652
+    },
+    {
+     "lo_us": 128,
+     "hi_us": 256,
+     "count": 606531
+    },
+    {
+     "lo_us": 256,
+     "hi_us": 512,
+     "count": 882497
+    },
+    {
+     "lo_us": 512,
+     "hi_us": 1024,
+     "count": 1000000
+    },
+    {
+     "lo_us": 1024,
+     "hi_us": 2048,
+     "count": 882497
+    },
+    {
+     "lo_us": 2048,
+     "hi_us": 4096,
+     "count": 606531
+    },
+    {
+     "lo_us": 4096,
+     "hi_us": 8192,
+     "count": 324652
+    },
+    {
+     "lo_us": 8192,
+     "hi_us": 16384,
+     "count": 135335
+    },
+    {
+     "lo_us": 16384,
+     "hi_us": 32768,
+     "count": 43937
+    },
+    {
+     "lo_us": 32768,
+     "hi_us": 65536,
+     "count": 11109
+    },
+    {
+     "lo_us": 65536,
+     "hi_us": 131072,
+     "count": 2187
+    },
+    {
+     "lo_us": 131072,
+     "hi_us": 262144,
+     "count": 335
+    },
+    {
+     "lo_us": 262144,
+     "hi_us": 524288,
+     "count": 40
+    },
+    {
+     "lo_us": 524288,
+     "hi_us": 1048576,
+     "count": 4
+    },
+    {
+     "lo_us": 1048576,
+     "hi_us": 2097152,
+     "count": 0
+    },
+    {
+     "lo_us": 2097152,
+     "hi_us": 4194304,
+     "count": 0
+    },
+    {
+     "lo_us": 4194304,
+     "hi_us": 8388608,
+     "count": 0
+    },
+    {
+     "lo_us": 8388608,
+     "hi_us": 16777216,
+     "count": 0
+    }
+   ]
+  }
+ ],
+ "pts_oio_curve": [
+  {
+   "toio": 1,
+   "iops": 12409,
+   "mb_s": null
+  },
+  {
+   "toio": 2,
+   "iops": 23962,
+   "mb_s": null
+  },
+  {
+   "toio": 4,
+   "iops": 44734,
+   "mb_s": null
+  },
+  {
+   "toio": 8,
+   "iops": 78351,
+   "mb_s": null
+  },
+  {
+   "toio": 16,
+   "iops": 122597,
+   "mb_s": null
+  },
+  {
+   "toio": 32,
+   "iops": 161694,
+   "mb_s": null
+  },
+  {
+   "toio": 64,
+   "iops": 178138,
+   "mb_s": null
+  },
+  {
+   "toio": 128,
+   "iops": 179981,
+   "mb_s": null
+  },
+  {
+   "toio": 256,
+   "iops": 180000,
+   "mb_s": null
+  }
+ ],
+ "pts_iops_markers": [
+  {
+   "name": "MaxIOPS",
+   "toio": 256,
+   "iops": 180000
+  },
+  {
+   "name": "MidIOPS",
+   "toio": 32,
+   "iops": 150000
+  },
+  {
+   "name": "MinIOPS",
+   "toio": 1,
+   "iops": 11000
+  }
+ ]
+}

@@ -1,0 +1,37 @@
+/* Pre-run summary. A container-sized grid: wraps, never forces horizontal scroll. */
+.prs {
+  margin: 0 0 var(--sp-2);
+  min-width: 0;
+}
+.prs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: var(--sp-2) var(--sp-4);
+  margin: var(--sp-1) 0 0;
+}
+.prs-item {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.prs-item dt {
+  font-size: var(--fs-xs);
+  opacity: 0.75;
+}
+.prs-item dd {
+  margin: 0;
+  font-size: var(--fs-base);
+}
+.prs-write {
+  grid-column: 1 / -1;
+}
+.prs-basis {
+  display: block;
+  font-size: var(--fs-xs);
+  opacity: 0.85;
+  margin-top: var(--sp-1);
+}
+.prs-notes {
+  margin: var(--sp-2) 0 0;
+  padding-left: var(--sp-4);
+  font-size: var(--fs-sm);
+}

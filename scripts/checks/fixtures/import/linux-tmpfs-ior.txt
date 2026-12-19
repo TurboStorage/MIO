@@ -1,0 +1,38 @@
+IOR-4.0.0: MPI Coordinated Test of Parallel I/O
+Began               : Wed Dec  2 01:18:14 2026
+Command line        : /home/user/tools/ior-4.0.0/install/bin/ior -a POSIX -w -r -F -b 256m -t 4k -o /dev/shm/imp-real/ior.dat
+Machine             : Linux bench-host
+TestID              : 0
+StartTime           : Wed Dec  2 01:18:14 2026
+Path                : /dev/shm/imp-real/ior.dat.00000000
+FS                  : 15.2 GiB   Used FS: 0.4%   Inodes: 3.8 Mi   Used Inodes: 0.0%
+
+Options: 
+api                 : POSIX
+apiVersion          : 
+test filename       : /dev/shm/imp-real/ior.dat
+access              : file-per-process
+type                : independent
+segments            : 1
+ordering in a file  : sequential
+ordering inter file : no tasks offsets
+nodes               : 1
+tasks               : 1
+clients per node    : 1
+repetitions         : 1
+xfersize            : 4096 bytes
+blocksize           : 256 MiB
+aggregate filesize  : 256 MiB
+
+Results: 
+
+access    bw(MiB/s)  IOPS       Latency(s)  block(KiB) xfer(KiB)  open(s)    wr/rd(s)   close(s)   total(s)   iter
+------    ---------  ----       ----------  ---------- ---------  --------   --------   --------   --------   ----
+write     3637       931357     0.000001    262144     4.00       0.000006   0.070366   0.000005   0.070378   0   
+read      5609       1436189    0.000001    262144     4.00       0.000008   0.045632   0.000004   0.045644   0   
+
+Summary of all tests:
+Operation   Max(MiB)   Min(MiB)  Mean(MiB)     StdDev   Max(OPs)   Min(OPs)  Mean(OPs)     StdDev    Mean(s) Stonewall(s) Stonewall(MiB) Test# #Tasks tPN reps fPP reord reordoff reordrand seed segcnt   blksiz    xsize aggs(MiB)   API RefNum
+write        3637.50    3637.50    3637.50       0.00  931199.23  931199.23  931199.23       0.00    0.07038         NA            NA     0      1   1    1   1     0        1         0    0      1 268435456     4096     256.0 POSIX      0
+read         5608.62    5608.62    5608.62       0.00 1435806.14 1435806.14 1435806.14       0.00    0.04564         NA            NA     0      1   1    1   1     0        1         0    0      1 268435456     4096     256.0 POSIX      0
+Finished            : Wed Dec  2 01:18:15 2026

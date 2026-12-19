@@ -1,0 +1,41 @@
+start
+connected to: /dev/nvme0n1
+ all connections: [ /dev/nvme0n1]
+used channels: 1
+io_uring parameters: sq_entries: 0 cq_entries: 0 flags: 0 sq_thread_cpu: 0 sq_thread_idle: 0 features: 0 wq_fd: 0
+filename: /dev/nvme0n1 filesize: 107374182400 use: 107374182400 (fill: 1) in pages: 26214399
+io_size: 1000 GiB pages: 262144000 per thread
+init: disable, crc: 1, random: 1
+ionengine: io_uring iodepth: 1 bs: 4096
+Distribution Histogram
+(min: 99477, max: 100601)
+####################################################################################################
+####################################################################################################
+####################################################################################################
+####################################################################################################
+####################################################################################################
+####################################################################################################
+####################################################################################################
+####################################################################################################
+####################################################################################################
+####################################################################################################
+|---------|---------|---------|---------|---------|---------|---------|---------|---------|---------
+0        10        20        30        40        50        60        70        80        90       100
+ Pattern: uniform
+filesize: 100 GB, io_size/thr: 1000 GB, bs: 4096, totalBlocks: 26214400, writePercent: 0, iodepth: 1, iodepth_batch_complete_min: 0, iodepth_batch_complete_max: 0, fdatasync: 0
+runtime: 10 s
+0 read: 0 MB/s (0 IOPS) write: 0 MB/s (0 IOPS) WA: 0 (phyW: 0 phyR: 0)
+1 read: 225 MB/s (57635 IOPS) write: 0 MB/s (0 IOPS) WA: 0 (phyW: 0 phyR: 0)
+2 read: 332 MB/s (85053 IOPS) write: 0 MB/s (0 IOPS) WA: 0 (phyW: 0 phyR: 0)
+3 read: 167 MB/s (42906 IOPS) write: 0 MB/s (0 IOPS) WA: 0 (phyW: 0 phyR: 0)
+4 read: 451 MB/s (115534 IOPS) write: 0 MB/s (0 IOPS) WA: 0 (phyW: 0 phyR: 0)
+5 read: 448 MB/s (114886 IOPS) write: 0 MB/s (0 IOPS) WA: 0 (phyW: 0 phyR: 0)
+6 read: 440 MB/s (112856 IOPS) write: 0 MB/s (0 IOPS) WA: 0 (phyW: 0 phyR: 0)
+7 read: 442 MB/s (113378 IOPS) write: 0 MB/s (0 IOPS) WA: 0 (phyW: 0 phyR: 0)
+8 read: 445 MB/s (113975 IOPS) write: 0 MB/s (0 IOPS) WA: 0 (phyW: 0 phyR: 0)
+9 read: 439 MB/s (112563 IOPS) write: 0 MB/s (0 IOPS) WA: 0 (phyW: 0 phyR: 0)
+10 read: 440 MB/s (112757 IOPS) write: 0 MB/s (0 IOPS) WA: 0 (phyW: 0 phyR: 0)
+uring: 0,0,0,20,60,0,0,0,0,0,0,0,0
+summary total: 0.09818 MIOPS (reads: 0.09818 write: 0) total: 0.3745 GiB/s (reads: 0.3745 write: 0)
+latency [us]: read avg: 11.48 50p: 10 99p: 48 99.9p: 53 write avg: 0 50p: 0 99p: 0 99.9p: 0
+fin

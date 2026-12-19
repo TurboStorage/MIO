@@ -1,0 +1,15 @@
+{
+  "bundle": {
+    "windows": {
+      "nsis": {
+        "installerHooks": "windows/hooks.nsh"
+      }
+    },
+    "resources": [
+      "../LICENSE",
+      "../LICENSE-LGPL-2.1.txt",
+      "../THIRD_PARTY_NOTICES.md", "../DEPENDENCY-LICENSES.txt",
+      "../build-out/mapio-bench.exe"
+    ]
+  }
+}

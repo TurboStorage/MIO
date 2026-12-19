@@ -1,0 +1,27 @@
+node_modules
+dist
+src-tauri/target
+src-tauri/gen
+src-tauri/target-i
+/target/
+/output/
+/.playwright-cli/
+*.log
+/research_notes/
+/HAND-OFF-*.md
+/PLAN-*.md
+/docs/tasks/
+/docs/archive/
+/docs/prompts/
+/docs/reviews/
+
+# PawnIO installer: not redistributed; dev copy only
+src-tauri/resources/PawnIO_setup.exe
+
+# Linux package staging and generated BTF header
+/build-out/
+src-tauri/ebpf/vmlinux.h
+src-tauri/ebpf/*.bpf.o
+
+# Release folders from scripts/release.sh and release.ps1
+/release-out/

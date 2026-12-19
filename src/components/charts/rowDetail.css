@@ -1,0 +1,22 @@
+/* Row detail views: cards wrap, tables wrap; no sideways scrolling anywhere. */
+.rdv { min-width: 0; max-width: 100%; }
+/* Wide tables scroll inside their own frame or card, never past the chart panel. */
+.rdv .vizr-frame,
+.rdv-card { min-width: 0; max-width: 100%; overflow-x: auto; }
+.rdv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--sp-2); margin: var(--sp-2) 0; }
+.rdv-card { min-width: 0; border: 1px solid var(--line); border-radius: 6px; padding: var(--sp-2) var(--sp-2); margin: var(--sp-2) 0; }
+.rdv-title { font-weight: 600; color: var(--muted); margin-bottom: var(--sp-1); }
+.rdv-kv { margin: 0; display: grid; grid-template-columns: 1fr; gap: var(--sp-1); }
+.rdv-kv > div { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); justify-content: space-between; border-bottom: 1px solid var(--line); padding: var(--sp-1) 0; }
+.rdv-kv dt { color: var(--muted); }
+.rdv-kv dd { margin: 0; overflow-wrap: anywhere; word-break: break-word; text-align: right; }
+.rdv-nr, .rdv-nr dd, .orv-table td.rdv-nr, .orv-table tr.rdv-nr td { color: var(--muted); font-style: italic; }
+.rdv-warn dd { color: var(--warn); }
+.rdv-bar { display: inline-block; height: 8px; max-width: 60%; background: var(--read, #22d3ee); border-radius: 2px; vertical-align: middle; }
+/* Chart key under an inline chart (the inline chart draws no legend). */
+.rdv-key { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); margin: 0 0 var(--sp-2); }
+.rdv-key > span { display: inline-flex; align-items: center; gap: var(--sp-1); }
+.rdv-key i { display: inline-block; width: 12px; height: 0; border-top: 2px solid; }
+/* Worker tables: headers wrap at word boundaries, not inside words. */
+.rdv-wtab th { overflow-wrap: normal; word-break: normal; white-space: normal; }
+.rdv-wtab td { overflow-wrap: anywhere; }

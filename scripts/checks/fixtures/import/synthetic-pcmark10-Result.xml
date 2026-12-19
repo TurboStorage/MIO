@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<result version="1.0" benchmark="PCMark 10 Storage">
+  <!-- synthetic fixture: element names assumed from the technical guide, not from a captured result -->
+  <storagescore>1556</storagescore>
+  <bandwidth unit="MB/s">251.83</bandwidth>
+  <accesstime unit="us">109</accesstime>
+</result>

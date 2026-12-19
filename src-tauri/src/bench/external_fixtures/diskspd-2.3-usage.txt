@@ -1,0 +1,2 @@
+Usage: <diskspd.exe path, sanitised> [options] target1 [ target2 [ target3 ...] ]
+version 2.3.0 (2026/06/15)

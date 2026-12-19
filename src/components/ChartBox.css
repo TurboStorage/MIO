@@ -1,0 +1,19 @@
+/* Title row of a chart card: the title on the left, the Export button on the right, centered on one line.
+   The box keeps its padding (var(--sp-2) var(--sp-3), styles.css .dk-box); the row adds no extra margin of its own. */
+.cb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-1);
+}
+.cb-head .dk-sub,
+.dk-box .cb-head .dk-sub {
+  margin: 0;
+  min-width: 0;
+}
+.cb-head .xm-trigger {
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-xs);
+  min-height: 0;
+}

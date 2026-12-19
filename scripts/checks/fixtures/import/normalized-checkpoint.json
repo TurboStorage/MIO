@@ -1,0 +1,34 @@
+{
+  "mapio_schema": "normalized-run",
+  "schema_version": 1,
+  "tool_version": "fio 3.42 · adapter 1",
+  "label": "Pascari X201P checkpoint phase example",
+  "when_ms": 1796256000000,
+  "notes": ["Fixture only; not a live drive measurement."],
+  "rows": [
+    {
+      "name": "4K paced foreground read",
+      "bs": 4096,
+      "qd": 32,
+      "threads": 4,
+      "read_pct": 100,
+      "seq": false,
+      "iops": 20000,
+      "mbps": 81.92,
+      "ios": 1200000,
+      "p99_us": 280,
+      "comparison": {
+        "workload": "4k-randread-paced",
+        "metric": "p99",
+        "unit": "us",
+        "timing_basis": "due_time_to_completion",
+        "window_s": 60,
+        "target": "serial:fixture-x201p",
+        "cache_state": "fio direct=1; cache conditions recorded externally",
+        "platform": "Gen4 development rig",
+        "link": "PCIe Gen4 x4",
+        "offered_iops": 20000
+      }
+    }
+  ]
+}

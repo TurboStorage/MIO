@@ -1,0 +1,19 @@
+{
+  "num_accelerators": 1,
+  "hostname": "linuxhost",
+  "metric": {
+    "train_au_percentage": [
+      92.1
+    ],
+    "train_au_mean_percentage": 92.1,
+    "train_au_stdev_percentage": 0,
+    "train_au_meet_expectation": "success",
+    "train_throughput_samples_per_second": [
+      210.5
+    ],
+    "train_throughput_mean_samples_per_second": 210.5,
+    "train_throughput_stdev_samples_per_second": 0,
+    "train_io_mean_MB_per_second": 42.1,
+    "train_io_stdev_MB_per_second": 0
+  }
+}

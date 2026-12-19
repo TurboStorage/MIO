@@ -1,0 +1,22 @@
+{
+  "bundle": {
+    "targets": ["deb"],
+    "resources": ["../LICENSE", "../LICENSE-LGPL-2.1.txt", "../THIRD_PARTY_NOTICES.md", "../DEPENDENCY-LICENSES.txt"],
+    "linux": {
+      "deb": {
+        "depends": ["bpftrace", "libbpf1"],
+        "postInstallScript": "../packaging/linux/postinst.sh",
+        "preRemoveScript": "../packaging/linux/prerm.sh",
+        "postRemoveScript": "../packaging/linux/postrm.sh",
+        "files": {
+          "/usr/libexec/mapio/mapio-collector": "../build-out/mapio-collector",
+          "/usr/lib/mapio/mapio_collector.bpf.o": "../build-out/mapio_collector.bpf.o",
+          "/usr/bin/mapio-bench": "../build-out/mapio-bench",
+          "/lib/systemd/system/mapio-collector.service": "../packaging/linux/mapio-collector.service",
+          "/usr/lib/systemd/user/mapio-display.service": "../packaging/linux/mapio-display.service",
+          "/usr/share/mapio/autostart/mapio-display.desktop": "../packaging/linux/mapio-display.desktop"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,27 @@
+/* Import panel (ImportPanel.tsx). Theme variables only; nothing here scrolls sideways. */
+.imp { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.imp * { min-width: 0; }
+.imp-drop { border: 1px dashed var(--line-strong); border-radius: var(--r-md); padding: var(--sp-3); display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); align-items: center; color: var(--muted); font-size: var(--fs-sm); }
+.imp-drop.over { border-color: var(--accent); color: var(--text); }
+.imp-drop input[type="file"] { max-width: 100%; }
+.imp-h { font-weight: 600; }
+.imp-run { border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-1); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.imp-run-top { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); align-items: baseline; justify-content: space-between; }
+.imp-tool { font-weight: 600; }
+.imp-meta { color: var(--muted); }
+.imp-notes { margin: 0; padding-left: var(--sp-4); color: var(--muted); }
+.imp-notes li { overflow-wrap: anywhere; }
+.imp-err { border: 1px solid var(--danger); border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3); font-size: var(--fs-sm); color: var(--danger-text); overflow-wrap: anywhere; display: flex; gap: var(--sp-2); justify-content: space-between; align-items: flex-start; }
+.imp-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: var(--fs-sm); }
+.imp-table th { text-align: left; font-weight: 600; color: var(--muted); padding: var(--sp-1) var(--sp-1); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; vertical-align: bottom; }
+.imp-table td { padding: var(--sp-1) var(--sp-1); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; word-break: break-word; vertical-align: top; }
+.imp-table td.num, .imp-table th.num { text-align: right; }
+.imp-btn { cursor: pointer; border: 1px solid var(--line-strong); background: transparent; color: var(--text); border-radius: var(--r-sm); padding: 0 var(--sp-2); font-size: var(--fs-sm); flex: none; }
+.imp-btn:hover { border-color: var(--accent); }
+@media (max-width: 720px) {
+  .imp-table th:nth-child(n+6), .imp-table td:nth-child(n+6) { display: none; }
+  .imp-ai-table th:nth-child(n+6), .imp-ai-table td:nth-child(n+6) { display: table-cell; }
+  .imp-ai-table th:nth-child(2), .imp-ai-table td:nth-child(2),
+  .imp-ai-table th:nth-child(3), .imp-ai-table td:nth-child(3),
+  .imp-ai-table th:nth-child(9), .imp-ai-table td:nth-child(9) { display: none; }
+}

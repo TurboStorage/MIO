@@ -1,0 +1,33 @@
+.cell-assistant { position:fixed; top:56px; right:10px; bottom:36px; z-index:var(--z-popover); color:var(--text); pointer-events:none }
+.cell-panel { pointer-events:auto; position:relative; width:min(410px, calc(100vw - 24px)); height:100%; min-height:0; display:flex; flex-direction:column; background:var(--glass); border:1px solid var(--line-strong); border-radius:10px; box-shadow:var(--shadow); overflow:hidden }
+.cell-detached { position:fixed; inset:0; background:var(--bg-solid); pointer-events:auto }
+.cell-detached .cell-panel { position:relative; inset:auto; width:100%; height:100%; border:0; border-radius:0; box-shadow:none }
+.cell-window-error { position:fixed; right:16px; bottom:100px; z-index:var(--z-popover); padding:var(--sp-2); color:var(--danger-text); background:var(--glass-strong); border:1px solid var(--line); border-radius:8px }
+.cell-head { flex:none; display:flex; align-items:center; gap:var(--sp-3); padding:var(--sp-3); border-bottom:1px solid var(--line) }
+.cell-head h2 { margin:0; font-size: var(--fs-xl) }.cell-role { color:var(--muted); font-size: var(--fs-sm) }.cell-avatar { width:48px; flex:none }
+.cell-head-actions { margin-left:auto; display:flex; gap:var(--sp-1) }
+.cell-assistant button { font:inherit }
+.cell-head button,.cell-footer button,.cell-starters button { background:var(--glass-strong); color:var(--text); border:1px solid var(--line); border-radius:7px; padding:var(--sp-1) var(--sp-2); cursor:pointer }
+.cell-assistant button:disabled { opacity:.55; cursor:not-allowed }
+.cell-log { flex:1; min-height:0; overflow:auto; padding:var(--sp-3); overscroll-behavior:contain }
+.cell-message { max-width:95%; white-space:pre-wrap; overflow-wrap:anywhere; margin:0 0 var(--sp-3); padding:var(--sp-3); border-radius:10px; background:var(--glass-strong) }
+.cell-msg-user { margin-left:auto; background:var(--glass-hi) }.cell-message small { color:var(--muted) }
+.cell-pending { border-left: 3px solid var(--accent); color: var(--text); }
+.cell-proposal { margin:var(--sp-3) 0; padding:var(--sp-3); max-height:260px; overflow:auto; border:1px solid var(--accent); border-radius:10px; background:var(--glass-strong) }
+.cell-proposal p { margin:var(--sp-2) 0 }.cell-proposal ol { margin:var(--sp-2) 0; padding-left:var(--sp-5) }.cell-proposal-actions { display:flex; gap:var(--sp-2); justify-content:flex-end }
+.cell-proposal button { background:var(--glass-hi); color:var(--text); border:1px solid var(--line); border-radius:6px; padding:var(--sp-2) var(--sp-2) }.cell-action-notice { color:var(--accent); font-size: var(--fs-base) }
+.cell-status,.cell-settings { flex:none; padding:var(--sp-2) var(--sp-3); color:var(--muted); font-size: var(--fs-base) }
+.cell-recovery-hint { display:block; margin-top:var(--sp-1) }
+.cell-settings { max-height:40%; overflow:auto; display:grid; gap:var(--sp-2); border-bottom:1px solid var(--line) }
+.cell-settings label { display:grid; grid-template-columns:145px minmax(0,1fr); align-items:center; gap:var(--sp-2) }
+.cell-settings input,.cell-settings select,.cell-footer select { min-width:0; color:var(--text); background:var(--glass-strong); border:1px solid var(--line); border-radius:5px; padding:var(--sp-1) }
+.cell-settings button { justify-self:end; background:var(--glass-strong); color:var(--text); border:1px solid var(--line); border-radius:7px; padding:var(--sp-1) var(--sp-2) }
+.cell-model-presets { display:flex; flex-wrap:wrap; gap:var(--sp-2); align-items:center }.cell-model-presets small { flex-basis:100% }.cell-model-download p { margin:var(--sp-1) 0; overflow-wrap:anywhere }.cell-model-download small { display:block; margin-top:var(--sp-1); overflow-wrap:anywhere }
+.cell-run-control { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp-2); padding:var(--sp-2) var(--sp-3); border-bottom:1px solid var(--line); font-size: var(--fs-base) }
+.cell-run-control button { margin-left:auto; background:var(--danger); color:white; border:0; border-radius:6px; padding:var(--sp-1) var(--sp-2) }
+.cell-starters { display:flex; flex-wrap:wrap; gap:var(--sp-2); padding:var(--sp-1) var(--sp-3) }
+.cell-form { display:flex; gap:var(--sp-2); padding:var(--sp-2) var(--sp-3); flex:none }.cell-form textarea { flex:1; min-width:0; resize:vertical; max-height:112px; color:var(--text); background:var(--glass-strong); border:1px solid var(--line); border-radius:8px; padding:var(--sp-2); font:inherit }
+.cell-form button { padding:var(--sp-2) var(--sp-3); border:0; border-radius:8px; background:var(--accent); color:var(--bg-solid) }
+.cell-footer { display:flex; justify-content:flex-end; gap:var(--sp-2); padding:0 var(--sp-3) var(--sp-3); flex:none }
+.cell-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0,0,0,0) }
+@media (prefers-reduced-motion:reduce) { .cell-assistant * { scroll-behavior:auto !important } }

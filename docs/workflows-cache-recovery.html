@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MapIO drive test workflows</title>
+<meta name="mapio:search" content="Diagrams of storage benchmark workflows: a full-drive fill followed by idle gaps and write bursts that each end when the drive's speed drops, the rule that decides how a burst ends, and pipelines for proposed SSD tests such as cache-full copy, fullness sweep and power efficiency. Flowcharts on a deep green and white page, like a transit route map.">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: engineering desk, plain and exact.
+   IDEA: a transit route map: each test is a line, each step a stop, the end rules are junctions.
+   PICTURE: the cache recovery line drawn large in the first screen.
+   COLOUR and TYPE: deep green ground, white, lime-white, coral for stop and failure; Inter Tight + Inter.
+   LAYOUT: finding on top, big route, decision diagram, then one route per proposed test. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1513);--ink:light-dark(#10201c,#e8f0ec);--dim:light-dark(#4d615b,#9fb3ac);--rule:light-dark(#d6e2dd,#2a3833);--g:#00463c;--lime:#e6f5c8;--coral:#ff6f59;--card:light-dark(#f4f8f6,#16201d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;line-height:1.08;text-wrap:balance;margin:0 0 .4em}
+h1{font-size:clamp(30px,4.4vw,48px)}h2{font-size:28px}h3{font-size:19px}
+.band{padding:clamp(28px,4vw,64px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--g);color:#fff}
+.hero p{max-width:68ch;color:var(--lime)}
+.nav{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:14px}
+.nav a{color:#fff;font-weight:600;font-size:14px}
+svg{display:block;width:100%;height:auto;max-width:100%}
+.route{margin-top:22px;background:#063d35;border-radius:10px;padding:14px}
+figure{margin:0}figcaption{font-size:14px;color:var(--dim);margin-top:8px;max-width:80ch}
+.hero figcaption{color:var(--lime)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,520px),1fr));gap:22px}
+.card{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:18px}
+.card p{margin:.2em 0 .8em;color:var(--dim);font-size:15px}
+.tag{display:inline-block;font-size:12px;font-weight:600;border-radius:99px;padding:2px 10px;margin-left:6px;vertical-align:2px}
+.built{background:#c9ecd9;color:#00463c}.next{background:#ffe0d9;color:#8a2a1a}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--rule);vertical-align:top}
+td.n{text-align:right;white-space:nowrap}
+.scroll{overflow-x:auto}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:600}.stack td:empty{display:none}}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script></head><body>
+
+<section class="band hero"><div class="wrap">
+<h1>Cache recovery runs on the drive's own numbers: fill everything, rest, write until it slows again</h1>
+<p>Built into Drive profile (commit 3983bff). No step is limited by time: the fill ends when the free space is written, and each burst ends when that drive drops below its own halfway speed, or after one more full pass.</p>
+<div class="nav"><a href="#recovery">Recovery run</a><a href="#burst-rule">How a burst ends</a><a href="#archive">Archive numbers</a><a href="#proposed">Proposed tests</a></div>
+<figure class="route" id="recovery">
+<svg viewBox="0 0 1200 300" role="img" aria-label="Drive profile with cache recovery: plan and confirm, preallocate the file, fill the whole free space, then four rounds of idle gap and burst, then delete, trim and report.">
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#e6f5c8"/></marker></defs>
+<g font-family="Inter,sans-serif" fill="#fff" font-size="13">
+<line x1="40" y1="110" x2="1160" y2="110" stroke="#e6f5c8" stroke-width="6" stroke-linecap="round"/>
+<g id="stops"></g>
+<path d="M600 140 C600 240, 1010 240, 1010 140" fill="none" stroke="#e6f5c8" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#a)"/>
+<text x="805" y="258" text-anchor="middle" fill="#e6f5c8">repeat for 30 s, 1 min, 5 min, 30 min</text>
+</g></svg>
+<figcaption>One run, left to right. The four idle gaps come from the Iometer Write Saturation method in the 170-drive archive. Health polling (heat, warnings, link, byte count) runs the whole time, idle included.</figcaption>
+</figure>
+</div></section>
+
+<section class="band" id="burst-rule"><div class="wrap grid">
+<div>
+<h2>How a burst ends</h2>
+<p>The threshold comes from fill 1: halfway between its fast level and its level after the first drop (60% of the fast level if the fill never dropped). A burst is judged one second at a time.</p>
+<figure><svg viewBox="0 0 560 360" role="img" aria-label="Decision: if the first 10 seconds are all under the threshold the drive did not recover; if it stays fast then drops for 10 seconds, the bytes before the drop are the cache that came back; if one full pass is written without a drop, no drop in the pass." id="dec"></svg>
+<figcaption>Ten seconds under the line is the drop rule the tier detector already uses.</figcaption></figure>
+</div>
+<div>
+<h2>What the burst graph looks like</h2>
+<figure><svg viewBox="0 0 560 360" role="img" aria-label="Three example bursts against the threshold: recovered then dropped, not recovered, and no drop in the pass." id="shapes"></svg>
+<figcaption>Example shapes, not measured data. The dashed line is the drive's own threshold.</figcaption></figure>
+</div>
+</div></section>
+
+<section class="band" id="archive" style="background:var(--card)"><div class="wrap">
+<h2>Why nothing is capped: the 170-drive archive</h2>
+<p style="max-width:70ch;color:var(--dim)">From the per-second Write Saturation files in <code>D:\Work\Archive\- Z690 SSD results</code>. Only the WS folders were read.</p>
+<div class="scroll"><table class="stack"><thead><tr><th>Measure</th><th>Range seen</th><th>What it rules out</th></tr></thead><tbody id="arch"></tbody></table></div>
+</div></section>
+
+<section class="band" id="proposed"><div class="wrap">
+<h2>Proposed tests, drawn as routes</h2>
+<p style="color:var(--dim);max-width:70ch">Each ends on bytes or on a drive event, never on a clock, except the idle gaps you set. Green tag: built. Coral: proposed.</p>
+<div class="grid" id="tests"></div>
+</div></section>
+
+<script>{
+const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// Hero route stops
+const stops=[[60,'Plan','free space, wear, token'],[200,'Confirm','you tick the amount'],[340,'Preallocate','file sized, not written'],[480,'Fill','whole free space, once'],[600,'Idle gap','nothing written'],[730,'Burst','until speed drops'],[870,'Judge','came back? recovered?'],[1010,'Next gap','or finish'],[1140,'Clean up','delete, trim, report']];
+document.getElementById('stops').innerHTML=stops.map(([x,a,b],i)=>`<circle cx="${x}" cy="110" r="${i==4||i==5?14:11}" fill="${i==4?'#063d35':'#fff'}" stroke="${i==5?'#ff6f59':'#e6f5c8'}" stroke-width="4"/><text x="${x}" y="${i%2?160:70}" text-anchor="middle" font-weight="600" font-size="14">${esc(a)}</text><text x="${x}" y="${i%2?178:88}" text-anchor="middle" fill="#e6f5c8" font-size="12">${esc(b)}</text>`).join('');
+// Decision diagram
+const box=(x,y,w,h,t,s,c)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="${c||'none'}" stroke="currentColor" stroke-opacity=".35"/><text x="${x+w/2}" y="${y+h/2-(s?4:-5)}" text-anchor="middle" font-weight="600" font-size="13" fill="currentColor">${esc(t)}</text>${s?`<text x="${x+w/2}" y="${y+h/2+14}" text-anchor="middle" font-size="12" fill="currentColor" opacity=".7">${esc(s)}</text>`:''}`;
+const ar=(x1,y1,x2,y2,l)=>`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="currentColor" stroke-opacity=".6" marker-end="url(#m)"/>${l?`<text x="${(x1+x2)/2+6}" y="${(y1+y2)/2-4}" font-size="12" fill="currentColor">${esc(l)}</text>`:''}`;
+document.getElementById('dec').innerHTML=`<defs><marker id="m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>`+
+box(170,10,220,50,'Write the next second','after the idle gap')+ar(280,60,280,95)+
+box(150,95,260,50,'10 s in a row under the line?','')+
+ar(150,120,70,200,'yes, from 1st s')+ar(280,145,280,200,'yes, later')+ar(410,120,490,200,'no')+
+box(5,200,150,70,'Not recovered','slow from the start','rgba(255,111,89,.18)')+
+box(195,200,170,70,'Came back, dropped','bytes before = cache','rgba(0,70,60,.15)')+
+box(405,200,150,70,'Keep writing','one pass written?')+ar(480,270,480,320,'yes')+
+box(405,320,150,36,'No drop in pass','')+`<path d="M555 235 C590 235,590 120,412 120" fill="none" stroke="currentColor" stroke-opacity=".45" stroke-dasharray="4 4" marker-end="url(#m)"/><text x="565" y="180" font-size="12" fill="currentColor" text-anchor="end">no</text>`;
+// Burst shapes
+const W=560,H=360,pad=40,y=v=>H-pad-(v/3400)*(H-2*pad);
+const line=(pts,c,d)=>`<polyline points="${pts.map(([x,v])=>`${pad+x*(W-2*pad)/100},${y(v)}`).join(' ')}" fill="none" stroke="${c}" stroke-width="2.5" ${d||''}/>`;
+const A=[[0,3000],[30,2950],[33,700],[60,650]],B=[[0,650],[14,700]],C=[[0,3000],[100,2900]];
+document.getElementById('shapes').innerHTML=`<line x1="${pad}" y1="${H-pad}" x2="${W-10}" y2="${H-pad}" stroke="currentColor" stroke-opacity=".3"/><text x="${pad}" y="22" font-size="12" fill="currentColor">MB/s</text><text x="${W-10}" y="${H-12}" text-anchor="end" font-size="12" fill="currentColor">bytes written in the burst</text>`+
+`<line x1="${pad}" x2="${W-10}" y1="${y(1800)}" y2="${y(1800)}" stroke="#ff6f59" stroke-dasharray="6 5"/><text x="${W-12}" y="${y(1800)-6}" text-anchor="end" font-size="12" fill="#ff6f59">threshold</text>`+
+line(C,'currentColor','stroke-opacity=".35"')+line(A,'#00a383')+line(B,'#ff6f59')+
+`<text x="${pad+31*(W-2*pad)/100}" y="${y(3000)-10}" font-size="12" fill="currentColor">came back, then dropped</text><text x="${pad+16*(W-2*pad)/100}" y="${y(700)+18}" font-size="12" fill="currentColor">not recovered</text><text x="${pad+60*(W-2*pad)/100}" y="${y(2900)-10}" font-size="12" fill="currentColor" opacity=".7">no drop in a whole pass</text>`;
+// Archive table
+const arch=[['Cache size at first drop','0.6% to 79% of capacity (median 11%); two drives held 1.5 TB and 3.2 TB','Any fixed span: it would cut off a dynamic cache'],['Speed after the drop','2% to 59% of burst speed (median 27%)','A fixed "drop" number: each drive needs its own threshold'],['Slowest sustained write','43 MB/s','The old 50 MB/s stall stop (now 5 MB/s for 60 s)'],['Burst after idle vs first burst','30 s 48%, 1 min 55%, 5 min 67%, 30 min 67% (medians)','Assuming a drive is back to full after a rest'],['No drop in a one-hour fill','27 of 170 drives','Treating "no drop" as an error: it is a result']];
+document.getElementById('arch').innerHTML=arch.map(r=>`<tr>${r.map(c=>`<td>${esc(c)}</td>`).join('')}</tr>`).join('');
+// Proposed tests as small routes
+const tests=[
+ {t:'Drive profile + cache recovery',s:'built',d:'Fill the free space, then idle and burst four times.',st:['Fill','Idle','Burst to drop','Repeat','Report']},
+ {t:'Archive percentile',s:'next',d:'No new I/O: place this drive among the 170 archived drives.',st:['Run result','Load archive','Rank cache, speed, recovery','Report']},
+ {t:'Copy with cache full vs empty',s:'next',d:'Your DiskBench 50 GB copy, before and right after a fill.',st:['Fresh copy','Fill','Copy again','Compare']},
+ {t:'Write MB/s per watt',s:'next',d:'Power log beside the fill: energy per GB in the cache and after it.',st:['Fill + power log','Split at drop','J/GB each side']},
+ {t:'Heat vs cache drop',s:'next',d:'A drop with a rising temperature slope is heat; a flat slope is cache.',st:['Fill + temp','Each drop','Slope check','Label cause']},
+ {t:'Fullness sweep',s:'next',d:'Pre-fill to 0, 50, 90% used, then run the fill; cache size per level.',st:['Pre-fill X%','Fill rest','Cache size','Next level']},
+ {t:'Read latency during a fill',s:'next',d:'QD1 reads while the fill writes: the stutter when the cache ends.',st:['Fill','QD1 reads','p99 per tier']},
+ {t:'Fresh vs used drive',s:'next',d:'Compare the same run after trim and with the drive full of data.',st:['Trim, run','Leave data, run','Compare']}];
+const mini=st=>{const n=st.length,w=520,step=(w-60)/(n-1);return `<svg viewBox="0 0 ${w} 90" role="img" aria-label="${esc(st.join(', then '))}"><line x1="30" y1="30" x2="${30+step*(n-1)}" y2="30" stroke="#00463c" stroke-width="5" stroke-linecap="round"/>${st.map((s,i)=>`<circle cx="${30+step*i}" cy="30" r="8" fill="var(--bg)" stroke="#00463c" stroke-width="4"/><text x="${30+step*i}" y="${i%2?78:62}" text-anchor="${i==0?'start':i==n-1?'end':'middle'}" font-size="13" fill="currentColor">${esc(s)}</text>`).join('')}</svg>`};
+document.getElementById('tests').innerHTML=tests.map(x=>`<div class="card"><h3>${esc(x.t)}<span class="tag ${x.s=='built'?'built':'next'}">${x.s=='built'?'built':'proposed'}</span></h3><p>${esc(x.d)}</p>${mini(x.st)}</div>`).join('');
+}</script>
+</body></html>

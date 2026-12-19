@@ -1,0 +1,5 @@
+.mp { display: grid; gap: var(--sp-2); }
+.mp-row { display: flex; gap: var(--sp-2); align-items: flex-end; flex-wrap: wrap; }
+.mp-err { color: var(--danger-text); }
+.mp-confirm { display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; padding: var(--sp-2) var(--sp-3); border: 1px solid var(--warn); border-radius: var(--r-md); }
+.mp-note { display: grid; gap: var(--sp-1); padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-md); }

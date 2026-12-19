@@ -1,0 +1,5 @@
+
+--- /dev/nvme0n1 (block device 1.82 TiB) ioping statistics ---
+70.1 k requests completed in 2.98 s, 273.9 MiB read, 23.5 k iops, 92.0 MiB/s
+generated 70.1 k requests in 3.00 s, 273.9 MiB, 23.4 k iops, 91.3 MiB/s
+min/avg/max/mdev = 39.1 us / 42.5 us / 708.0 us / 7.42 us

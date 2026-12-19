@@ -1,0 +1,3 @@
+tracepoint:syscalls:sys_enter_write /comm == "python3"/ { printf("enter_write %d fd=%d count=%d\n", pid, args->fd, args->count); }
+tracepoint:syscalls:sys_exit_write /comm == "python3"/ { printf("exit_write %d ret=%d\n", pid, args->ret); }
+tracepoint:syscalls:sys_enter_read /comm == "python3"/ { printf("enter_read %d fd=%d\n", pid, args->fd); }

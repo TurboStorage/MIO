@@ -1,0 +1,23 @@
+Running xnvme perf with arguments:
+- Devices: [/dev/ng0n1] (total: 1)
+- io pattern: randread
+- queues per device: 1
+- queue depth: 32
+- gpu-issued batches per queue: 1
+- cq in gpu memory: no
+- sq in host memory: no
+- buf host bounce (read to host, copy to GPU): no
+- completion: cb
+- io size: 4096
+- runtime: 10
+- CPUs: [2] (total: 1)
+- host_heap_size: 16781312 bytes
+
+====================================================================
+ xnvme perf run (v0.8.1 - unknown) (elapsed: 10.02s)
+====================================================================
+ Device                  CPUs          IOPS      MiB/s   Failed
+ /dev/ng0n1                 2      83013.46     324.27        0
+--------------------------------------------------------------------
+ Total:                            83013.46     324.27        0
+====================================================================

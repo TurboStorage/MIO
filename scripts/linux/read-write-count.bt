@@ -1,0 +1,21 @@
+// Diagnostic spike only: attach to one explicitly supplied process for 10 seconds.
+// This counts successful read/write syscall return values. It does not capture paths,
+// vectored I/O, io_uring, mmap I/O, or block completions and is not the MapIO collector.
+// Loading this program requires the project's separate approval for privileged tracing.
+
+tracepoint:syscalls:sys_exit_read /pid == $1 && args->ret > 0/
+{
+  @read_calls = count();
+  @read_bytes = sum(args->ret);
+}
+
+tracepoint:syscalls:sys_exit_write /pid == $1 && args->ret > 0/
+{
+  @write_calls = count();
+  @write_bytes = sum(args->ret);
+}
+
+interval:s:10
+{
+  exit();
+}

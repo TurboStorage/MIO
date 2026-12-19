@@ -1,0 +1,41 @@
+{
+  "name": "mapio",
+  "private": true,
+  "version": "0.1.1",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "tauri": "tauri",
+    "check": "node scripts/run-checks.mjs && node scripts/checks/contrast.mjs && node scripts/checks/parity-matrix.mjs --public-export",
+    "verify": "tsc --noEmit && npm run check && npm run build",
+    "layout": "node scripts/layoutCheck.mjs",
+    "lint": "eslint src scripts vite.config.ts eslint.config.mjs"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-opener": "^2.5.0",
+    "d3-hierarchy": "^3.1.2",
+    "modern-screenshot": "^4.7.0",
+    "pixi.js": "^8.13.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@tauri-apps/cli": "^2.13.0",
+    "@types/d3-hierarchy": "^3.1.7",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0",
+    "vite": "^8.4.3"
+  },
+  "license": "MIT"
+}

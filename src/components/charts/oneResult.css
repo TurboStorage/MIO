@@ -1,0 +1,20 @@
+/* Charts on one result: no sideways scrolling anywhere; tables wrap. */
+.orv { min-width: 0; max-width: 100%; }
+.orv-tabs { display: flex; gap: var(--sp-2); flex-wrap: wrap; margin: var(--sp-2) 0; }
+.orv-check { display: inline-flex; align-items: center; gap: var(--sp-2); margin: var(--sp-1) 0; }
+.orv-table { width: 100%; border-collapse: collapse; margin-top: var(--sp-2); table-layout: auto; }
+.orv-table th { text-align: left; font-weight: 600; color: var(--muted); padding: var(--sp-1) var(--sp-2); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.orv-table td { padding: var(--sp-1) var(--sp-2); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; word-break: break-word; }
+.orv-table td.orv-few, .orv-table tr.orv-few td { color: var(--warn); }
+.orv-warn { margin: var(--sp-2) 0; padding-left: var(--sp-4); color: var(--warn); }
+.orv .axc { max-width: 100%; }
+/* Tabs: only the selected one carries the fill. Hover and keyboard focus are visible but never look selected. */
+.orv-tab { border: 1px solid var(--line); background: var(--btn); color: var(--muted); border-radius: var(--r-md); padding: var(--sp-1) var(--sp-3); cursor: pointer; font: inherit; font-size: var(--fs-sm); white-space: nowrap; }
+.orv-tab:hover { background: var(--btn-hover); border-color: var(--line-strong); color: var(--text); }
+.orv-tab[aria-pressed="true"] { background: var(--btn-on); border-color: color-mix(in srgb, var(--accent) 60%, transparent); color: var(--text); font-weight: 600; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent); }
+.orv-tab[aria-pressed="true"]:hover { background: var(--btn-on); }
+.orv-tab:focus-visible { outline: 1px dashed var(--accent); outline-offset: 2px; }
+.orv-tab:active { transform: translateY(1px); }
+/* Worker CPU colour scale */
+.orv-scale { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2); margin: var(--sp-2) 0; }
+.orv-ramp { display: inline-block; width: 160px; max-width: 40vw; height: 10px; border-radius: 3px; border: 1px solid var(--line); }

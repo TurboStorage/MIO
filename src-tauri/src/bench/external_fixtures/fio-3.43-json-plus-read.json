@@ -1,0 +1,97 @@
+{
+  "fio version" : "fio-3.43",
+  "timestamp" : 1795486428,
+  "timestamp_ms" : 1795486428093,
+  "time" : "Mon Nov 23 21:13:48 2026",
+  "jobs" : [
+    {
+      "jobname" : "RND_4KiB_Q16_T16_read_p1",
+      "groupid" : 0,
+      "job_start" : 1795486422944,
+      "error" : 0,
+      "eta" : 0,
+      "elapsed" : 6,
+      "job options" : {
+        "name" : "RND_4KiB_Q16_T16_read_p1",
+        "filename" : "G\\:\\fio-bench\\bench.dat",
+        "size" : "1G",
+        "rw" : "randread",
+        "bs" : "4096",
+        "iodepth" : "16",
+        "numjobs" : "16",
+        "ioengine" : "windowsaio",
+        "direct" : "1",
+        "thread" : "1",
+        "time_based" : "1",
+        "runtime" : "5",
+        "ramp_time" : "0",
+        "refill_buffers" : "0",
+        "randrepeat" : "0",
+        "norandommap" : "",
+        "lat_percentiles" : "1"
+      },
+      "read" : {
+        "io_bytes" : 1205096448,
+        "io_kbytes" : 1176852,
+        "bw_bytes" : 240971095,
+        "bw" : 235323,
+        "iops" : 58830.833833,
+        "runtime" : 5001,
+        "total_ios" : 294213,
+        "short_ios" : 0,
+        "drop_ios" : 0,
+        "slat_ns" : {
+          "min" : 2810,
+          "max" : 688410,
+          "mean" : 6162.829708,
+          "stddev" : 4139.558044,
+          "N" : 294213
+        },
+        "clat_ns" : {
+          "min" : 1630,
+          "max" : 14155219,
+          "mean" : 259429.261477,
+          "stddev" : 305777.002050,
+          "N" : 294213,
+          "percentile" : {
+            "1.000000" : 69120,
+            "5.000000" : 77312,
+            "10.000000" : 86528,
+            "20.000000" : 99840,
+            "30.000000" : 113152,
+            "40.000000" : 132096,
+            "50.000000" : 166912,
+            "60.000000" : 216064,
+            "70.000000" : 280576,
+            "80.000000" : 370688,
+            "90.000000" : 528384,
+            "95.000000" : 692224,
+            "99.000000" : 1220608,
+            "99.500000" : 1695744,
+            "99.900000" : 2703360,
+            "99.950000" : 4947968,
+            "99.990000" : 9895936
+          }
+        },
+        "lat_ns" : {
+          "min" : 52513,
+          "max" : 14161659,
+          "mean" : 265592.091186,
+          "stddev" : 305763.381715,
+          "N" : 294213
+        }
+      },
+      "write" : {
+        "io_bytes" : 0,
+        "io_kbytes" : 0,
+        "bw_bytes" : 0,
+        "bw" : 0,
+        "iops" : 0.000000,
+        "runtime" : 0,
+        "total_ios" : 0,
+        "short_ios" : 0,
+        "drop_ios" : 0
+      }
+    }
+  ]
+}

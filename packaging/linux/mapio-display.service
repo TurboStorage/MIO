@@ -1,0 +1,20 @@
+[Unit]
+Description=MapIO view-only display mode (Linux host rotation screen)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+# Installed by the .deb but NOT enabled. Enable it per user with:
+#   systemctl --user enable --now mapio-display.service
+# The package never enables it. See packaging/linux/README.md, "Linux host display mode".
+
+[Service]
+Type=simple
+Environment=MAPIO_DISPLAY_MODE=1
+# Optional: seconds per view (5-3600, default 30). Uncomment to change it.
+#Environment=MAPIO_ROTATE_SECONDS=30
+ExecStart=/usr/bin/mapio
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

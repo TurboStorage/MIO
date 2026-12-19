@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "suite": "AI Benchmark Suite",
+  "suite_version": "0.2.5",
+  "source_file": "session.json",
+  "when_ms": 1796177667088,
+  "platform": "Z790 development rig",
+  "link": "PCIe Gen4 x4",
+  "validity": ["3/3 repeats reported; raw per-repeat values unavailable", "development run only; not comparison data"],
+  "publication": {
+    "url": "https://www.tomshardware.com/pc-components/ssds/phison-pascari-x201p-15-36tb-ssd-review/2",
+    "locator": "Performance Results · 4K 70/30 mix · QD128",
+    "publication": "Tom's Hardware",
+    "points": [
+      {
+        "name": "4K random 70/30 peak",
+        "key": "iops",
+        "value": 1250000,
+        "unit": "IOPS",
+        "locator": "Performance Results · 4K 70/30 mix · QD128 peak",
+        "comparison": {
+          "workload": "4 KiB random 70% read / 30% write at QD128",
+          "metric": "iops",
+          "unit": "IOPS",
+          "target": "Phison Pascari X201P 15.36 TB",
+          "platform": "Tom's Hardware Gen5 enterprise SSD bench",
+          "link": "PCIe Gen5 x4"
+        }
+      }
+    ]
+  },
+  "metrics": [
+    { "name": "VectorDBBench Milvus DISKANN · 1-client QPS", "key": "qps", "value": 281, "unit": "queries/s", "status": "unverified", "workload": "VectorDBBench + Milvus DISKANN, Cohere 10M × 768, 1 client", "target": "Pascari X201P 15.36 TB", "cache_state": "cold" },
+    { "name": "vLLM startup", "key": "startup_s", "value": 17, "unit": "s", "status": "informational", "evidence": "CUDA startup dominates", "workload": "Qwen3-14B cold start", "target": "X201P 15.36 TB", "cache_state": "cold", "timing_basis": "application wall time", "window_s": 17 }
+  ]
+}

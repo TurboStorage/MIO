@@ -1,0 +1,16 @@
+﻿CrystalDiskMark 9.0.3 x64 engine (bundled DiskSpd 2.2.0, CDM command lines; run by compare.ps1, not the CDM GUI)
+
+[Read]
+  RND     4KiB (Q= 16, T=16):   1069.338 MB/s [ 261068.8 IOPS] <  976.00 us>
+  RND     4KiB (Q=  1, T= 1):    246.237 MB/s [  60116.5 IOPS] <   17.00 us>
+
+[Write]
+  RND     4KiB (Q= 16, T=16):   1021.953 MB/s [ 249500.2 IOPS] < 1017.00 us>
+  RND     4KiB (Q=  1, T= 1):    239.442 MB/s [  58457.6 IOPS] <   17.00 us>
+
+Test: 1 GiB (x2) [R:] Time: Measure 5 sec / Interval 5 sec  write-through: off
+Command lines:
+  RND 4KiB Q16 T16 read: DiskSpd64 -b4K -o16 -t16 -W0 -S -w0 -r -ag -d5 -A<pid> -L <file>
+  RND 4KiB Q1 T1 read: DiskSpd64 -b4K -o1 -t1 -W0 -S -w0 -r -ag -d5 -A<pid> -L <file>
+  RND 4KiB Q16 T16 write: DiskSpd64 -b4K -o16 -t16 -W0 -S -w100 -r -Z4K -ag -d5 -A<pid> -L <file>
+  RND 4KiB Q1 T1 write: DiskSpd64 -b4K -o1 -t1 -W0 -S -w100 -r -Z4K -ag -d5 -A<pid> -L <file>

@@ -1,0 +1,75 @@
+RocksDB:    version 11.13.2
+Date:       Wed Dec  2 01:18:12 2026
+CPU:        22 * Intel(R) Core(TM) Ultra 7 155H
+CPUCache:   2048 KB
+... finished 100 ops                              ... finished 200 ops                              ... finished 300 ops                              ... finished 400 ops                              ... finished 500 ops                              ... finished 600 ops                              ... finished 700 ops                              ... finished 800 ops                              ... finished 900 ops                              ... finished 1000 ops                              ... finished 1500 ops                              ... finished 2000 ops                              ... finished 2500 ops                              ... finished 3000 ops                              ... finished 3500 ops                              ... finished 4000 ops                              ... finished 4500 ops                              ... finished 5000 ops                              ... finished 6000 ops                              ... finished 7000 ops                              ... finished 8000 ops                              ... finished 9000 ops                              ... finished 10000 ops                              ... finished 15000 ops                              ... finished 20000 ops                              ... finished 25000 ops                              ... finished 30000 ops                              ... finished 35000 ops                              ... finished 40000 ops                              ... finished 45000 ops                              ... finished 50000 ops                              ... finished 60000 ops                              ... finished 70000 ops                              ... finished 80000 ops                              ... finished 90000 ops                              ... finished 100000 ops                              ... finished 150000 ops                              ... finished 200000 ops                              ... finished 250000 ops                              ... finished 300000 ops                              ... finished 350000 ops                              ... finished 400000 ops                              ... finished 450000 ops                              ... finished 500000 ops                              Set seed to 1796192292985008 because --seed was 0
+Initializing RocksDB Options from the specified file
+Initializing RocksDB Options from command-line flags
+Integrated BlobDB: blob cache disabled
+Keys:       16 bytes each (+ 0 bytes user-defined timestamp)
+Values:     100 bytes each (50 bytes after compression)
+Entries:    500000
+Prefix:    0 bytes
+Keys per prefix:    0
+RawSize:    55.3 MB (estimated)
+FileSize:   31.5 MB (estimated)
+Write rate: 0 bytes/second
+Read rate: 0 ops/second
+Compression: Snappy
+Compression sampling rate: 0
+Memtablerep: SkipListFactory
+Perf Level: 1
+------------------------------------------------
+Initializing RocksDB Options from the specified file
+Initializing RocksDB Options from command-line flags
+Integrated BlobDB: blob cache disabled
+DB path: [/dev/shm/imp-real/db]
+fillseq      :       0.941 micros/op 1062523 ops/sec 0.471 seconds 500000 operations;  117.5 MB/s
+Microseconds per write:
+Count: 500000 Average: 0.9413  StdDev: 37.12
+Min: 0  Median: 0.5334  Max: 22848
+Percentiles: P50: 0.53 P75: 0.80 P99: 1.95 P99.9: 3.81 P99.99: 14.17
+------------------------------------------------------
+[       0,       1 ]   468651  93.730%  93.730% ###################
+(       1,       2 ]    27780   5.556%  99.286% #
+(       2,       3 ]     2455   0.491%  99.777% 
+(       3,       4 ]      756   0.151%  99.928% 
+(       4,       6 ]      223   0.045%  99.973% 
+(       6,      10 ]       70   0.014%  99.987% 
+(      10,      15 ]       18   0.004%  99.991% 
+(      15,      22 ]       12   0.002%  99.993% 
+(      22,      34 ]       12   0.002%  99.995% 
+(      34,      51 ]        6   0.001%  99.997% 
+(      51,      76 ]        5   0.001%  99.998% 
+(     110,     170 ]        6   0.001%  99.999% 
+(     250,     380 ]        3   0.001%  99.999% 
+(     380,     580 ]        1   0.000% 100.000% 
+(    9900,   14000 ]        1   0.000% 100.000% 
+(   22000,   33000 ]        1   0.000% 100.000% 
+
+... finished 100 ops                              ... finished 200 ops                              ... finished 300 ops                              ... finished 400 ops                              ... finished 500 ops                              ... finished 600 ops                              ... finished 700 ops                              ... finished 800 ops                              ... finished 900 ops                              ... finished 1000 ops                              ... finished 1500 ops                              ... finished 2000 ops                              ... finished 2500 ops                              ... finished 3000 ops                              ... finished 3500 ops                              ... finished 4000 ops                              ... finished 4500 ops                              ... finished 5000 ops                              ... finished 6000 ops                              ... finished 7000 ops                              ... finished 8000 ops                              ... finished 9000 ops                              ... finished 10000 ops                              ... finished 15000 ops                              ... finished 20000 ops                              ... finished 25000 ops                              ... finished 30000 ops                              ... finished 35000 ops                              ... finished 40000 ops                              ... finished 45000 ops                              ... finished 50000 ops                              ... finished 60000 ops                              ... finished 70000 ops                              ... finished 80000 ops                              ... finished 90000 ops                              ... finished 100000 ops                              ... finished 150000 ops                              ... finished 200000 ops                              ... finished 250000 ops                              ... finished 300000 ops                              ... finished 350000 ops                              ... finished 400000 ops                              ... finished 450000 ops                              ... finished 500000 ops                              DB path: [/dev/shm/imp-real/db]
+readrandom   :       2.192 micros/op 456141 ops/sec 1.096 seconds 500000 operations;   50.5 MB/s (500000 of 500000 found)
+
+Microseconds per read:
+Count: 500000 Average: 2.1927  StdDev: 2.85
+Min: 0  Median: 1.3408  Max: 1427
+Percentiles: P50: 1.34 P75: 2.71 P99: 5.95 P99.9: 9.77 P99.99: 24.50
+------------------------------------------------------
+[       0,       1 ]   222291  44.458%  44.458% #########
+(       1,       2 ]    81298  16.260%  60.718% ###
+(       2,       3 ]   100081  20.016%  80.734% ####
+(       3,       4 ]    82285  16.457%  97.191% ###
+(       4,       6 ]     9258   1.852%  99.043% 
+(       6,      10 ]     4545   0.909%  99.952% 
+(      10,      15 ]      141   0.028%  99.980% 
+(      15,      22 ]       46   0.009%  99.989% 
+(      22,      34 ]       24   0.005%  99.994% 
+(      34,      51 ]       18   0.004%  99.997% 
+(      51,      76 ]        4   0.001%  99.998% 
+(      76,     110 ]        2   0.000%  99.999% 
+(     110,     170 ]        3   0.001%  99.999% 
+(     170,     250 ]        1   0.000%  99.999% 
+(     250,     380 ]        1   0.000% 100.000% 
+(     870,    1300 ]        1   0.000% 100.000% 
+(    1300,    1900 ]        1   0.000% 100.000% 
+

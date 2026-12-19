@@ -1,0 +1,72 @@
+.lpv { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+.lpv * { min-width: 0; }
+.lpv-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; }
+.lpv-head h2 { margin: 0; font-size: var(--fs-xl); }
+.lpv-head p, .lpv-empty { margin: var(--sp-1) 0 0; color: var(--muted); font-size: var(--fs-sm); }
+.lpv-export { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+.lpv-export label { display: flex; flex-direction: column; gap: var(--sp-1); color: var(--muted); font-size: var(--fs-xs); }
+.lpv-budget { padding: var(--sp-2) var(--sp-3); border-left: 3px solid var(--accent); background: var(--surface-2); color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.lpv-chart { width: 100%; min-width: 0; }
+.lpv-chart svg { display: block; width: 100%; height: auto; max-height: 430px; }
+.lpv-grid { stroke: var(--line); stroke-width: 1; }
+.lpv-axis { stroke: var(--line-strong); stroke-width: 1; }
+.lpv-budget-line { stroke: var(--warn); stroke-width: 1.5; stroke-dasharray: 5 4; vector-effect: non-scaling-stroke; }
+.lpv-tick { fill: var(--muted); font: var(--fs-xs) var(--font-mono); }
+.lpv-title { fill: var(--muted); font: var(--fs-sm) var(--font-sans); }
+.lpv-line { fill: none; stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+.lpv-line.run-b { stroke-dasharray: 5 3; opacity: .82; }
+.lpv-line.p50, .lpv-dot.p50, .lpv-legend i.p50 { stroke: var(--read); fill: var(--read); }
+.lpv-line.p99, .lpv-dot.p99, .lpv-legend i.p99 { stroke: var(--accent); fill: var(--accent); }
+.lpv-line.p999, .lpv-dot.p999, .lpv-legend i.p999 { stroke: var(--warn); fill: var(--warn); }
+.lpv-line.p9999, .lpv-dot-observation.p9999, .lpv-legend i.p9999 { stroke: #f87171; fill: #f87171; }
+.lpv-line.p99999, .lpv-dot-observation.p99999, .lpv-legend i.p99999 { stroke: #facc15; fill: #facc15; }
+.lpv-dot { stroke: var(--panel); stroke-width: 1.5; }
+.lpv-repeat .lpv-range, .lpv-repeat .lpv-range-cap, .lpv-repeat .lpv-median { stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.lpv-repeat .lpv-iqr { fill-opacity: 0.18; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.lpv-repeat.run-b .lpv-range, .lpv-repeat.run-b .lpv-range-cap, .lpv-repeat.run-b .lpv-median { stroke-dasharray: 3 2; }
+.lpv-repeat.run-b .lpv-iqr { fill-opacity: 0.04; stroke-dasharray: 3 2; }
+.lpv-repeat.p50 .lpv-range, .lpv-repeat.p50 .lpv-range-cap, .lpv-repeat.p50 .lpv-median { stroke: var(--read); }
+.lpv-repeat.p50 .lpv-iqr { fill: var(--read); stroke: var(--read); }
+.lpv-repeat.p99 .lpv-range, .lpv-repeat.p99 .lpv-range-cap, .lpv-repeat.p99 .lpv-median { stroke: var(--accent); }
+.lpv-repeat.p99 .lpv-iqr { fill: var(--accent); stroke: var(--accent); }
+.lpv-repeat.p999 .lpv-range, .lpv-repeat.p999 .lpv-range-cap, .lpv-repeat.p999 .lpv-median { stroke: var(--warn); }
+.lpv-repeat.p999 .lpv-iqr { fill: var(--warn); stroke: var(--warn); }
+.lpv-repeat.p9999 .lpv-range, .lpv-repeat.p9999 .lpv-range-cap, .lpv-repeat.p9999 .lpv-median { stroke: #f87171; }
+.lpv-repeat.p9999 .lpv-iqr { fill: #f87171; stroke: #f87171; }
+.lpv-repeat.p99999 .lpv-range, .lpv-repeat.p99999 .lpv-range-cap, .lpv-repeat.p99999 .lpv-median { stroke: #facc15; }
+.lpv-repeat.p99999 .lpv-iqr { fill: #facc15; stroke: #facc15; }
+.lpv-dot-observation { stroke: var(--panel); stroke-width: 1; fill-opacity: 0.55; }
+.lpv-dot-observation.p50 { fill: var(--read); }
+.lpv-dot-observation.p99 { fill: var(--accent); }
+.lpv-dot-observation.p999 { fill: var(--warn); }
+.lpv-dot-observation.run-b { fill: var(--panel); stroke-width: 1.5; fill-opacity: 1; }
+.lpv-legend { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); font-size: var(--fs-sm); }
+.lpv-legend span { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.lpv-legend i { width: 18px; height: 3px; border-radius: 3px; }
+.lpv-breakdown { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: var(--sp-2); }
+.lpv-breakdown article { display: flex; flex-direction: column; gap: var(--sp-1); padding: var(--sp-2); border: 1px solid var(--line); border-radius: var(--r-md); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.lpv-breakdown article span { color: var(--muted); }
+.lpv-heat-wrap { min-width: 0; }
+.lpv-heat-wrap h3 { margin: 0; font-size: var(--fs-lg); }
+.lpv-heat-wrap p { margin: var(--sp-1) 0 var(--sp-2); color: var(--muted); font-size: var(--fs-sm); }
+.lpv-heat { display: grid; gap: var(--sp-1); min-width: 0; }
+.lpv-heat-row { display: grid; grid-template-columns: minmax(130px, 1.4fr) repeat(3, minmax(65px, 1fr)); gap: var(--sp-1); }
+.lpv-heat-row > span { padding: var(--sp-2) var(--sp-2); border-radius: 4px; background: var(--surface-2); font: var(--fs-xs) var(--font-mono); overflow-wrap: anywhere; }
+.lpv-heat-row.header > span { background: transparent; color: var(--muted); font-family: var(--font-sans); }
+.lpv-heat-cell { background: color-mix(in srgb, var(--warn) calc(var(--heat) * 100%), var(--surface-2)) !important; }
+.lpv-tail-wrap { min-width: 0; }
+.lpv-subhead { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: var(--sp-3); }
+.lpv-subhead h3 { margin: 0; font-size: var(--fs-lg); }
+.lpv-subhead p { margin: var(--sp-1) 0 var(--sp-2); color: var(--muted); font-size: var(--fs-sm); }
+.lpv-subhead label { display: flex; flex-direction: column; gap: var(--sp-1); color: var(--muted); font-size: var(--fs-xs); }
+.lpv-subhead select { max-width: min(55ch, 85vw); }
+.lpv-tail { display: block; width: 100%; max-height: 230px; }
+.lpv-tail-line { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.lpv-recovery { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--r-md); }
+.lpv-recovery h3 { margin: 0; font-size: var(--fs-lg); }
+.lpv-recovery p { margin: var(--sp-1) 0 0; color: var(--muted); font-size: var(--fs-sm); }
+.lpv-recovery-status { display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); color: var(--muted); font-size: var(--fs-xs); }
+@media (max-width: 520px) {
+  .lpv-heat-row { grid-template-columns: minmax(96px, 1.15fr) repeat(3, minmax(48px, 1fr)); gap: var(--sp-1); }
+  .lpv-heat-row > span { padding: var(--sp-1) var(--sp-1); font-size: var(--fs-xs); }
+}

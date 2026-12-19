@@ -1,0 +1,31 @@
+/* Result trust block: median and spread first, then flags. Wraps inside its cell; never forces horizontal scroll. */
+.rt-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  margin: var(--sp-1) 0 var(--sp-1);
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.rt-head {
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.rt-flags {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.rt-flag {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.rt-why,
+.rt-ok {
+  font-size: var(--fs-xs);
+  opacity: 0.85;
+}

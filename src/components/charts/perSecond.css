@@ -1,0 +1,33 @@
+/* Per-second views (PerSecondViews.tsx, SeriesChart.tsx). No sideways scroll anywhere (app rule). */
+.ps-views { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; overflow-x: hidden; }
+.ps-bar { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+.ps-bar select { max-width: 100%; }
+.ps-bar .cx-anchor { margin-left: auto; }
+/* Only the tab whose aria-pressed is true looks active; hover on a tab the pointer has left changes nothing else. */
+.ps-bar .ps-tab[aria-pressed="true"],
+.ps-bar .ps-tab[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #141722;
+  font-weight: 700;
+}
+:root[data-theme="light"] .ps-bar .ps-tab[aria-pressed="true"] { color: #ffffff; }
+.ps-note { color: var(--muted); font-size: var(--fs-sm); }
+.ps-warn { color: var(--write, #fbb024); font-size: var(--fs-sm); }
+.ps-chart { min-width: 0; }
+.ps-legend { display: flex; flex-wrap: wrap; gap: var(--sp-3); align-items: center; font-size: var(--fs-sm); color: var(--muted); margin-bottom: var(--sp-1); }
+.ps-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: var(--sp-1); vertical-align: -1px; }
+.ps-hint { margin-left: auto; }
+.ps-canvas-wrap { position: relative; width: 100%; overflow: hidden; }
+.ps-canvas-wrap canvas { display: block; cursor: grab; touch-action: none; }
+.ps-canvas-wrap canvas:active { cursor: grabbing; }
+.ps-tip {
+  position: absolute; top: 28px; pointer-events: none; z-index: var(--z-tooltip, 70);
+  background: var(--popup, #222634); border: 1px solid var(--line, rgba(255,255,255,0.12)); border-radius: var(--r-sm, 4px);
+  padding: var(--sp-1) var(--sp-2); font-size: var(--fs-xs); color: var(--text, #f1f3f8); width: 180px;
+}
+.ps-check { display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); color: var(--muted); }
+.ps-facts { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4); font-size: var(--fs-sm); color: var(--muted); }
+.ps-facts b { color: var(--text); font-weight: 600; }
+.ps-scale { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-xs); color: var(--muted); }
+.ps-scale span.grad { display: inline-block; width: 120px; height: 8px; border-radius: 2px; }

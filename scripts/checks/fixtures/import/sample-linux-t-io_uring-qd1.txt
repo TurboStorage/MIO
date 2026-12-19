@@ -1,0 +1,22 @@
+submitter=0, tid=227260, file=/dev/nvme0n1, nfiles=1, node=-1
+polled=0, fixedbufs=1, register_files=1, buffered=0, QD=1
+Engine=io_uring, sq_ring=1, cq_ring=1
+IOPS=85145, BW=332MiB/s, IOS/call=1/1
+IOPS=81839, BW=319MiB/s, IOS/call=1/1
+IOPS=83450, BW=325MiB/s, IOS/call=1/1
+IOPS=84155, BW=328MiB/s, IOS/call=1/1
+IOPS=62233, BW=243MiB/s, IOS/call=1/1
+IOPS=94820, BW=370MiB/s, IOS/call=1/1
+IOPS=82563, BW=322MiB/s, IOS/call=1/1
+IOPS=80967, BW=316MiB/s, IOS/call=1/1
+IOPS=81380, BW=317MiB/s, IOS/call=1/1
+Exiting on timeout
+Maximum IOPS=94820
+227260: Latency percentiles:
+    percentiles (tsc ticks):
+     |  1.0000th=[ 25216],  5.0000th=[ 25984], 10.0000th=[ 29056],
+     | 20.0000th=[ 33536], 30.0000th=[ 34048], 40.0000th=[ 34048],
+     | 50.0000th=[ 34048], 60.0000th=[ 34560], 70.0000th=[ 35584],
+     | 80.0000th=[ 36096], 90.0000th=[ 40192], 95.0000th=[ 55040],
+     | 99.0000th=[ 87552], 99.5000th=[113152], 99.9000th=[173056],
+     | 99.9500th=[224256], 99.9900th=[505856]

@@ -1,0 +1,2 @@
+36 35 253:1 / / rw,relatime shared:1 - ext4 /dev/mapper/ubuntu--vg-ubuntu--lv rw,errors=remount-ro
+37 36 259:1 / /boot/efi rw,relatime shared:2 - vfat /dev/nvme0n1p1 rw

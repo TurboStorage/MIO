@@ -1,0 +1,135 @@
+
+Command Line: C:\tools\diskspd-2.3\diskspd.exe -b4K -r -o1 -t1 -d10 -W2 -C1 -Sh -L -w0 -Rtext G:\mapio-tests\imp-real\ds.dat
+
+Input parameters:
+
+  timespan:   1
+  -------------
+    duration: 10s
+    warm up time: 2s
+    cool down time: 1s
+    measuring latency
+    random seed: 0
+    affinity assignment: cpu order, fill groups, P-cores first
+    buffer separation: thread optimized (16MiB)
+    path: 'G:\mapio-tests\imp-real\ds.dat'
+      think time: 0ms
+      burst size: 0
+      software cache disabled
+      hardware write cache disabled, writethrough on
+      performing read test
+      block size: 4KiB
+      using random I/O (alignment: 4KiB)
+      number of outstanding I/O operations per thread: 1
+      threads per file: 1
+      IO priority: normal
+
+System information:
+
+  computer name:        bench-host
+  processor name:       AMD Ryzen 9 7950X 16-Core Processor
+  start time:           2026/12/02 06:43:10 UTC
+  active power scheme:  High performance (8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c)
+  page size:            4KiB
+
+  cpu count:            32
+  core count:           16
+  group count:          1
+  node count:           1
+  socket count:         1
+  heterogeneous cores:  n
+
+  cache information:
+
+    Cache |   Size   | Line  | Assoc  | CPU
+    -------------------------------------------------------
+    L1d   |    32KiB |   64B |  8-way | 0-31 (per core)
+    L1i   |    32KiB |   64B |  8-way | 0-31 (per core)
+    L2    |     1MiB |   64B |  8-way | 0-31 (per core)
+    L3    |    32MiB |   64B | 16-way | 0-15
+    L3    |    32MiB |   64B | 16-way | 16-31
+
+Results for timespan 1:
+*******************************************************************************
+
+actual test time:	10.01s
+thread count:		1
+
+effective affinity (cpu): 0
+
+Core | CPU |  Usage |  User  | Kernel |  Idle
+-----------------------------------------------
+    0|    0|  28.86%|  11.70%|  17.16%|  71.14%
+    0|    1|  19.06%|   7.03%|  12.03%|  80.94%
+    1|    2|   9.84%|   5.62%|   4.22%|  90.16%
+    1|    3|   7.03%|   5.16%|   1.88%|  92.97%
+    2|    4|  26.92%|  13.46%|  13.46%|  73.08%
+    2|    5|  38.69%|  21.84%|  16.85%|  61.31%
+    3|    6|  12.48%|   6.55%|   5.93%|  87.52%
+    3|    7|  13.91%|   8.28%|   5.62%|  86.09%
+    4|    8|   6.88%|   3.59%|   3.28%|  93.12%
+    4|    9|   6.24%|   4.06%|   2.18%|  93.76%
+    5|   10|  36.97%|  22.46%|  14.51%|  63.03%
+    5|   11|  38.53%|  18.88%|  19.66%|  61.47%
+    6|   12|  13.42%|   8.11%|   5.30%|  86.58%
+    6|   13|  19.50%|  10.61%|   8.89%|  80.50%
+    7|   14|  17.78%|   9.98%|   7.80%|  82.22%
+    7|   15|  24.02%|  14.82%|   9.20%|  75.98%
+    8|   16|   2.82%|   1.10%|   1.72%|  97.18%
+    8|   17|   2.97%|   1.88%|   1.10%|  97.03%
+    9|   18|  57.89%|  28.71%|  29.18%|  42.11%
+    9|   19|  19.87%|  12.99%|   6.89%|  80.13%
+   10|   20|   3.44%|   1.56%|   1.88%|  96.56%
+   10|   21|   2.34%|   1.41%|   0.94%|  97.66%
+   11|   22|   1.41%|   0.78%|   0.63%|  98.59%
+   11|   23|   1.10%|   0.63%|   0.47%|  98.90%
+   12|   24|   5.16%|   3.12%|   2.03%|  94.84%
+   12|   25|   6.09%|   3.44%|   2.66%|  93.91%
+   13|   26|   3.90%|   1.72%|   2.18%|  96.10%
+   13|   27|   3.74%|   2.34%|   1.40%|  96.26%
+   14|   28|   3.12%|   1.41%|   1.72%|  96.88%
+   14|   29|   2.97%|   1.88%|   1.09%|  97.03%
+   15|   30|   4.84%|   2.66%|   2.19%|  95.16%
+   15|   31|   3.75%|   1.88%|   1.88%|  96.25%
+-----------------------------------------------
+       avg.|  13.92%|   7.49%|   6.44%|  86.08%
+
+Total IO
+thread |       bytes     |     I/Os     |    MiB/s   |  I/O per s |  AvgLat  | LatStdDev |  file
+-----------------------------------------------------------------------------------------------------
+     0 |       744628224 |       181794 |      70.97 |   18168.51 |    0.055 |     0.080 | G:\mapio-tests\imp-real\ds.dat (1GiB)
+-----------------------------------------------------------------------------------------------------
+total:         744628224 |       181794 |      70.97 |   18168.51 |    0.055 |     0.080
+
+Read IO
+thread |       bytes     |     I/Os     |    MiB/s   |  I/O per s |  AvgLat  | LatStdDev |  file
+-----------------------------------------------------------------------------------------------------
+     0 |       744628224 |       181794 |      70.97 |   18168.51 |    0.055 |     0.080 | G:\mapio-tests\imp-real\ds.dat (1GiB)
+-----------------------------------------------------------------------------------------------------
+total:         744628224 |       181794 |      70.97 |   18168.51 |    0.055 |     0.080
+
+Write IO
+thread |       bytes     |     I/Os     |    MiB/s   |  I/O per s |  AvgLat  | LatStdDev |  file
+-----------------------------------------------------------------------------------------------------
+     0 |               0 |            0 |       0.00 |       0.00 |    0.000 |       N/A | G:\mapio-tests\imp-real\ds.dat (1GiB)
+-----------------------------------------------------------------------------------------------------
+total:                 0 |            0 |       0.00 |       0.00 |    0.000 |       N/A
+
+Total latency distribution:
+  %-ile |  Read (ms) | Write (ms) | Total (ms)
+----------------------------------------------
+    min |      0.044 |        N/A |      0.044
+   25th |      0.046 |        N/A |      0.046
+   50th |      0.048 |        N/A |      0.048
+   75th |      0.053 |        N/A |      0.053
+   90th |      0.060 |        N/A |      0.060
+   95th |      0.066 |        N/A |      0.066
+   99th |      0.147 |        N/A |      0.147
+3-nines |      1.068 |        N/A |      1.068
+4-nines |      2.514 |        N/A |      2.514
+5-nines |     11.813 |        N/A |     11.813
+6-nines |     12.366 |        N/A |     12.366
+7-nines |     12.366 |        N/A |     12.366
+8-nines |     12.366 |        N/A |     12.366
+9-nines |     12.366 |        N/A |     12.366
+    max |     12.366 |        N/A |     12.366
