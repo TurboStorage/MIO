@@ -72,7 +72,7 @@ test("every frontend Tauri command is registered on its supported platform", asy
   const windowsCommands = handlers(windows);
   const linuxCommands = handlers(linux);
   const linuxOnly = new Set(["block_disks", "display_autostart_get", "display_autostart_set", "linux_disk_snapshot", "linux_gpu_adapters", "linux_gpu_snapshot", "linux_memory_snapshot"]);
-  const windowsOnly = new Set(["bypassio_state", "ds_probe", "change_sector_size", "format_markers", "install_pawnio", "offline_notices", "relaunch_admin", "sector_change_state", "ui_log", "verify_and_bring_online"]);
+  const windowsOnly = new Set(["bypassio_state", "ds_probe", "change_sector_size", "secure_erase", "format_markers", "install_pawnio", "offline_notices", "relaunch_admin", "sector_change_state", "ui_log", "verify_and_bring_online"]);
 
   for (const command of invoked) {
     assert.ok(windowsCommands.has(command) || linuxOnly.has(command), `Windows command ${command} is unregistered`);

@@ -3,13 +3,16 @@
 // which already handles runs that are not PTS (the PTS part is shown only when the run has one).
 import type { BenchRun, BenchResult } from "../types";
 import { buildPtsHtml, escapeHtml, headlineBasis, latencySource } from "../resultProvenance";
+import { engineVersionLabel, passBreakdown } from "../resultTrust";
 import { ptsVerdict } from "../ptsReport";
-import { flagLines, tailValid, verdict } from "../benchValidity";
+import { flagLines, hasResult, tailValid, verdict } from "../benchValidity";
 import { isTauriRuntime, rememberExportFolder, rememberedExportFolder, saveFile } from "./save";
 import { invoke } from "@tauri-apps/api/core";
 import { captureElement } from "./screenshot";
 import { toCsv } from "../exportCsv";
 import { burstStateMarkdown } from "../burstState";
+import { runCondition } from "../runCondition";
+import { engineUsed } from "../engineUsed";
 import { inlineThroughput, loadThroughput, type SeriesReader } from "../charts/rowSeries";
 
 const mbs = (v: number) => `${(v / 1e6).toFixed(2)} MB/s`;
@@ -33,23 +36,34 @@ export function buildRunMarkdown(run: BenchRun): string {
     `- Recorded: ${when}`,
     `- Target: ${run.drive_model ?? "unavailable"} · firmware ${run.drive_revision ?? "–"} · bus ${run.drive_bus ?? "–"}`,
     `- App: ${run.app_version ?? "–"} · OS: ${run.os_build ?? "–"} · File: ${run.size_mb} MiB`,
+    `- I/O engine used: ${engineUsed(run)}`,
+    `- Storage driver: ${runCondition(run, "driver")} · version: ${runCondition(run, "driver_version")}`,
+    `- Filter drivers and layers: ${runCondition(run, "filters")} (virus scanners and many backup filters sit at the file system and are not listed)`,
     `- Headline method: ${run.headline_policy ?? "peak (legacy)"}. Latency is never a pooled median of passes.`,
     `- Settings: unbuffered=${String(run.unbuffered ?? true)}, write_through=${String(run.write_through ?? true)}, affinity=${run.affinity ?? "none"}, pattern=${run.pattern ?? "random"}, passes per test=${run.repeat ?? 1}`,
   );
   if (run.pts) lines.push(`- ${ptsVerdict(run.pts)}. See the HTML report for the PTS sections and departure details.`);
   else lines.push("- File run, not a SNIA PTS 2.0.2 result.");
   lines.push("", "## Results", "");
-  lines.push("| Test | Block | QD/T | Read % | Speed | Headline basis | IOPS | Avg latency | p99 | p99.99 | Max | Latency source | Verdict | Flags |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+  lines.push("| Test | Engine | Block | QD/T | Read % | Speed | Median | Best / Worst | Spread | Passes | Headline basis | IOPS | Avg latency | p99 | p99.99 | Max | Latency source | Verdict | Flags |", "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
   for (const r of run.results) {
+    const bd = passBreakdown(r);
+    const passText = bd.passes.length ? bd.passes.map((p) => `${p.label}: ${mbs(p.bps)}`).join("; ") : "–";
+    const bwText = bd.best != null && bd.worst != null ? `${mbs(bd.best)} / ${mbs(bd.worst)}` : "–";
     lines.push(
       `| ${[
         cell(r.name),
+        cell(engineVersionLabel(r, run.io_engine, run.app_version)),
         bsLabel(r.bs),
         `Q${r.qd} T${Math.max(1, r.threads)}`,
         `${r.read_pct}%`,
-        mbs(r.mbps),
+        hasResult(r.flags) ? mbs(r.mbps) : "no result",
+        r.median_mbps != null ? mbs(r.median_mbps) : "–",
+        bwText,
+        bd.spreadPct != null ? `${bd.spreadPct.toFixed(1)}%` : "–",
+        cell(passText),
         cell(headlineBasis(r)),
-        Math.round(r.iops),
+        hasResult(r.flags) ? Math.round(r.iops) : "–",
         us(r.lat_avg_us),
         tailMd(r, r.p99_us, 0.99),
         tailMd(r, r.p9999_us, 0.9999),

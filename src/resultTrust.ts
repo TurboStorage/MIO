@@ -1,6 +1,6 @@
 /**
  * Result trust: the headline (median and pass-to-pass spread) and the flags a reader should see before quoting a number.
- * Pure, no React; its one import is the shared median (./median), so `scripts/checks/result-trust.test.mjs` tests it through the TS loader.
+ * Pure, no React; it imports only the shared median (./median) and the validity rules (./benchValidity), so `scripts/checks/result-trust.test.mjs` tests it through the TS loader.
  *
  * The backend (src-tauri/src/bench.rs combine_passes) already computes median/min/max for two or more passes and sets the flags
  * `passes_over_5pct_apart`, `host_limited`, `worker_host_limited`, `cpu_not_measured`, `qd_not_evaluated` and `too_few_ios`.
@@ -8,6 +8,7 @@
  * threshold, which is mirrored below and guarded by a test that reads bench.rs.
  */
 
+import { badgeLevel, flagLines, verdict, type Verdict } from "./benchValidity";
 import { median as medianOf } from "./median";
 
 /**
@@ -101,7 +102,7 @@ export function headline(r: TrustInput): Headline {
 export type TrustLevel = "err" | "warn" | "info" | "ok";
 
 export interface TrustFlag {
-  id: "unstable" | "single-pass" | "load" | "load-not-recorded" | "load-not-judged" | "cpu-not-measured" | "telemetry-not-recorded" | "too-few-ios" | "not-steady";
+  id: "unstable" | "single-pass" | "load" | "load-not-recorded" | "load-not-judged" | "cpu-not-measured" | "telemetry-not-recorded" | "too-few-ios" | "not-steady" | `flag:${string}`;
   level: TrustLevel;
   short: string;
   text: string;
@@ -110,6 +111,8 @@ export interface TrustFlag {
 const has = (flags: string[] | undefined, f: string) => (flags ?? []).includes(f);
 const pct1 = (n: number) => `${n.toFixed(1)}%`;
 const oio = (n: number) => (Number.isInteger(n) ? String(n) : n.toFixed(1));
+/** Verdicts that change how the numbers may be read, and that no other line of this block says. */
+const SAID_HERE: ReadonlySet<Verdict> = new Set<Verdict>(["no-result", "contaminated", "throttled", "degraded", "partial", "buffered", "engine-fallback", "quiet-unchecked"]);
 const LEVEL_RANK: Record<TrustLevel, number> = { err: 0, warn: 1, info: 2, ok: 3 };
 
 /**
@@ -119,6 +122,12 @@ const LEVEL_RANK: Record<TrustLevel, number> = { err: 0, warn: 1, info: 2, ok: 3
 export function trustFlags(r: TrustInput): TrustFlag[] {
   const out: TrustFlag[] = [];
   const h = headline(r);
+
+  // Validity: one line for each recorded flag that says what the numbers are not.
+  for (const f of new Set(r.flags ?? [])) {
+    const v = verdict([f]), level = badgeLevel(v);
+    if (SAID_HERE.has(v) && level !== "ok") out.push({ id: `flag:${f}`, level, short: v.replaceAll("-", " "), text: flagLines([f])[0] ?? f });
+  }
 
   // Instability: the computed spread, or the backend's own flag when the passes are not in the record.
   if (h.passes >= 2) {
@@ -158,4 +167,70 @@ export function trustFlags(r: TrustInput): TrustFlag[] {
 /** The worst level among the flags, for a single badge. */
 export function worstLevel(flags: TrustFlag[]): TrustLevel {
   return flags.reduce<TrustLevel>((w, f) => (LEVEL_RANK[f.level] < LEVEL_RANK[w] ? f.level : w), "ok");
+}
+
+export interface PassRateItem {
+  pass: number;
+  label: string;
+  bps: number;
+  isBest: boolean;
+  isWorst: boolean;
+  isRepresentative: boolean;
+}
+
+export interface PassBreakdown {
+  representative: number | null;
+  representativeLabel: string;
+  best: number | null;
+  worst: number | null;
+  spreadPct: number | null;
+  passes: PassRateItem[];
+  outlierDetected: boolean;
+}
+
+/** Exposes representative, best, worst, spread %, each individual pass, and outlier status (>15% deviation from median with >=3 passes). */
+export function passBreakdown(r: TrustInput): PassBreakdown {
+  const h = headline(r);
+  const finite = (r.pass_mbps ?? []).filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  const best = h.max ?? (finite.length ? Math.max(...finite) : null);
+  const worst = h.min ?? (finite.length ? Math.min(...finite) : null);
+  const representative = h.value ?? h.median ?? best;
+  const representativeLabel = h.basis === "median" ? "median" : h.basis === "fastest" ? "fastest pass" : "single pass";
+  const passes: PassRateItem[] = finite.map((bps, idx) => ({
+    pass: idx + 1,
+    label: `P${idx + 1}`,
+    bps,
+    isBest: best != null && bps === best,
+    isWorst: worst != null && bps === worst,
+    isRepresentative: representative != null && bps === representative,
+  }));
+  const outlierDetected =
+    finite.length >= 3 &&
+    h.median != null &&
+    h.median > 0 &&
+    best != null &&
+    worst != null &&
+    Math.max(Math.abs(best - h.median), Math.abs(h.median - worst)) / h.median > 0.15;
+  return {
+    representative,
+    representativeLabel,
+    best,
+    worst,
+    spreadPct: h.spreadPct,
+    passes,
+    outlierDetected,
+  };
+}
+
+/** Formats recorded engine + version without inventing missing metadata on older saved results. */
+export function engineVersionLabel(
+  r: { engine?: string | null; external_passes?: Array<{ version?: string | null }> } | null | undefined,
+  runEngine?: string | null,
+  appVersion?: string | null,
+): string {
+  const eng = r?.engine || runEngine || "";
+  const extVer = [...new Set((r?.external_passes ?? []).map((p) => p.version).filter((v): v is string => !!v))].join(", ");
+  if (!eng) return appVersion ? `engine not recorded (older result · MapIO ${appVersion})` : "engine not recorded (older result)";
+  if (extVer) return `${eng} (${extVer})`;
+  return appVersion ? `${eng} (MapIO ${appVersion})` : eng;
 }

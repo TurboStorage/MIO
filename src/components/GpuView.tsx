@@ -12,6 +12,7 @@ import EndDialog, { type Victim } from "./EndProcess";
 import { SysTopBar, usePinned } from "./SysControls";
 import { SYS_RANGES, type SysRange } from "../sysPrefs";
 import { ChartExport } from "./ChartExport";
+import { csvCell, lineSeriesRows, treemapMemoryRows } from "../export/chartRows";
 
 /**
  * GPU: how full video memory is, what is using it, and how busy each engine is. Works for every adapter
@@ -116,7 +117,7 @@ export default function GpuView({ sys }: { sys: SysFrame[] }) {
   const read = cssVar("--read", "#22d3ee");
   const write = cssVar("--write", "#fbb024");
   const accent = cssVar("--accent", "#e3b45a");
-  const del = cssVar("--del", "#fb7185");
+  const del = cssVar("--del", "#ff895b");
   const vramPct = g.vram_total ? (g.dedicated_used / g.vram_total) * 100 : 0;
   const engSeries = (kind: string) => hist.map((h) => h.engines.find((e) => e.kind === kind)?.util ?? 0);
   const eng3d = engSeries("3D");
@@ -281,7 +282,27 @@ export default function GpuView({ sys }: { sys: SysFrame[] }) {
 
         <div className="dk-grid">
           <section className="dk-box">
-            <div className="cb-head"><div className="dk-sub">Engine load over time · {range}</div><ChartExport /></div>
+            <div className="cb-head">
+              <div className="dk-sub">Engine load over time · {range}</div>
+              <ChartExport
+                title={`Engine load over time (${range})`}
+                rows={() =>
+                  lineSeriesRows({
+                    stepS,
+                    unitLabel: "%",
+                    filterLabel: `${g.name} · ${range}`,
+                    series: useDb && dbGpu.length > 1
+                      ? [{ label: "Peak engine", values: dbGpu.map((h) => h.util) }]
+                      : [
+                          { label: "3D", values: eng3d },
+                          { label: "Compute", values: engCompute },
+                          { label: "Copy", values: engCopy },
+                          { label: "Video", values: engVideo },
+                        ],
+                  })
+                }
+              />
+            </div>
             <LineChart
               title="Engine load over time"
               sub={range}
@@ -302,7 +323,30 @@ export default function GpuView({ sys }: { sys: SysFrame[] }) {
             />
           </section>
           <section className="dk-box">
-            <div className="cb-head"><div className="dk-sub">Video memory over time · {range}</div><ChartExport /></div>
+            <div className="cb-head">
+              <div className="dk-sub">Video memory over time · {range}</div>
+              <ChartExport
+                title={`Video memory over time (${range})`}
+                rows={() =>
+                  lineSeriesRows({
+                    stepS,
+                    unitLabel: "B",
+                    filterLabel: `${g.name} · ${range}`,
+                    series: useDb && dbGpu.length > 1
+                      ? [
+                          { label: "Dedicated used", values: dbGpu.map((h) => h.dedicated_used) },
+                          { label: "Shared used", values: dbGpu.map((h) => h.shared_used) },
+                          { label: "VRAM total", values: dbGpu.map((h) => h.vram_total) },
+                        ]
+                      : [
+                          { label: "Dedicated used", values: hist.map((h) => h.dedicated_used) },
+                          { label: "Shared used", values: hist.map((h) => h.shared_used) },
+                          { label: "VRAM total", values: hist.map((h) => h.vram_total) },
+                        ],
+                  })
+                }
+              />
+            </div>
             <LineChart
               title="Video memory over time"
               sub={range}
@@ -326,7 +370,23 @@ export default function GpuView({ sys }: { sys: SysFrame[] }) {
           </section>
           {g.temp_c != null && (
             <section className="dk-box">
-              <div className="cb-head"><div className="dk-sub">{useDb && dbGpu.length > 1 ? `Temperature · ${range}` : `Temperature and fan · ${range}`}</div><ChartExport /></div>
+              <div className="cb-head">
+                <div className="dk-sub">{useDb && dbGpu.length > 1 ? `Temperature · ${range}` : `Temperature and fan · ${range}`}</div>
+                <ChartExport
+                  title={useDb && dbGpu.length > 1 ? `Temperature (${range})` : `Temperature and fan (${range})`}
+                  rows={() => {
+                    const dbMode = useDb && dbGpu.length > 1;
+                    return {
+                      headers: dbMode
+                        ? ["Sample index", "Elapsed (s)", "GPU / Range", "Temperature (°C)"]
+                        : ["Sample index", "Elapsed (s)", "GPU / Range", "Temperature (°C)", "Fan (%)"],
+                      rows: dbMode
+                        ? dbGpu.map((h, i) => [i, Number((i * stepS).toFixed(3)), `${g.name} · ${range}`, csvCell(h.temp_c)])
+                        : hist.map((h, i) => [i, Number((i * stepS).toFixed(3)), `${g.name} · ${range}`, csvCell(h.temp_c), csvCell(h.fan_pct)]),
+                    };
+                  }}
+                />
+              </div>
               <LineChart
                 title={useDb && dbGpu.length > 1 ? "Temperature" : "Temperature and fan"}
                 sub={range}
@@ -347,7 +407,23 @@ export default function GpuView({ sys }: { sys: SysFrame[] }) {
           )}
           {g.power_w != null && (
             <section className="dk-box">
-              <div className="cb-head"><div className="dk-sub">{useDb && dbGpu.length > 1 ? `Power · ${range}` : `Power and clock · ${range}`}</div><ChartExport /></div>
+              <div className="cb-head">
+                <div className="dk-sub">{useDb && dbGpu.length > 1 ? `Power · ${range}` : `Power and clock · ${range}`}</div>
+                <ChartExport
+                  title={useDb && dbGpu.length > 1 ? `Power (${range})` : `Power and clock (${range})`}
+                  rows={() => {
+                    const dbMode = useDb && dbGpu.length > 1;
+                    return {
+                      headers: dbMode
+                        ? ["Sample index", "Elapsed (s)", "GPU / Range", "Power (W)"]
+                        : ["Sample index", "Elapsed (s)", "GPU / Range", "Power (W)", "Clock (MHz)"],
+                      rows: dbMode
+                        ? dbGpu.map((h, i) => [i, Number((i * stepS).toFixed(3)), `${g.name} · ${range}`, csvCell(h.power_w)])
+                        : hist.map((h, i) => [i, Number((i * stepS).toFixed(3)), `${g.name} · ${range}`, csvCell(h.power_w), csvCell(h.clock_mhz)]),
+                    };
+                  }}
+                />
+              </div>
               <LineChart
                 title={useDb && dbGpu.length > 1 ? "Power" : "Power and clock"}
                 sub={range}
@@ -432,7 +508,18 @@ export default function GpuView({ sys }: { sys: SysFrame[] }) {
         </div>
 
         <section className="dk-box">
-          <div className="cb-head"><div className="dk-sub">Video memory by process</div><ChartExport /></div>
+          <div className="cb-head">
+            <div className="dk-sub">Video memory by process</div>
+            <ChartExport
+              title="Video memory by process"
+              rows={() =>
+                treemapMemoryRows(
+                  items.map((it) => ({ key: it.key, label: it.label, bytes: it.value, sub: it.sub })),
+                  `${g.name} · sort=${sort}${ql ? ` · filter=${ql}` : ""}`,
+                )
+              }
+            />
+          </div>
           <Treemap items={items} selected={sel} onSelect={(k) => setSel(sel === k ? null : k)} height={220} />
         </section>
 
@@ -442,7 +529,22 @@ export default function GpuView({ sys }: { sys: SysFrame[] }) {
               <div className="dk-sub">
                 <b>{selProc.name}</b> (pid {selProc.pid}) · {GB(selProc.dedicated)} video memory · {GB(selProc.shared)} shared · {selProc.util.toFixed(1)}% on {engName(selProc.engine)}
               </div>
-              <ChartExport />
+              <ChartExport
+                title={`${selProc.name} (pid ${selProc.pid})`}
+                rows={() => {
+                  const dbProc = isDbRange && procDbHist && procDbHist.length > 1;
+                  const procStepS = dbProc ? Math.max(1, (procDbHist[procDbHist.length - 1].sec - procDbHist[0].sec) / Math.max(1, procDbHist.length - 1)) : 1;
+                  return {
+                    headers: ["Sample index", "Elapsed (s)", "Process", "VRAM (B)", "GPU utilization (%)"],
+                    rows: dbProc
+                      ? procDbHist.map((p, i) => [i, Number((i * procStepS).toFixed(3)), `${selProc.name} (${range})`, csvCell(p.vram), csvCell(p.gpu_util)])
+                      : hist.map((h, i) => {
+                          const found = h.procs.find((x) => x.pid === selProc.pid);
+                          return [i, i, `${selProc.name} (pid ${selProc.pid})`, csvCell(found?.dedicated ?? null), csvCell(found?.util ?? null)];
+                        }),
+                  };
+                }}
+              />
             </div>
             <div className="end-row">
               <button className="btn" onClick={() => togglePin(selProc.name)}>

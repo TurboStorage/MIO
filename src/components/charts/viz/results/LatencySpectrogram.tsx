@@ -149,8 +149,16 @@ export function LatencySpectrogram({ lps, hist, title = "Latency spectrogram", d
   const summary = sp.source === "none"
     ? "No latency data recorded for this row."
     : `${title}: ${sp.columns.length} column${sp.columns.length === 1 ? "" : "s"}, ${sp.plottedOps.toLocaleString("en-US")} ops drawn, ${sp.unplottedOps.toLocaleString("en-US")} above p99.9 not drawn. ${sp.takeaway}`;
+  const exportRows = () => ({
+    headers: ["Second (s)", "Source", "Ops", "Drawn ops"],
+    rows: sp.columns.map((c) => {
+      let drawn = 0;
+      for (const v of c.mass) drawn += v;
+      return [c.t, sp.source, c.ops, Math.round(drawn)];
+    }),
+  });
   if (sp.source === "none") {
-    return <VizFrame title={title} takeaway={sp.takeaway} n={nLabel(0, "second")} summary={summary}>{null}</VizFrame>;
+    return <VizFrame title={title} takeaway={sp.takeaway} n={nLabel(0, "second")} summary={summary} rows={exportRows}>{null}</VizFrame>;
   }
   const table = (
     <table style={tableStyle}>
@@ -184,6 +192,7 @@ export function LatencySpectrogram({ lps, hist, title = "Latency spectrogram", d
       caveat={sp.caption}
       summary={summary}
       table={table}
+      rows={exportRows}
     >
       <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1.1fr) minmax(0,1fr)", gap: "var(--sp-3)", alignItems: "start" }}>
         <div>

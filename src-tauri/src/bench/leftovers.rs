@@ -53,12 +53,12 @@ fn linux_thread_priority_is_applied_or_refused_with_a_reason() {
     assert_eq!(sys::nice_for_level(1), -5);
     assert_eq!(sys::nice_for_level(2), -10);
     // A fresh thread, so a granted change does not stay on the test thread.
-    let (granted, msg, nice) = std::thread::spawn(|| {
-        let r = sys::set_thread_priority(2);
+    let (granted, msg, before, nice) = std::thread::spawn(|| {
         // SAFETY: getpriority/gettid take plain integers.
-        let tid = unsafe { libc::syscall(libc::SYS_gettid) } as libc::id_t;
-        let nice = unsafe { libc::getpriority(libc::PRIO_PROCESS, tid) };
-        (r.is_ok(), r.err().unwrap_or_default(), nice)
+        let now = || unsafe { libc::getpriority(libc::PRIO_PROCESS, libc::syscall(libc::SYS_gettid) as libc::id_t) };
+        let before = now();
+        let r = sys::set_thread_priority(2);
+        (r.is_ok(), r.err().unwrap_or_default(), before, now())
     })
     .join()
     .unwrap();
@@ -66,7 +66,7 @@ fn linux_thread_priority_is_applied_or_refused_with_a_reason() {
         assert_eq!(nice, -10, "the call said ok, so the thread really runs at nice -10 (no silent no-op)");
     } else {
         assert!(msg.contains("CAP_SYS_NICE") && msg.contains("nice -10"), "refusal names the capability and the value: {msg}");
-        assert_eq!(nice, 0, "a refused change leaves the thread at normal priority");
+        assert_eq!(nice, before, "a refused change leaves the thread as it was");
     }
     // Level 0 (normal) never touches the kernel.
     assert!(sys::set_thread_priority(0).is_ok());
@@ -936,6 +936,77 @@ fn a_manifest_of_a_created_file_run_says_why_no_writer_check_was_made() {
 }
 
 #[test]
+fn a_buffered_run_flags_every_row() {
+    let _g = serial();
+    let dir = crate::bench::test_root().join(format!("mapio-buffered-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg = |unbuffered: bool| BenchConfig { drive: existing::drive_of(&dir.to_string_lossy(), cfg!(windows)), size_mb: 64, secs: 1, tests: vec![read_test("a", 4096, 1, false, 100), read_test("b", 4096, 1, false, 100)], label: "buffered".into(), repeat: 1, gap_ms: 0, pattern: "random".into(), no_retest: true, unbuffered, ..Default::default() };
+    for (unbuffered, flagged) in [(false, true), (true, false)] {
+        let ev = run_past_quiet_gate(|| cfg(unbuffered));
+        let BenchEvent::Done { run } = ev else { panic!("expected Done, got {ev:?}") };
+        assert_eq!(run.results.len(), 2);
+        for r in &run.results {
+            assert_eq!(r.flags.iter().any(|f| f == "buffered_io"), flagged, "{}: {:?}", r.name, r.flags);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The outside engine here is a script that answers every call with a recorded fio result.
+#[test]
+fn a_run_on_an_outside_engine_does_each_row_once() {
+    let _g = serial();
+    let dir = crate::bench::test_root().join(format!("mapio-ext-rows-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let answer = dir.join("answer.json");
+    std::fs::write(&answer, include_str!("external_fixtures/fio-3.43-json-plus-read.json")).unwrap();
+    #[cfg(windows)]
+    let (fio, engine) = (dir.join("fio.cmd"), "fio-windowsaio");
+    #[cfg(windows)]
+    std::fs::write(&fio, format!("@type \"{}\"\r\n", answer.display())).unwrap();
+    #[cfg(unix)]
+    let (fio, engine) = (dir.join("fio"), "fio-libaio");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&fio, format!("#!/bin/sh\ncat '{}'\n", answer.display())).unwrap();
+        std::fs::set_permissions(&fio, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let mut cfg = BenchConfig { drive: existing::drive_of(&dir.to_string_lossy(), cfg!(windows)), size_mb: 64, secs: 1, tests: vec![read_test("first", 4096, 1, false, 100), read_test("second", 4096, 1, false, 100)], label: "outside".into(), repeat: 1, gap_ms: 0, pass_gap_ms: Some(0), pattern: "random".into(), no_retest: true, unbuffered: true, io_engine: Some(engine.into()), ..Default::default() };
+    cfg.tool_paths.insert("fio".into(), fio.to_string_lossy().into_owned());
+    // What the setup page sends with nearly every built-in profile.
+    cfg.tuning.loop_mode = LoopMode::Lookaside;
+    cfg.headline_policy = HeadlinePolicy::Median;
+    // A run that repeats a row would never end: the third result stops it.
+    let stop = Arc::new(AtomicBool::new(false));
+    let (seen, halt) = (Arc::new(std::sync::Mutex::new(Vec::new())), stop.clone());
+    let (names, last) = (seen.clone(), Arc::new(std::sync::Mutex::new(None)));
+    let end = last.clone();
+    SKIP_QUIET_GATE.with(|c| c.set(true));
+    run(cfg, stop, move |e| {
+        if let BenchEvent::Result { index, result } = &e {
+            let mut n = names.lock().unwrap();
+            n.push((*index, result.name.clone()));
+            if n.len() > 2 { halt.store(true, Ordering::Relaxed); }
+        }
+        if matches!(e, BenchEvent::Done { .. } | BenchEvent::Failed { .. } | BenchEvent::Stopped { .. }) { *end.lock().unwrap() = Some(e); }
+    });
+    SKIP_QUIET_GATE.with(|c| c.set(false));
+    assert_eq!(*seen.lock().unwrap(), vec![(0, "first".to_string()), (1, "second".to_string())], "{:?}", last.lock().unwrap());
+    let closing = last.lock().unwrap().take();
+    let Some(BenchEvent::Done { run }) = closing else { panic!("expected Done, got {closing:?}") };
+    assert!(matches!(&run.manifest.as_ref().unwrap().seed, crate::manifest::Field::Unknown(_)), "no seed is claimed for offsets MapIO did not pick");
+    assert!(run.not_applied.iter().any(|n| n.starts_with("the completion loop is not applied")), "{:?}", run.not_applied);
+    for r in &run.results {
+        assert_eq!(r.headline_policy, HeadlinePolicy::Median);
+        assert!(r.thermal_end.is_some() || r.flags.iter().any(|f| f == "throttle_unchecked"), "{}: the row says whether throttling was judged: {:?}", r.name, r.flags);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_raw_disk_run_does_not_claim_mapio_made_a_file() {
     // The runner words the manifest field with this function, whichever target it runs.
     assert!(!writer_check_note(true).contains("made the file"), "a raw disk has no file MapIO made");
@@ -1513,8 +1584,8 @@ fn independent_mixed_streams_report_separate_stats_and_high_qd_timing_holds() {
     let ev = run_past_quiet_gate(|| {
         let mut row = read_test("Mixed streams 4K read + 64K write", 65536, 16, false, 50);
         row.streams = Some(vec![
-            super::spec::StreamSpec { name: "reader".into(), bs: 4096, qd: 4, threads: 1, seq: false, read_pct: 100 },
-            super::spec::StreamSpec { name: "writer".into(), bs: 65536, qd: 16, threads: 1, seq: true, read_pct: 0 },
+            super::spec::StreamSpec { name: "reader".into(), bs: 4096, qd: 4, threads: 1, seq: false, read_pct: 100, rate_mbps: None },
+            super::spec::StreamSpec { name: "writer".into(), bs: 65536, qd: 16, threads: 1, seq: true, read_pct: 0, rate_mbps: None },
         ]);
         BenchConfig {
             drive: drive.clone(),

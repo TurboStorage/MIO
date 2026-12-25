@@ -197,6 +197,9 @@ fn check_request_span(t: &TestSpec, size: u64, sector: u64) -> Result<(), String
         Ok(())
     };
     check(&t.name, t.bs)?;
+    if t.dist.as_deref() == Some("paired-copy") && limit / t.bs.max(1) < 2 {
+        return Err("Linked copy needs room for both the source and destination".into());
+    }
     for st in t.streams.iter().flatten() { check(&st.name, st.bs)?; }
     for line in t.size_mix.iter().flatten() {
         check(&t.name, line.bs)?;
@@ -226,6 +229,14 @@ fn linux_raw_switch_check(enabled: bool) -> Result<(), String> {
 /// start. The gates below still refuse an empty serial. Pure.
 pub(super) fn chosen_or_live_serial(typed: &str, live: &str) -> String {
     if typed.trim().is_empty() { live.trim().to_string() } else { typed.to_string() }
+}
+
+/// A raw run that writes has to come with the drive's serial: the disk number alone can be another drive by the time it starts.
+fn raw_write_needs_serial(disk: u32, given: &str, writes: bool) -> Result<(), String> {
+    if writes && given.trim().is_empty() {
+        return Err(format!("Refused: this run writes to {disk_name} and was given without the drive's serial. The disk number alone can change; choose the drive again, or put its serial in the run file.", disk_name = super::disk_label(disk)));
+    }
+    Ok(())
 }
 
 /// Why the raw gate refused. `NeedsSerial` is the one refusal a caller may waive (the ERASE confirmation was missing at run start).
@@ -274,7 +285,7 @@ fn check_raw_gate_typed_with(info: &sys::PhysicalGateInfo, writable: bool, expec
     #[cfg(not(unix))]
     let _ = linux_reads_enabled;
     if info.is_boot_system_paging {
-        return Err(Refused(format!("Refused: PhysicalDrive{} ({}) is a boot, system, or paging disk.", info.disk_number, info.model)));
+        return Err(Refused(format!("Refused: {} ({}) is a boot, system, or paging disk.", super::disk_label(info.disk_number), info.model)));
     }
     // Linux refuses any disk in use for reads and writes alike: mounted, holder-backed (dm, md, LVM), partitioned or
     // swap. The audit folds these into `has_formatted_volume`; the open plan names the exact condition. A disk whose
@@ -285,15 +296,15 @@ fn check_raw_gate_typed_with(info: &sys::PhysicalGateInfo, writable: bool, expec
         return Err(Refused(format!("Refused: disk {} ({}) is mounted, has holders, partitions or swap; Linux {what} need an idle disk.", info.disk_number, info.model)));
     }
     if info.serial.trim().is_empty() || !info.serial.trim().eq_ignore_ascii_case(expected_serial.trim()) {
-        return Err(Refused(format!("Refused: PhysicalDrive{} serial mismatch (expected '{}', got '{}').", info.disk_number, expected_serial, info.serial)));
+        return Err(Refused(format!("Refused: {} serial mismatch (expected '{}', got '{}').", super::disk_label(info.disk_number), expected_serial, info.serial)));
     }
     if writable {
         if info.has_formatted_volume {
-            return Err(Refused(format!("Refused: PhysicalDrive{} ({}) has a formatted volume; raw writes require an unpartitioned or RAW disk.", info.disk_number, info.model)));
+            return Err(Refused(format!("Refused: {} ({}) has a formatted volume; raw writes require an unpartitioned or RAW disk.", super::disk_label(info.disk_number), info.model)));
         }
         // The ERASE confirmation (exact text). The drive's identity is the serial check above, not this word.
         if !crate::probe::purge::erase_confirmed(confirm_token.unwrap_or("")) {
-            return Err(NeedsSerial(format!("Refused: raw writes on PhysicalDrive{} ({}) need the ERASE confirmation: type ERASE exactly. The drive's serial is '{}'.", info.disk_number, info.model, info.serial.trim())));
+            return Err(NeedsSerial(format!("Refused: raw writes on {} ({}) need the ERASE confirmation: type ERASE exactly. The drive's serial is '{}'.", super::disk_label(info.disk_number), info.model, info.serial.trim())));
         }
     }
     Ok(())
@@ -422,6 +433,12 @@ pub(super) fn run_test(path: &Path, size: u64, def_secs: u64, spec: &TestSpec, o
 /// One pass of a row, with the row's trimmed-block map when the run keeps one across the row's passes (`trim_map`). A row
 /// that trims and reads but is given no map gets a fresh one for this pass.
 #[allow(clippy::too_many_arguments)]
+/// The reads and drive logs of a wait on the test file.
+fn file_probe(path: &Path, size: u64, o: &Opts) -> super::idle_wait::Probe {
+    let file = o.ident.and_then(|id| sys::open_sync(path, false, true, false, id).ok());
+    super::idle_wait::Probe::new(file, 0, size, super::telemetry::log_source_for(path).ok())
+}
+
 pub(super) fn run_test_with_map(path: &Path, size: u64, def_secs: u64, spec: &TestSpec, o: &Opts, run_seed: u64, stop: &Arc<AtomicBool>, traffic_total: &Arc<std::sync::Mutex<Traffic>>, verify: Option<Arc<VerifyCtx>>, trim_map: Option<Arc<super::trim_map::TrimMap>>, mut tick: impl FnMut(f64, f64, f64)) -> Result<TestResult, String> {
     validate_controls(spec, o)?;
     let record_to = check_record(spec, o.physical.is_some(), o.existing, Some(path), o.trace_dir.as_deref())?;
@@ -465,16 +482,18 @@ pub(super) fn run_test_with_map(path: &Path, size: u64, def_secs: u64, spec: &Te
         _ => None,
     };
     // TRIM percent (5f): `trim_space_pct` or legacy `trim_pct` deallocates the leading share before this pass.
-    let trim = match spec.effective_trim_space_pct().filter(|p| *p > 0) {
+    let mut trim = match spec.effective_trim_space_pct().filter(|p| *p > 0) {
         Some(pct) => Some(super::trim_prealloc::trim_share(path, size, pct, o, verify.is_some()).map_err(|e| format!("{}: {e}", spec.name))?),
         None => None,
     };
-    if let Some(settle_s) = spec.trim_and_settle_s.filter(|s| *s > 0 && trim.is_some()) {
-        let t_settle = Instant::now();
-        while t_settle.elapsed() < Duration::from_secs(settle_s) {
-            if stop.load(Ordering::Relaxed) { return Err("stopped".into()); }
-            std::thread::sleep(Duration::from_millis(50));
+    // The drive releases the blocks in its own time: the pass starts on a quiet drive, `trim_and_settle_s` sets the quiet stretch.
+    if let Some(t) = trim.as_mut().filter(|t| t.bytes_requested > 0) {
+        let asked = u32::try_from(spec.trim_and_settle_s.unwrap_or(0)).unwrap_or(u32::MAX);
+        let wait = super::idle_wait::wait("TRIM", super::idle_wait::Rules::new(asked, 0), file_probe(path, size, o), stop);
+        if wait.outcome == super::idle_wait::Outcome::Stopped {
+            return Err("stopped".into());
         }
+        t.idle_wait = Some(wait);
     }
     // The TRIM percent share is deallocated too: reads of it count as reads of trimmed blocks.
     if let (Some(m), Some(t)) = (&trim_map, &trim) {
@@ -527,6 +546,10 @@ pub(super) fn run_test_with_map(path: &Path, size: u64, def_secs: u64, spec: &Te
             w_spec.threads = total_t;
             w_spec.seq = st.seq;
             w_spec.read_pct = st.read_pct;
+            if let Some(rate) = st.rate_mbps {
+                // Pacer divides a row cap by the total worker count.
+                w_spec.rate_mbps = Some(rate * f64::from(total_t) / f64::from(count));
+            }
             w_spec.streams = None;
             for _ in 0..count {
                 out.push((s_idx, w_spec.clone()));
@@ -565,9 +588,11 @@ pub(super) fn run_test_with_map(path: &Path, size: u64, def_secs: u64, spec: &Te
         None => None,
     };
     let sh = Arc::new(Shared {
+        credits: spec.shared_qd.map(|n| AtomicU64::new(u64::from(n))),
         flags: Flags { stop: AtomicBool::new(false), run: AtomicBool::new(false), measure: AtomicBool::new(ramp == 0), measure_ns: AtomicU64::new(0), stop_ns: AtomicU64::new(u64::MAX) },
         next_seq: SeqCursor(AtomicU64::new(spec.seq_start.unwrap_or(0))),
         workers_done: AtomicU64::new(0),
+        ring_fallback: AtomicU64::new(0),
         pt_issue: Default::default(),
         last_done_ns: AtomicU64::new(0),
         first_done_ns: AtomicU64::new(u64::MAX),
@@ -696,7 +721,7 @@ pub(super) fn run_test_with_map(path: &Path, size: u64, def_secs: u64, spec: &Te
                 fallback_n += 1;
             }
         }
-        let args = WorkerArgs { tid, sh: sh.clone(), traffic_total: traffic_total.clone(), spec: w_spec, pattern: o.pattern.clone(), per_entry_stamp: o.per_entry_stamp, io, bs: w_bs, qd: w_qd, size, raw_base: o.raw_edge, threads, per_worker_bytes, seed: run_seed, pin: pins[tid as usize], replay: cursor.clone(), tuning: o.tuning, verify: verify.clone(), buf: o.buffers, numa_node: pin_node(o, pins[tid as usize]), perf_class: pin_class(o, pins[tid as usize]), trim_map: trim_map.clone() };
+        let args = WorkerArgs { tid, independent_seq: spec.streams.is_some(), sh: sh.clone(), traffic_total: traffic_total.clone(), spec: w_spec, pattern: o.pattern.clone(), per_entry_stamp: o.per_entry_stamp, io, bs: w_bs, qd: w_qd, size, raw_base: o.raw_edge, threads, per_worker_bytes, seed: run_seed, pin: pins[tid as usize], replay: cursor.clone(), tuning: o.tuning, verify: verify.clone(), buf: o.buffers, numa_node: pin_node(o, pins[tid as usize]), perf_class: pin_class(o, pins[tid as usize]), trim_map: trim_map.clone() };
         stream_indices.push(stream_idx);
         match std::thread::Builder::new().spawn(move || worker(args)) {
             Ok(h) => handles.push(h),
@@ -1200,6 +1225,8 @@ pub(super) fn run_test_with_map(path: &Path, size: u64, def_secs: u64, spec: &Te
             "strict_timeout"
         }.into());
     }
+    // A ring that failed after its worker started shows only in the count taken when the workers ended.
+    fallback_n = fallback_n.max(sh.ring_fallback.load(Ordering::Relaxed) as usize);
     let uring = if cfg!(unix) { Some(fallback_n == 0) } else { None };
     let lookaside = o.tuning.loop_mode == LoopMode::Lookaside;
     // Linux native AIO and preadv2 record their own engine names; a libaio port that could not be built never runs, so the
@@ -1216,6 +1243,10 @@ pub(super) fn run_test_with_map(path: &Path, size: u64, def_secs: u64, spec: &Te
         engine_label(sync, lookaside, uring)
     };
     r.engine = Some(io_variant_label(base, &o.tuning));
+    // DirectStorage rows run on MapIO's own engine: the engine above says which, and the flag says it was not the one asked.
+    if spec.engine.as_deref() == Some("dstorage") {
+        r.flags.push(FLAG_ENGINE_FALLBACK.into());
+    }
     // The saved settings echo leaves out the burst plan: it holds this run's calibration, so two runs of one profile would differ
     // on it, and the comparison gates read every key of the echo. The plan is on the row's `burst_run`.
     r.test_spec = Some(TestSpec { burst_plan: None, ..spec.clone() });
@@ -1223,7 +1254,7 @@ pub(super) fn run_test_with_map(path: &Path, size: u64, def_secs: u64, spec: &Te
         r.seq_end = Some(sh.next_seq.0.load(Ordering::Relaxed));
     }
     r.buffer_placement = placement_text(o.buffers);
-    if !sync && fallback_n > 0 {
+    if !sync && fallback_n > 0 && !r.flags.iter().any(|f| f == FLAG_ENGINE_FALLBACK) {
         r.flags.push(FLAG_ENGINE_FALLBACK.into());
     }
     if leaked_workers {
@@ -1232,12 +1263,21 @@ pub(super) fn run_test_with_map(path: &Path, size: u64, def_secs: u64, spec: &Te
     if o.physical.is_some() && spec.read_pct > 0 {
         r.flags.push("reads_may_be_synthetic".into());
     }
+    if !o.unbuffered {
+        r.flags.push(FLAG_BUFFERED_IO.into());
+    }
+    if o.tuning.stats == Stats::Lean {
+        r.flags.push(FLAG_LATENCY_NOT_MEASURED.into());
+    }
     if oversub {
         r.flags.push(FLAG_L3_OVERSUBSCRIBED.into());
     }
     push_target_flags(&mut r.flags, exclusive, o.physical.is_some(), o.volumes_checked);
     if r.trim_mix.as_ref().is_some_and(|m| m.reads_of_trimmed > 0) {
         r.flags.push(FLAG_READS_OF_TRIMMED.into());
+    }
+    if trim.as_ref().and_then(|t| t.idle_wait.as_ref()).is_some_and(|w| w.outcome.is_unproven()) {
+        r.flags.push(FLAG_DRIVE_NOT_QUIET.into());
     }
     r.trim = trim;
     if let Some(v) = &verify {
@@ -1448,6 +1488,35 @@ pub(super) fn row_refusal(t: &TestSpec, cfg: &BenchConfig, is_physical: bool) ->
     // queue depth, knobs) do not describe an idle, a TRIM or a SPRandom step.
     if let Some(e) = spec::step_kind_refusal(t) { return Some(e); }
     if t.is_phase_step() { return phase_step_refusal(t, cfg, is_physical); }
+    if t.cipher.is_some() {
+        if let Some(reason) = super::cipher_bench::refusal(t, cfg, is_physical) { return Some(reason.into()); }
+    }
+    if let Some(depth) = t.shared_qd {
+        let slots = t.streams.as_ref().map_or(u64::from(t.threads) * u64::from(t.qd), |v| {
+            v.iter().fold(0u64, |n, st| n.saturating_add(u64::from(st.threads) * u64::from(st.qd)))
+        });
+        if depth == 0 || u64::from(depth) > slots || t.replay_trace.is_some() || cfg.verify.is_on() || t.qd1_probe
+            || cfg.burst_protocol || t.trim_mix_pct.is_some() || cfg.sync_q1 || t.mmap_read || t.gpu_direct {
+            return Some("Shared QD needs queued I/O, a depth from 1 to the total worker slots, and no replay, verify, side probe, burst protocol, TRIM mix, mmap or GPU Direct.".into());
+        }
+    }
+    if t.flush_bytes.is_some() || t.flush_ms.is_some() {
+        if !cfg.sync_q1 || t.qd != 1 || t.read_pct == 100 || t.streams.is_some() || t.flush || t.fsync_every.is_some()
+            || t.flush_ms == Some(0) || t.flush_bytes == Some(0) || t.flush_bytes.is_some() == t.flush_ms.is_some()
+            || t.replay_trace.is_some() || is_physical || t.mmap_read || t.gpu_direct || cfg.burst_protocol {
+            return Some("Periodic flush requires a writable test file, blocking QD1 and one positive byte or time interval per worker.".into());
+        }
+    }
+    if t.dist.as_deref().is_some_and(|d| d.trim() == "paired-copy") {
+        if t.dist.as_deref() != Some("paired-copy") || is_physical || cfg.target.as_ref().is_some_and(|t| matches!(t, BenchTarget::ExistingFile { .. }))
+            || !cfg.sync_q1 || t.qd != 1 || t.threads != 1 || t.read_pct != 50 || t.seq || t.no_repeat
+            || cfg.verify.is_on() || cfg.sweep.is_some() || cfg.burst_protocol || t.streams.is_some() || t.replay_trace.is_some()
+            || t.align.is_some() || t.range_mb.is_some() || t.offset_mb.is_some() || t.size_mix.is_some() || t.file_count.unwrap_or(1) != 1
+            || t.refill_pct.is_some() || t.dedupe_pct.is_some() || t.compress_pct.is_some() || t.trim_mix_pct.is_some()
+            || t.effective_trim_space_pct().is_some() || t.error_budget.unwrap_or(0) > 0 || t.bs < 512 || test_bytes(cfg.size_mb) / t.bs < 2 {
+            return Some("Linked copy requires a new test file with two blocks or more, blocking QD1, one worker, fixed size, 50% reads and no verification, TRIM, replay, sweep, offset, data modifiers or error budget.".into());
+        }
+    }
     // Burst protocol: the floors a row must name (ramp, window, IO count, read span) before any I/O.
     // Burst protocol: the ramp and window minimums and the read span, before any I/O. No I/O, byte or time limit on the drive.
     if cfg.burst_protocol {
@@ -1468,6 +1537,17 @@ pub(super) fn row_refusal(t: &TestSpec, cfg: &BenchConfig, is_physical: bool) ->
             return Some(format!("Refused: {}: streams cannot be combined with trace replay, size_mix or split_bytes.", t.name));
         }
         for st in streams {
+            if let Some(rate) = st.rate_mbps {
+                if cfg.tuning.clock == spec::Clock::Batch || t.burst.is_some() || t.think_us.is_some() {
+                    return Some(format!("{}: stream pacing requires submit timestamps without burst or think time", st.name));
+                }
+                if !rate.is_finite() || rate <= 0.0 || rate > 1e9 || t.rate_mbps.is_some() || t.rate_iops.is_some() {
+                    return Some(format!("{}: use a positive stream rate up to 1e9 MB/s without a row rate", st.name));
+                }
+            }
+            if t.read_pct == 100 && st.read_pct < 100 {
+                return Some(format!("{}: a read-only parent cannot contain a writing stream", t.name));
+            }
             if st.bs > u32::MAX as u64 || st.qd > spec::NVME_QUEUE_MAX_ENTRIES {
                 return Some(format!("{}: stream block size or queue depth exceeds the engine field width", st.name));
             }
@@ -1705,7 +1785,7 @@ pub(crate) fn verify_formatted(_d: u32, _w: &str, _i: &str, _b: u32) -> Result<V
 /// The stop text when Windows did not report the new sector size: names the drive state and what was (not) read.
 /// A Format is never sent to a disk the user had offline: MapIO did not take it offline, so it cannot be held and verified as its own.
 pub(crate) fn purge_blocked_by_users_offline(guard_not_owned: bool) -> Option<String> {
-    guard_not_owned.then(|| "Refused: the disk was already offline (not MapIO's hold); a Format is never sent to a disk the user offlined.".to_string())
+    guard_not_owned.then(|| "Refused: the disk was already offline (not MapIO's hold); a secure erase is never sent to a disk the user offlined.".to_string())
 }
 
 /// The hold reason once it is known the command that may have reached the drive was a Sanitize.
@@ -1724,7 +1804,7 @@ pub(crate) fn sector_wait_message(want: u32, seen: Option<u32>, last_err: &str) 
         Some(n) => format!("Windows still reports {n}-byte sectors for it"),
         None => format!("Windows could not read the disk at all during the wait ({last_err})"),
     };
-    format!("Drive state: the Format was sent and Identify read back {want}-byte sectors; this run keeps the disk offline, but after 30 s {windows}. Do not restart Windows or set the disk online: run the Verify and bring online button in MapIO's Drives view (or `mapio-bench format-check`) (MapIO's check) before testing; nothing further was sent and the run stops here.")
+    format!("Drive state: the secure erase was sent and Identify read back {want}-byte sectors; this run keeps the disk offline, but after 30 s {windows}. Do not restart Windows or set the disk online: run the Verify and bring online button in MapIO's Drives view (or `mapio-bench format-check`) (MapIO's check) before testing; nothing further was sent and the run stops here.")
 }
 
 /// SPRandom bounds that need the raw range's size: the run-level setting and every SPRandom step, with the rules of a file
@@ -2177,12 +2257,13 @@ pub(super) fn quiet_disk_ok_with(delta_bytes: u64, delta_ops: u64, elapsed_s: f6
     mbps < g.disk_max_mbps && iops < g.disk_max_iops
 }
 
-/// A quiet-gate measurement that did not fail is `Quiet`; a failure is `NotQuiet` when the gate only warns, and the user's
-/// stop is never a verdict. Pure, so the warn/refuse choice is tested without a machine.
+/// A quiet-gate measurement that passed is `Quiet`; other programs' load is `NotQuiet` and a counter that could not be read
+/// is `Unchecked` when the gate only warns; the user's stop is never a verdict. Pure, so the warn/refuse choice is tested without a machine.
 #[derive(Debug, PartialEq)]
 pub(super) enum QuietVerdict {
     Quiet(String),
     NotQuiet(String),
+    Unchecked(String),
 }
 
 impl QuietVerdict {
@@ -2191,6 +2272,7 @@ impl QuietVerdict {
         match self {
             QuietVerdict::Quiet(note) => note,
             QuietVerdict::NotQuiet(reason) => format!("not quiet, run continues (warned): {reason}"),
+            QuietVerdict::Unchecked(reason) => format!("not checked, run continues (warned): {reason}"),
         }
     }
 }
@@ -2200,6 +2282,7 @@ pub(super) fn quiet_outcome(measured: Result<String, String>, g: &QuietGateCfg) 
         Ok(note) => Ok(QuietVerdict::Quiet(note)),
         Err(e) if e == "stopped" => Err(e),
         Err(e) if g.refuse => Err(e),
+        Err(e) if e.starts_with("CPU quiet gate unavailable") || e.starts_with("Disk quiet gate unavailable") => Ok(QuietVerdict::Unchecked(e)),
         Err(e) => Ok(QuietVerdict::NotQuiet(e)),
     }
 }
@@ -2297,16 +2380,19 @@ fn quiet_cpu_gate_measure(drive: &str, physical_disk: Option<u32>, stop: &Atomic
         }
         prev_disk = current_disk;
     }
-    let median_busy = quiet_cpu_verdict_with(&samples, g)?;
-    let disk_note = match disk_peak_mbps.filter(|_| disk_samples_complete) {
-        Some(m) => format!("disk peak {m:.2} MB/s (<{:.1} MB/s)", g.disk_max_mbps),
-        None => "disk I/O counters unavailable".into(),
-    };
+    quiet_measured(&samples, disk_peak_mbps.filter(|_| disk_samples_complete), g)
+}
+
+/// The gate's answer once every window is sampled. `disk_peak_mbps` is None when the drive's I/O counters could not be read
+/// in every window: then nothing shows that the drive was idle, so the gate does not pass. Pure.
+pub(super) fn quiet_measured(samples: &[Option<f64>], disk_peak_mbps: Option<f64>, g: &QuietGateCfg) -> Result<String, String> {
+    let median_busy = quiet_cpu_verdict_with(samples, g)?;
     let shown: Vec<f64> = samples.iter().flatten().map(|v| (v * 10.0).round() / 10.0).collect();
-    Ok(format!(
-        "passed: CPU median {median_busy:.1}% of {QUIET_CPU_SAMPLES} windows {shown:?}% (<{:.1}%, MapIO's own process excluded); {disk_note}",
-        g.cpu_max_pct
-    ))
+    let cpu = format!("CPU median {median_busy:.1}% of {} windows {shown:?}% (<{:.1}%, MapIO's own process excluded)", samples.len(), g.cpu_max_pct);
+    match disk_peak_mbps {
+        Some(m) => Ok(format!("passed: {cpu}; disk peak {m:.2} MB/s (<{:.1} MB/s)", g.disk_max_mbps)),
+        None => Err(format!("Disk quiet gate unavailable: the drive's I/O counters could not be read, so background I/O on it is not verified. {cpu}.")),
+    }
 }
 
 /// The run's test folder and file. Removed on every exit path, including a panic (Drop). The file is deleted by name
@@ -2506,6 +2592,9 @@ pub(super) fn combine_passes(warm: Option<TestResult>, runs: Vec<TestResult>) ->
         b.median_ci_high = Some(high);
         b.median_ci_confidence = Some(confidence);
     }
+    if b.ops_r + b.ops_w > 0 && b.median_mbps != Some(0.0) {
+        flags.retain(|f| f != FLAG_NO_IO_COMPLETED);
+    }
     flags.sort();
     flags.dedup();
     b.flags = flags;
@@ -2532,6 +2621,58 @@ pub(super) fn apply_headline_policy(result: &mut TestResult, policy: HeadlinePol
             result.mbps = median;
         }
     }
+}
+
+/// Folds measured external-tool passes into one `TestResult` with the same spread, CV,
+/// confidence interval, flag union, and headline policy rules used for native passes.
+pub(crate) fn combine_external_passes(
+    mut passes: Vec<TestResult>,
+    planned_passes: u32,
+    policy: HeadlinePolicy,
+) -> TestResult {
+    let pass_mbps: Vec<f64> = passes.iter().map(|r| r.mbps).collect();
+    let measured_flags: Vec<String> = passes.iter().flat_map(|r| r.flags.iter().cloned()).collect();
+    let best = passes
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.mbps.total_cmp(&b.1.mbps))
+        .map(|(n, _)| n)
+        .unwrap_or(0);
+    let observations = passes
+        .iter_mut()
+        .flat_map(|p| std::mem::take(&mut p.external_passes))
+        .collect();
+    let mut result = if passes.is_empty() {
+        TestResult::default()
+    } else {
+        passes.swap_remove(best)
+    };
+    result.external_passes = observations;
+    result.passes = planned_passes;
+    result.pass_mbps = pass_mbps.clone();
+    let mut flags = measured_flags;
+    if let Some(s) = spread(&pass_mbps) {
+        result.median_mbps = Some(s.median);
+        result.min_mbps = Some(s.min);
+        result.max_mbps = Some(s.max);
+        if s.apart {
+            flags.push(FLAG_PASSES_APART.into());
+        }
+    }
+    result.pass_cv = crate::stats::cv(&pass_mbps);
+    if let Some((low, high, confidence)) = crate::stats::median_ci(&pass_mbps, 0.95) {
+        result.median_ci_low = Some(low);
+        result.median_ci_high = Some(high);
+        result.median_ci_confidence = Some(confidence);
+    }
+    if result.mbps > 0.0 && result.median_mbps != Some(0.0) {
+        flags.retain(|f| f != FLAG_NO_IO_COMPLETED);
+    }
+    flags.sort();
+    flags.dedup();
+    result.flags = flags;
+    apply_headline_policy(&mut result, policy);
+    result
 }
 
 /// Runs one try of a test as `plan` lays it out. `one` measures a pass; `sleep` pauses (milliseconds) and is called
@@ -2795,7 +2936,7 @@ pub(super) fn apply_hold_end_for(results: &mut [TestResult], end: &HoldEnd, form
 }
 
 /// The same after a Format that may have changed the sector size: never an instruction to set the disk online.
-pub(super) const MOVED_MESSAGE_FORMAT: &str = "The raw target disk was found at a different disk number than where this run held it offline, so MapIO did not bring it back online. A Format may have changed its sector size and it was not verified: do not set it online; MapIO's check is required.";
+pub(super) const MOVED_MESSAGE_FORMAT: &str = "The raw target disk was found at a different disk number than where this run held it offline, so MapIO did not bring it back online. A secure erase may have changed its sector size and it was not verified: do not set it online; MapIO's check is required.";
 
 /// The same after a Sanitize that may have run.
 pub(super) const MOVED_MESSAGE_SANITIZE: &str = "The raw target disk was found at a different disk number than where this run held it offline, so MapIO did not bring it back online. A Sanitize may have run and the drive's state was not verified: do not set it online or restart Windows; run the Verify and bring online button in MapIO's Drives view (or `mapio-bench format-check`) (MapIO's check, including the Sanitize Status log).";
@@ -2949,10 +3090,10 @@ fn quiet_gate_failure_is_overrideable(reason: &str) -> bool {
     reason.starts_with("CPU quiet gate failed (") || reason.starts_with("Disk quiet gate failed (")
 }
 
-fn mark_nonquiet_results(results: &mut [TestResult]) {
+fn mark_results(results: &mut [TestResult], mark: &str) {
     for result in results {
-        if !result.flags.iter().any(|flag| flag == "quiet_gate_failed") {
-            result.flags.push("quiet_gate_failed".into());
+        if !result.flags.iter().any(|flag| flag == mark) {
+            result.flags.push(mark.into());
             result.flags.sort();
         }
     }
@@ -3018,8 +3159,8 @@ mod quiet_skip_tests {
     #[test]
     fn noisy_run_rows_are_marked_contaminated_once() {
         let mut rows = [TestResult { flags: vec!["host_limited".into()], ..Default::default() }];
-        mark_nonquiet_results(&mut rows);
-        mark_nonquiet_results(&mut rows);
+        mark_results(&mut rows, "quiet_gate_failed");
+        mark_results(&mut rows, "quiet_gate_failed");
         assert_eq!(rows[0].flags, vec!["host_limited", "quiet_gate_failed"]);
     }
 }
@@ -3053,11 +3194,19 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
         let note = "automatic stall retest is not applied: external tools do not report MapIO's per-second stall windows".to_string();
         if !cfg.not_applied.contains(&note) { cfg.not_applied.push(note); }
     }
+    // The completion loop is part of MapIO's own engine and most profiles name one: an outside engine has its own.
+    if matches!(picked, Ok(entry) if matches!(entry.kind, super::engines::Kind::External { .. })) && cfg.tuning.loop_mode != LoopMode::default() {
+        cfg.tuning.loop_mode = LoopMode::default();
+        let note = "the completion loop is not applied: it belongs to MapIO's own engine, and the outside tool uses its own".to_string();
+        if !cfg.not_applied.contains(&note) { cfg.not_applied.push(note); }
+    }
     if let (Ok(entry), Some(_)) = (&picked, cfg.io_engine.as_ref()) {
         if let super::engines::Kind::Internal { sync_q1 } = entry.kind { cfg.sync_q1 = sync_q1; }
     }
     let workload_seed = cfg.seed.unwrap_or_else(seed);
-    cfg.seed = Some(workload_seed);
+    // An outside engine picks its own offsets: a seed it was not asked for is neither passed on nor recorded.
+    let outside = matches!(&picked, Ok(entry) if matches!(entry.kind, super::engines::Kind::External { .. }));
+    if !outside { cfg.seed = Some(workload_seed); }
     // A PTS run builds its own steps from the standard (crate::pts); any listed tests are not run.
     if cfg.pts.is_some() {
         cfg.tests.clear();
@@ -3066,7 +3215,7 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
     let pts_report: std::cell::RefCell<Option<crate::pts::PtsReport>> = std::cell::RefCell::new(None);
     let manifest = std::cell::RefCell::new(crate::manifest::Manifest::empty());
     let collect_end = std::cell::Cell::new(false);
-    manifest.borrow_mut().seed = crate::manifest::Field::Known(workload_seed);
+    manifest.borrow_mut().seed = if outside { crate::manifest::unknown("the outside engine picks its own offsets") } else { crate::manifest::Field::Known(workload_seed) };
     {
         let mut m = manifest.borrow_mut();
         m.started_by = run_context::started_by();
@@ -3112,6 +3261,7 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
     // Interference already noted when this run reached its gate (an earlier drive of a group): not this run's to record.
     let ack_carried = std::cell::Cell::new(false);
     let quiet_gate_bypassed = std::cell::Cell::new(false);
+    let quiet_gate_unchecked = std::cell::Cell::new(false);
     // What the run holds on a raw target (on Windows the disk, offline). Released in `snapshot`, which every way of ending
     // goes through, so a failure to put the disk back is part of the result; a panic's unwind drops it here instead.
     let vol_locks: std::cell::RefCell<Option<sys::VolumeLocks>> = std::cell::RefCell::new(None);
@@ -3136,6 +3286,27 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
     // Phase steps of this run (`BenchRun::phase_steps`), and the ordered row plan, written only when a phase step exists.
     let phase_log: std::cell::RefCell<Vec<super::result::PhaseStepRecord>> = std::cell::RefCell::new(Vec::new());
     let row_plan: Vec<super::result::PlannedRow> = planned_rows(&cfg.tests);
+    // The waits for a quiet drive of this run; `not_quiet` is on while the last one ended without one.
+    let idle_waits: std::cell::RefCell<Vec<super::idle_wait::IdleWait>> = std::cell::RefCell::new(Vec::new());
+    let not_quiet = std::cell::Cell::new(false);
+    let keep_wait = |w: super::idle_wait::IdleWait| {
+        not_quiet.set(w.outcome.is_unproven());
+        let go_on = w.outcome != super::idle_wait::Outcome::Stopped;
+        idle_waits.borrow_mut().push(w);
+        go_on
+    };
+    // Erase progress and waits are said from far below this function: they reach the UI as this run's events.
+    let status_row = std::rc::Rc::new(std::cell::Cell::new((0usize, 1usize)));
+    let _status = {
+        let (em, row) = (emit.clone(), status_row.clone());
+        super::run_status::set(move |s| {
+            let ((index, total), name) = (row.get(), s.text.clone());
+            em(match s.wait {
+                Some((remaining_s, total_s)) => BenchEvent::Idle { index, total, name, remaining_s, total_s },
+                None => BenchEvent::Start { index, total, name },
+            });
+        })
+    };
     let run_tag_held = super::telemetry::RunTag::new();
     // Format 2: the series files this run opens are listed from here on (a run's passes all run on this thread).
     let _ = super::timeline::take_opened();
@@ -3227,7 +3398,10 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
         // this run's: that run is refused at the gate instead.
         let mut results = progress.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if quiet_gate_bypassed.get() {
-            mark_nonquiet_results(&mut results);
+            mark_results(&mut results, "quiet_gate_failed");
+        }
+        if quiet_gate_unchecked.get() {
+            mark_results(&mut results, "quiet_gate_unchecked");
         }
         // A Linux run that did not pause the collector (tracking_active set, or a caller that did not ask) is valid only with this note.
         if matches!(&manifest.borrow().collector_ack, crate::manifest::Field::Known(a) if a.starts_with("not_checked")) {
@@ -3276,6 +3450,7 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
             fixture_only: false,
             label: cfg.label.clone(),
             category: cfg.category.clone(),
+            cell: cfg.cell,
             headline_policy: cfg.headline_policy,
             drive: drive.clone(),
             when: now_ms(),
@@ -3331,6 +3506,7 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
             drive_telemetry: cfg.drive_telemetry,
             telemetry_files: tel_files.borrow().clone(),
             phase_steps: phase_log.borrow().clone(),
+            idle_waits: idle_waits.borrow().clone(),
             row_plan: row_plan.clone(),
             series_files: super::timeline::opened_so_far(),
             status: status.into(),
@@ -3363,6 +3539,14 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
         }
     };
     let is_physical = matches!(cfg.target, Some(BenchTarget::Physical { .. }));
+    if let Some(p) = cfg.pts.as_ref().filter(|p| p.strict) {
+        if !is_physical { return fail("Strict PTS needs an explicitly confirmed physical drive. A file run is available in custom mode.".into()); }
+        if cfg.write_through || cfg.dev_skip_quiet_gate || cfg.pattern != "random" || p.active_range_gib.is_some()
+            || p.wipc_cap_secs.is_some() || p.cell_secs.unwrap_or(60) != 60 || p.wsat_max_hours.unwrap_or(6) != 6
+            || p.lba_format.is_some() || cfg.sweep.is_some() || cfg.burst_protocol {
+            return fail("Strict PTS needs the standard range, timings, random data and quiet checks. Disable write-through, format changes, burst protocol and custom sweeps.".into());
+        }
+    }
     // A file run's drive is snapshotted here, before anything is created or written. A raw run takes its own in the target block.
     if !is_physical {
         let snap = super::probe_record::run_snapshot(None, &drive);
@@ -3597,6 +3781,10 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
             quiet_gate_bypassed.set(true);
             manifest.borrow_mut().quiet_gate = crate::manifest::Field::Known(format!("warned, run continues (rows flagged quiet_gate_failed): {reason}"));
         }
+        Ok(QuietVerdict::Unchecked(reason)) => {
+            quiet_gate_unchecked.set(true);
+            manifest.borrow_mut().quiet_gate = crate::manifest::Field::Known(format!("not checked, run continues (rows flagged quiet_gate_unchecked): {reason}"));
+        }
         Err(reason) if cfg.acknowledge_nonquiet_file_target && quiet_gate_failure_is_overrideable(&reason) => {
             quiet_gate_bypassed.set(true);
             manifest.borrow_mut().quiet_gate = crate::manifest::Field::Known(format!("failed; operator acknowledged exploratory nonquiet file-target run, rows flagged quiet_gate_failed: {reason}"));
@@ -3625,6 +3813,7 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
     let pts_vwc: std::cell::Cell<Option<bool>> = std::cell::Cell::new(None);
     let pts_edge: std::cell::Cell<u64> = std::cell::Cell::new(0);
     let mut _vwc_restore: Option<crate::purge::VwcRestore> = None;
+    let mut cache_serial = String::new();
     let pts_health_disk: std::cell::Cell<Option<u32>> = std::cell::Cell::new(None);
     let pts_health_before: std::cell::RefCell<Option<crate::purge::HealthLog>> = std::cell::RefCell::new(None);
     let step_temps: std::cell::RefCell<Vec<(String, f64)>> = std::cell::RefCell::new(Vec::new());
@@ -3633,6 +3822,9 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
         // the Linux switch is checked before anything opens or probes the device.
         #[cfg(unix)]
         if let Err(e) = linux_raw_switch_check(LINUX_RAW_READS_ENABLED) {
+            return fail(e);
+        }
+        if let Err(e) = raw_write_needs_serial(disk_number, serial, raw_run_writes(&cfg)) {
             return fail(e);
         }
         let info = match sys::physical_info(disk_number) {
@@ -3646,8 +3838,8 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
         // Read-only drive snapshot before the first pass. The chosen serial may be the Windows serial or the NVMe Identify
         // serial: it is resolved to the Windows serial here, and every gate and open below compares that one.
         let start_probe = super::probe_record::take_disk_snapshot(disk_number);
-        // No serial is typed any more: the drive's own serial, read just now, is the identity this run binds to, and every gate
-        // below compares against it. An empty serial from the drive is refused by resolve_chosen_serial.
+        // A read run without a serial binds to the drive's own, read just now; a run that writes was refused above without one.
+        // Every gate below compares against it. An empty serial from the drive is refused by resolve_chosen_serial.
         let chosen = chosen_or_live_serial(serial, &info.serial);
         let resolved = match super::probe_record::resolve_chosen_serial(&start_probe, &info.serial, &chosen) {
             Ok(s) => s,
@@ -3663,7 +3855,7 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
             *probe_start.borrow_mut() = Some(start_probe);
             return fail(e);
         }
-        if let Some(e) = super::probe_record::blocker_refusal(&start_probe, &format!("PhysicalDrive{disk_number}")) {
+        if let Some(e) = super::probe_record::blocker_refusal(&start_probe, &super::disk_label(disk_number)) {
             *probe_start.borrow_mut() = Some(start_probe);
             return fail(e);
         }
@@ -3698,6 +3890,11 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
             if let Err(e) = crate::purge::check_requested_target(t) { return fail(e); }
         }
         if let Some(p) = cfg.pts.as_ref() {
+            if p.strict {
+                if info.logical_sector_size == 0 { return fail("Strict PTS needs a known logical sector size.".into()); }
+                let issues = crate::pts::check_plan(p, info.size, u64::from(info.logical_sector_size));
+                if !issues.is_empty() { return fail(format!("Strict PTS preflight: {}", issues.join(" / "))); }
+            }
             // CBW's Table 13-1 sizes below 4 KiB need 512-byte sectors: refused before the lock and purge on the drive's current
             // sector when no LBA format change is asked. With a change, the target's data size is read from Identify Namespace
             // by the purge plan below and checked before the purge is sent (the format number is not assumed to mean 512 B);
@@ -3734,29 +3931,40 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
             *pts_health_before.borrow_mut() = crate::purge::health(disk_number);
             let probe_ident = crate::purge::preflight(disk_number, None).ok();
             let before = probe_ident.as_ref().and_then(|p| p.2);
+            cache_serial = probe_ident.as_ref().map(|p| p.0.serial.clone()).unwrap_or_default();
             pts_vwc.set(before);
             // PTS-E: write cache disabled; PTS-C: enabled (2.1). Set it, read it back, restore it when the run ends.
             let want = cfg.pts.as_ref().is_some_and(|p| p.class == crate::pts::PtsClass::Client);
+            if cfg.pts.as_ref().is_some_and(|p| p.strict) && cache_serial.trim().is_empty() {
+                return fail("Strict PTS needs a verified drive identity before changing the cache.".into());
+            }
             if let Some(orig) = before.filter(|&b| b != want) {
                 // The identity gate runs first: a refused target keeps its write cache setting, and set_vwc is never reached.
                 let serial = probe_ident.as_ref().map(|p| p.0.serial.clone()).unwrap_or_default();
-                match crate::purge::set_vwc_if_gated(|| crate::purge::identity_gate(disk_number, &serial), || crate::purge::set_vwc(disk_number, want)) {
+                match crate::purge::set_vwc_if_gated(|| crate::purge::identity_gate(disk_number, &serial), || {
+                    // Register restoration before the command: a failed readback may follow a successful change.
+                    _vwc_restore = Some(crate::purge::VwcRestore { identify_serial: serial.clone(), disk_number, original: orig });
+                    crate::purge::set_vwc(disk_number, want)
+                }) {
                     Ok(now) => {
-                        _vwc_restore = Some(crate::purge::VwcRestore { disk_number, original: orig });
+                        // The cache setter returns the observed value.
                         pts_vwc.set(Some(now));
                         emit(BenchEvent::Start { index: 0, total: 1, name: format!("Write cache {} for the run (restored after)", if now { "enabled" } else { "disabled" }) });
                     }
                     Err(e) => emit(BenchEvent::Start { index: 0, total: 1, name: format!("Write cache not changed: {e}") }),
                 }
             }
-            emit(BenchEvent::Start { index: 0, total: 1, name: "Purge (NVMe Format on a Phison E18, else NVMe Sanitize)".into() });
+            if cfg.pts.as_ref().is_some_and(|p| p.strict) && (pts_vwc.get() != Some(want) || cache_serial.trim().is_empty()) {
+                return fail("Strict PTS refused before purge: the required cache state or drive identity could not be verified.".into());
+            }
+            emit(BenchEvent::Start { index: 0, total: 1, name: cfg.erase.label().into() });
             let want_lbaf = cfg.pts.as_ref().and_then(|p| p.lba_format);
             let run_holds_disk = vol_locks.borrow().is_some();
             // One look at the drive decides the command (Format or Sanitize) and, for an LBA format change, the format that must result
             // (a target equal to the current format is refused here, before anything is sent). The hold is set from that plan, before the send,
             // and cleared only when the purge reports nothing was sent.
             let not_owned = vol_locks.borrow().as_ref().is_some_and(|l| l.guard_not_owned());
-            let purge_result = match crate::purge::plan_purge(disk_number, probe_identify_serial.as_deref(), want_lbaf) {
+            let purge_result = match crate::purge::plan_purge(disk_number, probe_identify_serial.as_deref(), want_lbaf, cfg.erase) {
                 Err(e) => Err(e),
                 // The data size Identify lists for the requested LBA format is not 512 B: refused before anything is sent.
                 Ok(plan) => match cfg.pts.as_ref().and_then(|p| crate::pts::cbw_target_sector_refusal(p, plan.want.as_ref().map(|w| w.bytes))) {
@@ -3764,10 +3972,13 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
                 None => {
                     let bound = vol_locks.borrow().as_ref().and_then(|l| l.bound_namespace());
                     let purge_run = |gate: &crate::bench::format_hold::SendGate<'_>| crate::purge::purge_user_data_at(disk_number, probe_identify_serial.as_deref(), want_lbaf, run_holds_disk, bound.as_deref(), &plan, gate);
-                    let initial_hold = if plan.method == crate::purge::Method::Sanitize { super::offline::HoldReason::SanitizeUnverified } else { super::offline::HoldReason::FormatUnverified };
+                    let initial_hold = if plan.method.is_sanitize() { super::offline::HoldReason::SanitizeUnverified } else { super::offline::HoldReason::FormatUnverified };
                     match (purge_blocked_by_users_offline(not_owned), vol_locks.borrow().as_ref()) {
                         (Some(msg), _) => Err(crate::purge::PurgeError::from(msg)),
-                        (None, Some(l)) => l.with_format_hold(initial_hold, plan.want.clone(), purge_run, |e| e.format_sent, |r| r.sector_bytes_after > 0, |msg| crate::purge::PurgeError { msg, format_sent: false, sanitize: false }, |msg| crate::purge::PurgeError { msg, format_sent: true, sanitize: plan.method == crate::purge::Method::Sanitize }, |rec| plan.check_record(rec)),
+                        (None, Some(l)) => {
+                            l.plan_sanitize(plan.armed);
+                            l.with_format_hold(initial_hold, plan.want.clone(), purge_run, |e| e.format_sent, |r| r.sector_bytes_after > 0, |msg| crate::purge::PurgeError { msg, format_sent: false, sanitize: false }, |msg| crate::purge::PurgeError { msg, format_sent: true, sanitize: plan.method.is_sanitize() }, |rec| plan.check_record(rec))
+                        }
                         // No hold to check the disk against: the purge does not run, so no gate is ever open.
                         (None, None) => Err(crate::purge::PurgeError::from(crate::purge::NO_HOLD_REFUSAL)),
                     }
@@ -3778,13 +3989,14 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
                 Ok(rec) => {
                     // The sector size is not trusted until Windows confirms it below.
                     format_unverified.set(rec.sector_bytes_after > 0);
-                    emit(BenchEvent::Start { index: 0, total: 1, name: format!("Purge done in {:.1} s: {}", rec.seconds, rec.method) });
+                    emit(BenchEvent::Start { index: 0, total: 1, name: format!("{} done in {:.1} s", rec.plain_name(), rec.seconds) });
+                    super::idle_wait::owe(&[serial.as_str(), rec.identify_serial.as_str()], rec.plain_name(), rec.estimate_left_s());
                     *purge_rec.borrow_mut() = Ok(rec);
                 }
                 Err(e) if want_lbaf.is_some() => {
                     format_unverified.set(e.format_sent);
                     sanitize_unverified.set(e.format_sent && e.sanitize);
-                    return fail(format!("LBA format change not completed; the run stops and does not continue unpurged. {} {}", if e.format_sent { "A Format may have reached the drive; the disk is kept offline." } else { "No Format was sent." }, e.msg));
+                    return fail(format!("LBA format change not completed; the run stops and does not continue unpurged. {} {}", if e.format_sent { "The erase command may have reached the drive; the disk is kept offline." } else { "No erase command was sent." }, e.msg));
                 }
                 // A gate refusal means the drive supports purge and the gate would not let it run. SNIA PTS 2.0.2 3.2 lets a run
                 // continue unpurged only on a drive with no purge method, so a refused purge refuses the PTS run.
@@ -3794,7 +4006,7 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
                 Err(e) => {
                     format_unverified.set(e.format_sent);
                     sanitize_unverified.set(e.format_sent && e.sanitize);
-                    return fail(format!("Purge failed: {}", e.msg));
+                    return fail(format!("The secure erase before the test failed: {}", e.msg));
                 }
             }
         }
@@ -3811,7 +4023,7 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
                             if same_drive {
                                 seen = Some(i.logical_sector_size);
                             } else {
-                                last_err = format!("the disk at PhysicalDrive{disk_number} now reports serial {:?}", i.serial);
+                                last_err = format!("the disk at {disk_name} now reports serial {:?}", i.serial, disk_name = super::disk_label(disk_number));
                             }
                             if same_drive && i.logical_sector_size == want {
                                 got = Some(i);
@@ -3845,6 +4057,16 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
         });
         #[cfg(not(any(windows, target_os = "linux")))]
         let _ = ident.set(drive_record_raw(&info.model, &info.serial));
+        if let Some(p) = cfg.pts.as_ref().filter(|p| p.strict) {
+            let observed = crate::purge::preflight_held(disk_number, None).ok()
+                .filter(|probe| probe.0.serial == cache_serial).and_then(|probe| probe.2);
+            if observed != Some(p.class == crate::pts::PtsClass::Client) {
+                return fail("Strict PTS stopped after purge: drive identity or cache state changed.".into());
+            }
+            if info.logical_sector_size == 0 || !crate::pts::check_plan(p, info.size, u64::from(info.logical_sector_size)).is_empty() {
+                return fail("Strict PTS stopped after purge: sector size or capacity no longer supports the plan.".into());
+            }
+        }
         // CBW needs 512-byte sectors after the purge too (the purge may have changed the LBA format, or not).
         if let Some(e) = cfg.pts.as_ref().and_then(|p| crate::pts::cbw_sector_refusal(p, u64::from(info.logical_sector_size))) {
             return fail(e);
@@ -3886,6 +4108,20 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
             Ok(dev_path) => dev_path,
             Err(e) => return fail(e),
         };
+        // An erase or TRIM just before this run, or as its first step: the drive has to go quiet before anything is measured or filled.
+        if let Some((what, left_s)) = super::idle_wait::owed_by(serial) {
+            let file = sys::open_physical_sync(disk_number, false, true, false, true, serial).ok();
+            let probe = super::idle_wait::Probe::new(file, raw_edge, sz, super::telemetry::log_source_for(&p).ok());
+            let wait = super::idle_wait::wait(&what, super::idle_wait::Rules::new(0, left_s), probe, &stop);
+            let unproven = wait.outcome.is_unproven().then(|| wait.text());
+            if !keep_wait(wait) {
+                return stopped();
+            }
+            super::idle_wait::settle_debt(serial);
+            if let Some(why) = unproven.filter(|_| cfg.pts.as_ref().is_some_and(|p| p.strict)) {
+                return fail(format!("Strict PTS stopped before the first write: the drive did not go quiet. {why}"));
+            }
+        }
         let f = TestFolder { dir: PathBuf::new(), file: PathBuf::new(), guard: None };
         let buffers_for_run = match placement_for_run(cfg.numa, cfg.large_pages, cfg.separate_buffers, topology.as_deref(), None, &pre_rows, &cfg.pattern) { Ok(b) => b, Err(e) => return fail(e) };
         let o = Opts { flush_timeout_s: cfg.flush_timeout_s, series_dir: series_dir.clone(), trace_dir: cfg.trace_dir.clone(), unbuffered: cfg.unbuffered, write_through: cfg.write_through, pattern: cfg.pattern.clone(), ident: None, physical: Some((disk_number, serial.clone())), raw_edge, volumes_checked, error_log: error_log.clone(), existing: false, affinity: cfg.affinity, affinity_start: cfg.affinity_start, affinity_list: cfg.affinity_list.clone(), topology, per_entry_stamp: cfg.per_entry_stamp, sync_q1: cfg.sync_q1, tuning: cfg.tuning, buffers: buffers_for_run };
@@ -3977,6 +4213,18 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
         None
     };
     let _ = dir;
+    // A file on a drive that MapIO erased, trimmed or prepared a moment ago waits too.
+    if !is_physical && super::idle_wait::any_owed() {
+        let log = super::telemetry::log_source_for(&path).ok();
+        if let Some((ser, (what, left_s))) = log.as_ref().and_then(|l| l.serial()).or_else(|| crate::drive_thermal::disk_serial(&path)).and_then(|s| super::idle_wait::owed_by(&s).map(|w| (s, w))) {
+            let wait = super::idle_wait::wait(&what, super::idle_wait::Rules::new(0, left_s), file_probe(&path, size, &opts), &stop);
+            if !keep_wait(wait) {
+                folder.cleanup();
+                return stopped();
+            }
+            super::idle_wait::settle_debt(&ser);
+        }
+    }
     if cfg.sprandom {
         let em = emit.clone();
         let op = cfg.spr_op.unwrap_or(0.15);
@@ -4031,6 +4279,7 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
             (true, Some(on)) => deviations.push(format!("volatile write cache was {} (could not be changed); {} needs it {}", if on { "enabled" } else { "disabled" }, if want_wce { "PTS-C" } else { "PTS-E" }, if want_wce { "enabled" } else { "disabled" })),
             _ => deviations.push("volatile write cache state was not read or set (PTS-E needs it disabled, PTS-C enabled)".into()),
         }
+        deviations.extend(idle_waits.borrow().iter().filter(|w| w.outcome.is_unproven()).map(|w| w.text()));
         if cfg.dev_skip_quiet_gate {
             deviations.push("the CPU and disk quiet gate was skipped (development run); background load can disturb latency".into());
         }
@@ -4064,6 +4313,17 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
                 crate::pts::Step::Confidence(s) => (s, s.name.clone()),
                 crate::pts::Step::WsatMinute { minute, spec } => (spec, format!("Minute {minute}: {}", spec.name)),
                 crate::pts::Step::Timed { label, spec } => (spec, label),
+                crate::pts::Step::DisableSweepCache => {
+                    let disk_number = pts_health_disk.get().ok_or("DIRTH needs the original physical target")?;
+                    if !plan.strict || plan.test != crate::pts::PtsTest::Dirth || plan.class != crate::pts::PtsClass::Client
+                        || pts_vwc.get() != Some(true) || vol_locks.borrow().is_none() || purge.is_err() {
+                        return Err("DIRTH cache change refused outside a confirmed strict Client run".into());
+                    }
+                    crate::purge::identity_gate(disk_number, &cache_serial)?;
+                    _vwc_restore.get_or_insert_with(|| crate::purge::VwcRestore { disk_number, original: true, identify_serial: cache_serial.clone() });
+                    if crate::purge::set_vwc(disk_number, false)? { return Err("DIRTH cache still enabled at sweep start".into()); }
+                    return Ok(TestResult::default());
+                }
                 crate::pts::Step::Idle { .. } => return Err("internal: idle step reached the I/O path".into()),
             };
             let i = step_no.replace(step_no.get() + 1);
@@ -4077,6 +4337,7 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
                 match quiet_gate_run(&drive, phys_disk_no, &stop, &cfg.quiet_gate) {
                     Ok(QuietVerdict::Quiet(_)) => {}
                     Ok(QuietVerdict::NotQuiet(why)) => quiet_notes.borrow_mut().push(format!("quiet check between WIPC and the test failed; the test ran anyway (warned, not refused): {why}")),
+                    Ok(QuietVerdict::Unchecked(why)) => quiet_notes.borrow_mut().push(format!("quiet check between WIPC and the test could not be made; the test ran anyway: {why}")),
                     Err(e) if e == "stopped" => return Err("stopped".into()),
                     Err(e) => quiet_notes.borrow_mut().push(format!("quiet check between WIPC and the test did not run ({e}); the test ran anyway")),
                 }
@@ -4265,6 +4526,7 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
             }
         }
         if let Some(r) = &rv { if !r.wait(100 + i as u64, &stop) { folder.cleanup(); return stopped(); } }
+        status_row.set((i, total));
         emit(BenchEvent::Start { index: i, total, name: spec.name.clone() });
         // Phase steps run here, in row order, and produce no measured result: no pass, no latency, no result row. Each one
         // leaves a record in the run (`phase_steps`); when drive telemetry is on, one sampler runs through the step.
@@ -4309,7 +4571,14 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
                     .map(|()| preconditioned.set(true))
             } else if spec.is_trim_step() {
                 emit(BenchEvent::RowPhase { index: i, phase: "trim".into() });
-                super::trim_prealloc::trim_share(&path, size, spec.trim_pct.unwrap_or(0), &opts, cfg.verify.is_on()).map(|rec| { trim_answer = Some(super::trim_prealloc::trim_os_answer(&rec)); })
+                super::trim_prealloc::trim_share(&path, size, spec.trim_pct.unwrap_or(0), &opts, cfg.verify.is_on()).and_then(|rec| {
+                    trim_answer = Some(super::trim_prealloc::trim_os_answer(&rec));
+                    if rec.bytes_requested == 0 || rows[i + 1..].is_empty() {
+                        return Ok(()); // nothing was trimmed, or nothing follows
+                    }
+                    let wait = super::idle_wait::wait("TRIM", super::idle_wait::Rules::new(0, 0), file_probe(&path, size, &opts), &stop);
+                    if keep_wait(wait) { Ok(()) } else { Err("stopped".into()) }
+                })
             } else {
                 Err(format!("unknown step kind \"{}\"", spec.kind()))
             };
@@ -4356,6 +4625,7 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
             let secs = spec.secs.unwrap_or(cfg.secs).max(1);
             let ramp = spec.ramp.unwrap_or(0);
             let mut passes = Vec::new();
+            let thermal_start = crate::drive_thermal::row_snapshot(&path, None, true);
             for k in 0..plan.passes {
                 if stop.load(Ordering::Relaxed) { folder.cleanup(); return stopped(); }
                 emit(BenchEvent::Pass { index: i, pass: k + 1, passes: plan.passes, warmup: false, secs });
@@ -4373,15 +4643,16 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
                 if k + 1 < plan.passes { pause(plan.pass_gap_ms, &stop); }
             }
             emit(BenchEvent::RowPhase { index: i, phase: "judge".into() });
-            let pass_mbps: Vec<f64> = passes.iter().map(|r| r.mbps).collect();
-            let best = passes.iter().enumerate().max_by(|a, b| a.1.mbps.total_cmp(&b.1.mbps)).map(|(n, _)| n).unwrap_or(0);
-            let mut result = passes.swap_remove(best);
-            result.passes = plan.passes;
-            result.pass_mbps = pass_mbps;
+            let mut result = combine_external_passes(passes, plan.passes, cfg.headline_policy);
+            apply_thermal(&mut result, thermal_start, crate::drive_thermal::row_snapshot(&path, None, true));
+            if not_quiet.get() {
+                result.flags.push(FLAG_DRIVE_NOT_QUIET.to_string());
+            }
             if let Err(e) = checkpoint(&|j| j.row(i, result.clone())) { folder.cleanup(); return fail(e); }
             emit(BenchEvent::Result { index: i, result: result.clone() });
             progress.lock().unwrap_or_else(|e| e.into_inner()).push(result);
             if !next_row_has_delay(&rows, i) { pause(gaps(&run_cfg).between_tests, &stop); }
+            i += 1;
             continue;
         }
         // Every pass gets its own offset seed: fresh from the clock, or derived from the fixed seed, the test number
@@ -4532,6 +4803,11 @@ pub fn run_synced(mut cfg: BenchConfig, stop: Arc<AtomicBool>, emit: impl Fn(Ben
                         m.earlier_rows_trimmed = true;
                     }
                     res.flags.push(FLAG_EARLIER_TRIMS_UNTRACKED.to_string());
+                    res.flags.sort();
+                    res.flags.dedup();
+                }
+                if not_quiet.get() {
+                    res.flags.push(FLAG_DRIVE_NOT_QUIET.to_string());
                     res.flags.sort();
                     res.flags.dedup();
                 }
@@ -4814,7 +5090,7 @@ mod purge_hold_tests {
     #[test]
     fn the_wait_message_names_the_drive_state_and_never_invents_zero_byte_sectors() {
         let m = sector_wait_message(512, Some(4096), "");
-        assert!(m.contains("Format was sent") && m.contains("4096-byte") && m.contains("offline"), "{m}");
+        assert!(m.contains("secure erase was sent") && m.contains("4096-byte") && m.contains("offline"), "{m}");
         let m = sector_wait_message(512, None, "access denied");
         assert!(m.contains("could not read the disk") && m.contains("access denied") && !m.contains("0-byte"), "{m}");
     }
@@ -4824,7 +5100,7 @@ mod purge_hold_tests {
         let rows = || vec![TestResult::default()];
         let mut r = rows();
         let m = apply_hold_end_for(&mut r, &HoldEnd::Moved, true, true).unwrap();
-        assert!(m.contains("Sanitize") && !m.contains("Format") && !m.contains("Disk Management"), "{m}");
+        assert!(m.contains("Sanitize") && !m.contains("secure erase") && !m.contains("Disk Management"), "{m}");
         assert!(r[0].flags.iter().any(|f| f == FLAG_RAW_TARGET_HOLD_MOVED_SANITIZE));
         let mut r = rows();
         apply_hold_end_for(&mut r, &HoldEnd::RestoreFailed("x".into()), true, true);
@@ -4834,16 +5110,58 @@ mod purge_hold_tests {
         assert!(r[0].flags.iter().any(|f| f == FLAG_RAW_TARGET_HOLD_LOST_SANITIZE));
         let mut r = rows();
         let m = apply_hold_end_for(&mut r, &HoldEnd::Moved, true, false).unwrap();
-        assert!(m.contains("Format") && r[0].flags.iter().any(|f| f == FLAG_RAW_TARGET_HOLD_MOVED_FORMAT));
+        assert!(m.contains("secure erase") && r[0].flags.iter().any(|f| f == FLAG_RAW_TARGET_HOLD_MOVED_FORMAT));
     }
 }
 
 #[cfg(test)]
 mod pts_io_rule_tests {
+    /// Optional cross-language fixture: pass the JSON array of toConfig outputs.
+    /// No benchmark runner, target, device or OS preparation is involved.
+    #[test]
+    #[ignore = "requires exported MapIO profile fixture"]
+    fn consumer_catalog_preflight() {
+        let data = std::fs::read(std::env::var_os("MAPIO_PROFILE_FIXTURE").unwrap()).unwrap();
+        let configs: Vec<super::BenchConfig> = serde_json::from_slice(&data).unwrap();
+        assert!(!configs.is_empty());
+        for cfg in configs {
+            for row in &cfg.tests {
+                assert_eq!(super::row_refusal(row, &cfg, false), None, "{} / {}", cfg.label, row.name);
+            }
+        }
+    }
     use super::*;
 
+    #[test]
+    fn linked_copy_preserves_every_source_byte_and_refuses_raw() {
+        let size = 8u64 << 20;
+        let t = TestSpec { name: "linked".into(), bs: 1 << 20, read_pct: 50, qd: 1, threads: 1,
+            dist: Some("paired-copy".into()), min_bytes: Some(size), split_bytes: true, ..Default::default() };
+        let cfg = BenchConfig { sync_q1: true, size_mb: 8, ..Default::default() };
+        assert!(row_refusal(&t, &cfg, true).is_some());
+        assert!(row_refusal(&t, &cfg, false).is_none());
+        assert!(row_refusal(&TestSpec { qd: 2, ..t.clone() }, &cfg, false).is_some());
+        let Some(dir) = crate::bench::scratch_dir("linked-consumer") else { return };
+        let file = dir.join("linked.tmp");
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let traffic = std::sync::Arc::new(std::sync::Mutex::new(Traffic::default()));
+        let mut opts = Opts { flush_timeout_s: None, series_dir: Err(String::new()), trace_dir: None, unbuffered: true,
+            write_through: false, pattern: "random".into(), ident: None, physical: None, raw_edge: 0, volumes_checked: false,
+            error_log: None, existing: false, affinity: Affinity::None, affinity_start: 0, affinity_list: Vec::new(),
+            topology: None, per_entry_stamp: false, sync_q1: true, tuning: Tuning::default(), buffers: Default::default() };
+        opts.ident = Some(crate::bench::worker::prepare(&file, size, &opts, 42, &stop, &traffic, &|_| {}).unwrap());
+        let before = std::fs::read(&file).unwrap();
+        let r = run_test(&file, size, 1, &t, &opts, 42, &stop, &traffic, None, |_,_,_| {}).unwrap();
+        let after = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let _ = std::fs::remove_dir(&dir);
+        let half = size as usize / 2;
+        assert_eq!((r.bytes_r, r.bytes_w), (size/2,size/2));
+        assert!(before[..half] == after[..half] && after[..half] == after[half..]);
+    }
+
     fn pts_plan() -> crate::pts::PtsPlan {
-        crate::pts::PtsPlan { test: crate::pts::PtsTest::Iops, class: crate::pts::PtsClass::Enterprise, qd: None, threads: None, continue_past_max: false, cell_secs: None, active_range_gib: None, lba_format: None, wipc_cap_secs: None, wsat_max_hours: None, access_bs: None, access_read_pct: None }
+        crate::pts::PtsPlan { strict: false, report_fields: Default::default(), test: crate::pts::PtsTest::Iops, class: crate::pts::PtsClass::Enterprise, qd: None, threads: None, continue_past_max: false, cell_secs: None, active_range_gib: None, lba_format: None, wipc_cap_secs: None, wsat_max_hours: None, access_bs: None, access_read_pct: None }
     }
 
     #[test]
@@ -4877,7 +5195,16 @@ mod pts_io_rule_tests {
 
 #[cfg(test)]
 mod live_serial_tests {
-    use super::{chosen_or_live_serial, telemetry_device_serial};
+    use super::{chosen_or_live_serial, raw_write_needs_serial, telemetry_device_serial};
+
+    #[test]
+    fn a_raw_run_that_writes_is_refused_without_a_serial() {
+        for blank in ["", "  "] {
+            assert!(raw_write_needs_serial(3, blank, true).unwrap_err().starts_with("Refused:"));
+            assert!(raw_write_needs_serial(3, blank, false).is_ok());
+        }
+        assert!(raw_write_needs_serial(3, "SN1", true).is_ok());
+    }
 
     #[test]
     fn the_unix_telemetry_serial_never_falls_back_to_an_empty_configured_serial() {
@@ -4887,7 +5214,7 @@ mod live_serial_tests {
     }
 
     #[test]
-    fn a_raw_run_with_no_typed_serial_binds_to_the_drives_own_serial() {
+    fn a_raw_read_run_with_no_serial_binds_to_the_drives_own_serial() {
         assert_eq!(chosen_or_live_serial("", " S-LIVE "), "S-LIVE");
         assert_eq!(chosen_or_live_serial("   ", "S-LIVE"), "S-LIVE");
         assert_eq!(chosen_or_live_serial("", ""), "", "an empty drive serial stays empty so the gates refuse it");
@@ -4904,7 +5231,7 @@ mod live_serial_tests {
 fn request_width_and_stream_span_are_checked_before_io() {
     assert!(check_block_size("wide", (1u64 << 32) + 4096, u64::MAX).is_err());
     let mut t = TestSpec { bs: 4096, ..Default::default() };
-    t.streams = Some(vec![super::spec::StreamSpec { name: "child".into(), bs: 2 << 20, threads: 1, qd: 1, seq: true, read_pct: 0 }]);
+    t.streams = Some(vec![super::spec::StreamSpec { name: "child".into(), bs: 2 << 20, threads: 1, qd: 1, seq: true, read_pct: 0, rate_mbps: None }]);
     assert!(check_request_span(&t, 1 << 20, 512).is_err());
     assert!(check_request_span(&t, 2 << 20, 4096).is_ok());
     t.offset_mb = Some(1);
@@ -4932,4 +5259,55 @@ fn copy_sweep_requires_a_matching_directory_and_only_owned_files() {
     std::fs::remove_file(unrelated).unwrap();
     assert_eq!(sweep_root(&root, &|_| false), vec![Swept::Removed(dir)]);
     std::fs::remove_dir(root).unwrap();
+}
+
+#[cfg(test)]
+#[test]
+fn combine_external_passes_computes_spread_flags_and_applies_headline_policy() {
+    let mk = |mbps: f64, iops: f64, extra_flag: Option<&str>| {
+        let mut flags = vec![super::external::FLAG_EXTERNAL_TOOL.to_string()];
+        if let Some(f) = extra_flag {
+            flags.push(f.to_string());
+        }
+        TestResult {
+            name: "ext".into(),
+            mbps,
+            iops,
+            passes: 1,
+            pass_mbps: vec![mbps],
+            flags,
+            latency_source: "external_tool".into(),
+            external_passes: vec![super::external::Outcome {
+                tool: "fio".into(),
+                engine: "windowsaio".into(),
+                requested_seconds: 5,
+                bytes_per_s: Some(mbps),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    };
+    let inputs = vec![
+        mk(100_000_000.0, 25_000.0, None),
+        mk(150_000_000.0, 37_500.0, Some("too_few_ios")),
+        mk(120_000_000.0, 30_000.0, None),
+    ];
+
+    let peak = combine_external_passes(inputs.clone(), 3, HeadlinePolicy::Peak);
+    assert_eq!(peak.passes, 3);
+    assert_eq!(peak.pass_mbps, vec![100_000_000.0, 150_000_000.0, 120_000_000.0]);
+    assert_eq!(peak.external_passes.len(), 3);
+    assert_eq!(peak.median_mbps, Some(120_000_000.0));
+    assert_eq!(peak.min_mbps, Some(100_000_000.0));
+    assert_eq!(peak.max_mbps, Some(150_000_000.0));
+    assert!(peak.pass_cv.is_some());
+    assert_eq!(peak.headline_policy, HeadlinePolicy::Peak);
+    assert!((peak.mbps - 150_000_000.0).abs() < 1e-6);
+    assert!(peak.flags.contains(&FLAG_PASSES_APART.to_string()));
+    assert!(peak.flags.contains(&"too_few_ios".to_string()));
+
+    let med = combine_external_passes(inputs, 3, HeadlinePolicy::Median);
+    assert_eq!(med.headline_policy, HeadlinePolicy::Median);
+    assert!((med.mbps - 120_000_000.0).abs() < 1e-6);
+    assert!((med.iops - 30_000.0).abs() < 1e-6);
 }

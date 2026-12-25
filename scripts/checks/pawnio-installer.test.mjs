@@ -52,8 +52,14 @@ test("PawnIO driver installer is not bundled: no setup resource, no File of a se
 });
 
 test("the PawnIO page is a custom page after the files are installed", () => {
-  assert.match(hooks, /!macro NSIS_HOOK_PREFINISHPAGE\s+Page custom MapIOPawnIOPage MapIOPawnIOLeave\s+!macroend/);
+  assert.match(hooks, /!macro NSIS_HOOK_PREFINISHPAGE(?:(?!!macroend)[\s\S])*?\s+Page custom MapIOPawnIOPage MapIOPawnIOLeave\s+!macroend/);
   assert.match(hooks, /nsDialogs::Create/);
+});
+
+test("an update looks for the install folder where 0.1.1 wrote it, whatever maker is shown", () => {
+  const macro = hooks.match(/!macro NSIS_HOOK_PREFINISHPAGE[\s\S]*?!macroend/)[0];
+  assert.match(macro, /!undef MANUPRODUCTKEY[\s\S]*!undef MANUKEY[\s\S]*!define MANUKEY "Software\\eyesonflash"/);
+  assert.match(macro, /!define MANUPRODUCTKEY "\$\{MANUKEY\}\\\$\{PRODUCTNAME\}"/);
 });
 
 test("the checkbox exists with the required label", () => {
@@ -97,8 +103,10 @@ test("ticking the box runs the download check script first, and only then the se
   assert.doesNotMatch(hooks, /(ExecWait|File)[^\n]*(\$TEMP|\$PLUGINSDIR|\$LOCALAPPDATA)/);
 });
 
-test("exit codes: 0 is installed, 3010 is restart needed, anything else is reported as not installed", () => {
+test("exit codes: 0 is installed, 183 is already installed, 3010 is restart needed, anything else is reported as not installed", () => {
   assert.match(hooks, /\$\{If\} \$1 == 0/);
+  assert.match(hooks, /\$\{ElseIf\} \$1 == 183/);
+  assert.match(hooks, /already installed \(exit 183\)/);
   assert.match(hooks, /\$\{ElseIf\} \$1 == 3010/);
   assert.match(hooks, /installed, restart needed \(exit 3010\)/);
   assert.match(hooks, /PawnIO driver: not installed \(setup exit \$1\)/);

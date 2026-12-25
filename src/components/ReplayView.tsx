@@ -7,6 +7,7 @@ import { downloadCsv } from "../exportCsv";
 import { LineChart } from "./AxisChart";
 import { normDrive, onDrive } from "../drivePick";
 import { ChartExport } from "./ChartExport";
+import { csvCell, lineSeriesRows } from "../export/chartRows";
 
 const RANGES: { id: string; label: string; sec: number; step: number }[] = [
   { id: "5m", label: "5 min", sec: 300, step: 2 },
@@ -198,7 +199,7 @@ export default function ReplayView({
   const writeCol = cssVar("--write", "#fbb024");
   const accentCol = cssVar("--accent", "#e3b45a");
   const okCol = cssVar("--ok", "#34d399");
-  const delCol = cssVar("--del", "#fb7185");
+  const delCol = cssVar("--del", "#ff895b");
   const mutedCol = cssVar("--muted", "#9aa1b5");
   const driveColors = [readCol, writeCol, accentCol, okCol, delCol, mutedCol];
 
@@ -338,7 +339,20 @@ export default function ReplayView({
               <div className="dk-sub">
                 Drive throughput · {driveFilter === "all" ? "All drives" : driveFilter} · {rng.label}
               </div>
-              <ChartExport />
+              <ChartExport
+                title={`Drive throughput (${driveFilter === "all" ? "All drives" : driveFilter})`}
+                rows={() =>
+                  lineSeriesRows({
+                    stepS: diskData.step,
+                    unitLabel: "B/s",
+                    filterLabel: `${driveFilter === "all" ? "All drives" : driveFilter} · ${rng.label}`,
+                    series: [
+                      { label: "Read", values: diskData.read },
+                      { label: "Write", values: diskData.write },
+                    ],
+                  })
+                }
+              />
             </div>
             <LineChart
               title={`Drive throughput (${driveFilter === "all" ? "All drives" : driveFilter})`}
@@ -354,7 +368,23 @@ export default function ReplayView({
           </section>
 
           <section className="dk-box">
-            <div className="cb-head"><div className="dk-sub">Per-drive combined throughput · {rng.label}</div><ChartExport /></div>
+            <div className="cb-head">
+              <div className="dk-sub">Per-drive combined throughput · {rng.label}</div>
+              <ChartExport
+                title="Per-drive combined throughput"
+                rows={() =>
+                  lineSeriesRows({
+                    stepS: diskData.step,
+                    unitLabel: "B/s",
+                    filterLabel: rng.label,
+                    series: diskData.drives.map((d) => ({
+                      label: d,
+                      values: diskData.perDrive.get(d) ?? [],
+                    })),
+                  })
+                }
+              />
+            </div>
             <LineChart
               title="Per-drive throughput"
               sub={rng.label}
@@ -370,7 +400,24 @@ export default function ReplayView({
           </section>
 
           <section className="dk-box">
-            <div className="cb-head"><div className="dk-sub">System memory · In use, standby &amp; commit · {rng.label}</div><ChartExport /></div>
+            <div className="cb-head">
+              <div className="dk-sub">System memory · In use, standby &amp; commit · {rng.label}</div>
+              <ChartExport
+                title="System memory replay"
+                rows={() =>
+                  lineSeriesRows({
+                    stepS: sysStep,
+                    unitLabel: "B",
+                    filterLabel: rng.label,
+                    series: [
+                      { label: "In use", values: ramInUse },
+                      { label: "Standby", values: ramStandby },
+                      { label: "Committed", values: ramCommit },
+                    ],
+                  })
+                }
+              />
+            </div>
             <LineChart
               title="System memory"
               sub={rng.label}
@@ -390,7 +437,17 @@ export default function ReplayView({
               <div className="dk-sub">
                 {gpuName} · Engine load &amp; VRAM · {rng.label}
               </div>
-              <ChartExport />
+              <ChartExport
+                title={`${gpuName} VRAM (${rng.label})`}
+                rows={() =>
+                  lineSeriesRows({
+                    stepS: sysStep,
+                    unitLabel: "B",
+                    filterLabel: `${gpuName} · ${rng.label}`,
+                    series: [{ label: "VRAM used", values: gpuVram }],
+                  })
+                }
+              />
             </div>
             <LineChart
               title={`${gpuName} VRAM`}
@@ -407,7 +464,17 @@ export default function ReplayView({
               <div className="dk-sub">
                 {gpuName} · Engine utilization % · {rng.label}
               </div>
-              <ChartExport />
+              <ChartExport
+                title={`${gpuName} Engine utilization (${rng.label})`}
+                rows={() =>
+                  lineSeriesRows({
+                    stepS: sysStep,
+                    unitLabel: "%",
+                    filterLabel: `${gpuName} · ${rng.label}`,
+                    series: [{ label: "Busiest engine", values: gpuUtil }],
+                  })
+                }
+              />
             </div>
             <LineChart
               title={`${gpuName} Engine %`}
@@ -425,7 +492,19 @@ export default function ReplayView({
               <div className="dk-sub">
                 {gpuName} · Temperature (°C) &amp; Power (W) · {rng.label}
               </div>
-              <ChartExport />
+              <ChartExport
+                title={`${gpuName} Temperature and Power (${rng.label})`}
+                rows={() => ({
+                  headers: ["Sample index", "Elapsed (s)", "GPU / Range", "Temperature (°C)", "Power (W)"],
+                  rows: Array.from({ length: Math.max(gpuTemp.length, gpuPower.length) }, (_, i) => [
+                    i,
+                    Number((i * sysStep).toFixed(3)),
+                    `${gpuName} · ${rng.label}`,
+                    csvCell(gpuTemp[i]),
+                    csvCell(gpuPower[i]),
+                  ]),
+                })}
+              />
             </div>
             <LineChart
               title={`${gpuName} Thermals & Power`}

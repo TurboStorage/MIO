@@ -1,3 +1,5 @@
+import { groupPlan } from "../groupPlan";
+import CellStart from "./CellStart";
 import { activateRowOnKey } from "../a11y";
 import { clearLaunchHook, setLaunchHook, takePendingLaunch } from "../benchLaunch";
 import { CategoryChip } from "./CategoryChip";
@@ -10,31 +12,35 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } fro
 import { createPortal } from "react-dom";
 
 const ResultCharts = lazy(() => import("./ResultCharts"));
-import { api } from "../api";
+import { api, type EraseChoice } from "../api";
 import type { BenchEvent, BenchResult, BenchRun, DriveInfo, EngineStatus, RunDiff, TelemetrySample } from "../types";
 import { compareFailed, describeDiffs, type DiffChip } from "../runDiff";
 import { compareGate, compareTestSpecs, deltaAllowed, type Gate } from "../compareGate";
 import { droppedKnobs, estimateSecs, passthroughEngineLine, stepRefusal, toConfig, traceStartBlock, verifyMode, type Profile } from "../benchProfile";
 import { useBenchmark } from "../BenchmarkContext";
-import { applyBenchEvent, emptyLive, skippedRows } from "../benchState";
+import { applyBenchEvent, emptyLive, isDriveWork, skippedRows } from "../benchState";
 import { useThroughput } from "../charts/useRowSeries";
 import { atStep } from "../charts/rowSeries";
 import { validProfile } from "../assistantActions";
+import { EncryptionReport } from "./EncryptionReport";
+import { ConsumerResults } from "./ConsumerResults";
 import BenchEditor from "./BenchEditor";
 import { BenchSetupWizard, type BenchSection } from "./BenchSetupWizard";
 import { comparisonLabel, makeComparisonPlan, parseComparisonPlan, recordComparisonRun, type ComparisonOrder, type ComparisonPlan } from "../benchComparison";
 import { BenchProgressHub } from "./BenchProgressHub";
 import DriveTelemetry, { LiveTelemetry } from "./DriveTelemetry";
 import RunManifest from "./RunManifest";
+import IdleWaits from "./IdleWaits";
+import { runWaits } from "../idleWaits";
 import { RunReplay } from "./RunReplay";
 import { fmtBytes, fmtRate } from "../format";
 import { downloadCsv } from "../exportCsv";
-import { PASS_CSV_HEADERS, isEmptyRun, passRows, runToJson } from "../runExport";
+import { PASS_CSV_HEADERS, isEmptyRun, passRows, runToJson, runToRedactedJson } from "../runExport";
 import { oioPair, oioText } from "../benchOio";
 import { BarChart, LineChart, ScatterChart, cssVar, type Dot } from "./AxisChart";
-import { fmtNum, fmtUs } from "./disks/units";
+import { fmtCount, fmtNum, fmtUs } from "./disks/units";
 import { burstStateLines } from "../burstState";
-import { CSV_VALIDITY_HEADERS, badgeLevel, csvValidityCells, flagLines, leakNote, loadPct, pairKey, pairResults, runPartialNote, tailValid, verdict } from "../benchValidity";
+import { CSV_VALIDITY_HEADERS, badgeLevel, csvValidityCells, flagLines, hasResult, percentileText, trafficGb, leakNote, loadPct, pairKey, pairResults, runPartialNote, tailValid, verdict } from "../benchValidity";
 import { CSV_PRESSURE_HEADERS, CSV_PROVENANCE_HEADERS, changeLines, csvPressureCells, csvProvenanceCells, headlineBasis, thermalLine, ioCountLine, latencySource, latencyStampLabel, spreadLine } from "../resultProvenance";
 import { normDrive } from "../drivePick";
 import { measuredRates } from "../ptsEstimate";
@@ -50,7 +56,12 @@ import { CompareGateBanner } from "./CompareGate";
 import { useReviewerMethods } from "./MethodPicker";
 import { methodRunLabel } from "../methodPicker";
 import { ChartExport } from "./ChartExport";
+import { barBinRows, lineSeriesRows, scatterDotRows } from "../export/chartRows";
 import EraseConfirmLock from "./EraseConfirmLock";
+import ErasePicker from "./ErasePicker";
+import { chosenErase } from "../eraseChoice";
+import { useEraseOptions } from "../useEraseOptions";
+import { diskName } from "../hostOs";
 import { useRawIdentity } from "../useRawIdentity";
 import { confirmEnabled, confirmToken, initialPurgeConfirm } from "../purgeConfirm";
 
@@ -70,10 +81,8 @@ function fmtTime(s: number): string {
 
 const LIVE_TELEMETRY = 300;
 /** A tail value is only meaningful with at least ten requests beyond it. */
-function tail(us: number, r: BenchResult, q: number): string {
-  if (us <= 0) return "–";
-  const n = r.ops_r + r.ops_w;
-  return tailValid(n, q) ? fmtUs(us) : `~${fmtUs(us)}`;
+function tail(us: number | undefined, r: BenchResult, q: number): string {
+  return percentileText(us, r.ops_r + r.ops_w, q, fmtUs);
 }
 
 /** CSV cell for a latency in microseconds; a record saved before the field existed (0) stays blank, not "0.0". */
@@ -86,8 +95,7 @@ const csvUs = (v: number): string => (v > 0 ? v.toFixed(1) : "");
 export { setPendingLaunch } from "../benchLaunch";
 
 const BENCH_SECTIONS: { id: BenchSection; label: string; hint: string }[] = [
-  { id: "setup", label: "Setup", hint: "Target, engine, start" },
-  { id: "workloads", label: "Workloads", hint: "Picker and test rows" },
+  { id: "setup", label: "Build & Run", hint: "Target, workload, engine, builder, start" },
   { id: "reviewer", label: "Reviewer workflows", hint: "Staged methods" },
   { id: "compare", label: "A/B compare", hint: "Two-arm plan" },
   { id: "results", label: "Results and saved runs", hint: "Charts, rows, replay" },
@@ -114,9 +122,17 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
   const [runsOpen, setRunsOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<{ id: number; label: string } | null>(null);
   const deleteDialog = useRef<HTMLDialogElement>(null);
+  const reviewReturnFocusRef = useRef<HTMLElement | null>(null);
+  const wasReviewOpenRef = useRef(false);
   useEffect(() => {
     if (pendingDelete) deleteDialog.current?.showModal();
   }, [pendingDelete]);
+  useEffect(() => {
+    if (wasReviewOpenRef.current && !startReview) {
+      reviewReturnFocusRef.current?.focus();
+    }
+    wasReviewOpenRef.current = !!startReview;
+  }, [startReview]);
   const [runsFilter, setRunsFilter] = useState("");
   // Refused and empty runs stay on disk; they are listed only when this is on.
   const [showEmptyRuns, setShowEmptyRuns] = useState(false);
@@ -157,7 +173,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
   // The PTS estimate's inputs for the profile being edited: the target's capacity (the raw disk's size, or the volume's
   // total) and the rates measured in saved runs on that same target. Nothing here is invented: missing means "needs".
   const editCapacity = rawDisk?.bytes ?? drives.find((d) => normDrive(d.d) === normDrive(editDriveRaw))?.total ?? null;
-  const editRates = useMemo(() => measuredRates(history, (runDrive) => (rawDisk ? runDrive === `PhysicalDrive${rawDisk.disk_number}` : normDrive(runDrive) === normDrive(editDriveRaw))), [history, rawDisk?.disk_number, editDriveRaw]);
+  const editRates = useMemo(() => measuredRates(history, (runDrive) => (rawDisk ? runDrive === diskName(rawDisk.disk_number) : normDrive(runDrive) === normDrive(editDriveRaw))), [history, rawDisk?.disk_number, editDriveRaw]);
   const editedProfile: Profile = editingPrimary ? profile : (driveProfiles[editDrive] ?? profile);
   const setEditedProfile = (next: Profile) => {
     if (editingPrimary) setProfile(next);
@@ -420,7 +436,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
       let { step, ended, error } = member;
       switch (inner.kind) {
         case "Prepare": step = "preparing the test file " + Math.round(inner.pct) + "%"; break;
-        case "Idle": step = "idle " + inner.remaining_s + "s before the next test"; break;
+        case "Idle": step = isDriveWork(inner.name) ? inner.name : "idle " + inner.remaining_s + "s before the next test"; break;
         case "Start": step = "test " + (inner.index + 1) + " of " + inner.total + ": " + inner.name; break;
         case "Done": step = "done"; ended = true; break;
         case "Failed": step = "failed: " + inner.error; ended = true; error = inner.error; break;
@@ -475,28 +491,42 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
   // The drive's model and serial, read as soon as the typed number settles (read-only), so the lock names the drive before a run.
   const rawIdent = useRawIdentity(rawTarget?.disk_number);
   const rawSerialOk = !rawWrites || confirmEnabled(rawConfirm);
+  // A PTS run on a raw disk starts with a secure erase. Only the vendor route can change the sector size with it.
+  const erasesFirst = rawWrites && !!profile.pts;
+  const erasesRead = useEraseOptions(erasesFirst && !running ? rawTarget?.disk_number : null, rawIdent?.serial);
+  const erases = profile.pts?.lba_format === undefined || !erasesRead.offer ? erasesRead
+    : { ...erasesRead, offer: { ...erasesRead.offer, options: erasesRead.offer.options.filter((o) => o.id === "format"), not_offered: [...erasesRead.offer.not_offered, "A new sector size needs the vendor route."] } };
+  const [pickedErase, setPickedErase] = useState<EraseChoice | null>(null);
+  const erase = chosenErase(erases.offer, pickedErase);
+  const eraseOk = (!rawWrites || !!(rawTarget?.serial || rawIdent?.serial)) && (!erasesFirst || (!!erase && !!rawIdent));
   // The one ERASE lock for a raw write run. It is rendered in the launch bar, right above Start (see BenchSetupWizard).
   const rawLock = rawWrites && rawTarget ? (
-    <div className="br-err" style={{ marginBottom: "var(--sp-2)", display: "flex", flexDirection: "column", gap: "var(--sp-2)" }}>
-      <span>
-        DESTROYS ALL DATA on PhysicalDrive{rawTarget.disk_number} ({rawIdent ? `${rawIdent.model}, serial ${rawIdent.serial}` : rawTarget.model || "raw disk"}). Type ERASE and slide to the end to unlock writes. MapIO checks the drive's own serial again before it writes.
+    <div style={{ flex: "1 1 100%", marginBottom: "var(--sp-2)", display: "flex", flexDirection: "column", gap: "var(--sp-2)" }}>
+      <span className="br-err">
+        DESTROYS ALL DATA on {diskName(rawTarget.disk_number)} ({rawIdent ? `${rawIdent.model}, serial ${rawIdent.serial}` : rawTarget.model || "raw disk"}). Type ERASE and slide to the end to unlock writes. MapIO checks the drive's own serial again before it writes.
       </span>
-      <EraseConfirmLock id="bench-raw" value={rawConfirm} onChange={setRawConfirm} disabled={running} drive={`PhysicalDrive${rawTarget.disk_number}${rawIdent ? ` (${rawIdent.model}, serial ${rawIdent.serial})` : ""}`} />
+      {erasesFirst && <ErasePicker id="bench-raw" value={erases} picked={pickedErase} onPick={(next) => { setPickedErase(next); setRawConfirm(initialPurgeConfirm); }} disabled={running} />}
+      <EraseConfirmLock id="bench-raw" value={rawConfirm} onChange={setRawConfirm} disabled={running} drive={`${diskName(rawTarget.disk_number)}${rawIdent ? ` (${rawIdent.model}, serial ${rawIdent.serial})` : ""}`} />
     </div>
   ) : null;
-  const profileValid = validProfile(profile, { allowSteps: true }) && profile.rows.every((r) => !stepRefusal(r, profile));
+  const profileValid = validProfile(profile, { allowSteps: true, own: true }) && profile.rows.every((r) => !stepRefusal(r, profile));
   const traceBlock = traceStartBlock(profile);
   const extraDriveProfiles = perDriveMode ? extraDrives.map((d) => driveProfiles[normDrive(d)]).filter((p): p is Profile => !!p) : [];
-  const extraProfilesOk = extraDriveProfiles.every((p) => validProfile(p, { allowSteps: true }) && !traceStartBlock(p) && p.rows.every((r) => !stepRefusal(r, p)));
-  const canStart = profileValid && !!chosen.length && (rawTarget ? rawSerialOk : !!drive) && !traceBlock && extraProfilesOk;
+  const extraProfilesOk = extraDriveProfiles.every((p) => validProfile(p, { allowSteps: true, own: true }) && !traceStartBlock(p) && p.rows.every((r) => !stepRefusal(r, p)));
+  const canStart = profileValid && !!chosen.length && (rawTarget ? rawSerialOk && eraseOk : !!drive) && !traceBlock && extraProfilesOk;
   const [benchSection, setBenchSection] = useState<BenchSection>("setup");
 
   // A changed raw target starts the lock again: one confirmation is for one drive.
   useEffect(() => {
     setRawConfirm(initialPurgeConfirm);
   }, [rawTarget?.disk_number, rawTarget?.serial, setRawConfirm]);
-  const rawSignature = rawTarget ? `${rawTarget.disk_number}:${rawTarget.serial}:${confirmEnabled(rawConfirm)}` : null;
+  const rawSignature = rawTarget ? `${rawTarget.disk_number}:${rawTarget.serial}:${confirmEnabled(rawConfirm)}:${erasesFirst ? erase : ""}` : null;
+  const groupIdentity = useRef<import("../types").CellRun | null>(null);
   const start = async () => {
+    const identity=groupIdentity.current;
+    groupIdentity.current=null;
+    if(identity && (fixtureTarget || rawTarget || extraDrives.length || pendingReviewerStage ||
+       comparisonPlanRef.current || !groupPlan(profile, selectedEngine))) return;
     if (!canStart || !startReview || startReview.profileRevision !== profileRevision || startReview.targetRevision !== targetRevision || startReview.target !== target || startReview.rawSignature !== rawSignature || (startReview.driveSig ?? "") !== driveSig || traceStartBlock(profile)) {
       setStartReview(null);
       return;
@@ -539,7 +569,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
         }
       }
     }
-    const tgtLabel = rawTarget ? "PhysicalDrive" + rawTarget.disk_number : drive;
+    const tgtLabel = rawTarget ? diskName(rawTarget.disk_number) : drive;
     const comparison = comparisonPlanRef.current;
     if (comparison && comparison.nextIndex < comparison.order.length) {
       const arm = comparison.arms[comparison.order[comparison.nextIndex]];
@@ -555,7 +585,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
       comparisonPendingRef.current = { index: comparison.nextIndex, label: expectedLabel };
     }
     setRunDrive(tgtLabel);
-    const cfg = toConfig(profile, rawTarget ? "PhysicalDrive" + rawTarget.disk_number : drive, label.trim() || profile.name + " · " + tgtLabel + " · " + new Date().toLocaleString());
+    const cfg = toConfig(profile, rawTarget ? diskName(rawTarget.disk_number) : drive, label.trim() || profile.name + " · " + tgtLabel + " · " + new Date().toLocaleString());
     cfg.category = categoryIdOfProfile(profile);
     if (pendingReviewerStage) {
       const stageNeedsThermalTelemetry = ["sustained-random-write", "write-read-recovery"].includes(pendingReviewerStage.stageId) || pendingReviewerStage.stageId.startsWith("idle-recovery-") || pendingReviewerStage.stageId.startsWith("consumer-write-recovery-");
@@ -580,6 +610,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
         return;
       }
     }
+    if (identity) cfg.cell=identity;
     if (startReview.targetIdentity) cfg.expected_target_identity = startReview.targetIdentity;
     // An assistant-reviewed start carries the profile it was reviewed with; the backend refuses it if that profile no longer validates.
     const reviewedProfile = startReview.targetIdentity ? profile : undefined;
@@ -588,8 +619,9 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
     if (selectedEngine) cfg.io_engine = selectedEngine;
     if (Object.values(toolPaths).some((value) => value.trim())) cfg.tool_paths = toolPaths;
     if (rawTarget) {
-      cfg.target = { kind: "physical", disk_number: rawTarget.disk_number, serial: rawTarget.serial };
+      cfg.target = { kind: "physical", disk_number: rawTarget.disk_number, serial: rawTarget.serial || rawIdent?.serial || "" };
       if (rawWrites) cfg.confirm_token = confirmToken(rawConfirm) ?? undefined;
+      if (erasesFirst && erase) cfg.erase = erase;
     }
     const multi = !rawTarget && extraDrives.length > 0;
     setMembers(null);
@@ -638,7 +670,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
    const launch = () => {
     const cfg = takePendingLaunch();
     if (!cfg) return;
-    const tgt = cfg.target?.kind === "physical" ? `PhysicalDrive${cfg.target.disk_number}` : cfg.drive;
+    const tgt = cfg.target?.kind === "physical" ? diskName(cfg.target.disk_number) : cfg.drive;
     setRunDrive(tgt);
     setLive({ total: cfg.tests.length, index: 0, name: "", prepare: 0, idle: null, bps: [], iops: [], results: [] });
     setViewId("live");
@@ -735,7 +767,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
   const read = cssVar("--read", "#22d3ee");
   const write = cssVar("--write", "#fbb024");
   const cmpRead = cssVar("--accent", "#7dd3fc");
-  const cmpWrite = cssVar("--del", "#fb7185");
+  const cmpWrite = cssVar("--del", "#ff895b");
   const results = shown?.results ?? [];
 
   const startNewReviewerAttempt = async () => {
@@ -803,7 +835,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
   };
 
   const sweeps = useMemo(() => {
-    const nonPre = results.filter((r) => !r.pre);
+    const nonPre = results.filter((r) => !r.pre && hasResult(r.flags));
     const effQd = (r: BenchResult) => r.qd * Math.max(1, r.threads);
 
     // Helper: when a sweep group has >2 read_pct values (e.g. IOMeter 0..100%), pick up to one read (>=50) and one write (<50)
@@ -906,7 +938,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
     r.threads === sweeps.mixGrp.threads;
 
   const curve = (run: BenchRun | null, pick: (r: BenchResult) => boolean, x: (r: BenchResult) => number, y: (r: BenchResult) => number, cr: string, cw: string, prefix = ""): Dot[] =>
-    (run?.results ?? []).filter(pick).map((r) => ({ x: x(r), y: y(r), color: r.read_pct >= 50 ? cr : cw, label: prefix ? `${prefix} · ${r.name}` : r.name }));
+    (run?.results ?? []).filter((r) => hasResult(r.flags) && pick(r)).map((r) => ({ x: x(r), y: y(r), color: r.read_pct >= 50 ? cr : cw, label: prefix ? `${prefix} · ${r.name}` : r.name }));
   const both = (pick: (r: BenchResult) => boolean, x: (r: BenchResult) => number, y: (r: BenchResult) => number) => [
     ...curve(shown, pick, x, y, read, write),
     ...(cmpOverlay ? curve(cmpOverlay, pick, x, y, cmpRead, cmpWrite, cmpOverlay.label) : []),
@@ -981,7 +1013,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
       </nav>
       {(benchSection === "reviewer" || benchSection === "compare" || benchSection === "results") && (
         <div className="br-start-strip" role="region" aria-label="Next run">
-          <span className="dim small">{running ? "Running" : "Next run"}: <b>{profile.name}</b> on {rawTarget ? `PhysicalDrive${rawTarget.disk_number}` : drive || "no target chosen"}</span>
+          <span className="dim small">{running ? "Running" : "Next run"}: <b>{profile.name}</b> on {rawTarget ? diskName(rawTarget.disk_number) : drive || "no target chosen"}</span>
           <button className="btn" onClick={() => setBenchSection("setup")}>{running ? "Show progress in Setup" : "Review and start in Setup"}</button>
         </div>
       )}
@@ -1006,7 +1038,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
       {runsOpen && <aside id="saved-runs-drawer" className="br-runs-drawer glass strong" aria-label="Saved benchmark runs">
         <div className="br-runs-drawer-head">
           <div><b>Saved runs</b><span className="dim">{history.length} loaded</span></div>
-          {deleteRunError && <p className="danger-text">{deleteRunError}</p>}
+          {deleteRunError && <p className="danger-text" role="alert">{deleteRunError}</p>}
           <button className="btn" onClick={() => setRunsOpen(false)} aria-label="Close saved runs">Close</button>
         </div>
         <label className="br-runs-search">Filter runs
@@ -1020,7 +1052,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
           : <div className="br-runs">
             {filteredHistory.map((r) => (
               <div key={r.id} className={`br-run-card cat-card cat-${categoryForRun(r).id}${viewId === r.id ? " on" : ""}${cmpId === r.id ? " cmp" : ""}`}>
-                <button className="br-run-main" onClick={() => { setViewId(r.id); setSelTest(0); setRunsOpen(false); }} title="Show this run">
+                <button className="br-run-main" onClick={() => { setViewId(r.id); setSelTest(0); setBenchSection("results"); setRunsOpen(false); }} title="Show this run">
                   <CategoryChip id={categoryForRun(r).id} />
                   <b>{r.label}</b>
                   <span className="dim">{r.drive} · {new Date(r.when).toLocaleString()} · {r.status ?? "completed"} · {r.results.length} tests · {fmtBytes(r.size_mb * MB)} file</span>
@@ -1048,15 +1080,19 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
           }}
         >
           <h2 id="bench-review-title">Confirm benchmark</h2>
-          <p>Target: <strong>{rawTarget ? `PhysicalDrive${rawTarget.disk_number}` : target}</strong></p>
+          <p>Target: <strong>{rawTarget ? diskName(rawTarget.disk_number) : target}</strong></p>
           <p>Profile: <strong>{profile.name}</strong> · {chosen.length} tests · {profile.pts ? "at least" : "estimated"} {fmtTime(estimate)}{profile.pts ? " (lower bound; the editor shows the drive's estimate)" : ""}</p>
           {!rawTarget && extraDrives.length > 0 && <div><p>Additional targets ({parallel ? "parallel" : "sequential"}):</p><ul>{extraDrives.map((d) => { const p = perDriveMode ? driveProfiles[normDrive(d)] ?? profile : profile; const steps = p.rows.map((r) => r.step_kind && r.step_kind !== "workload" ? `${r.name || r.step_kind} (${r.step_kind})` : `${r.name || "Workload"} (${r.read}% read)`).join(", "); return <li key={d}>{d}: {p.name} · {p.size_mb} MiB file · {steps || "no steps"}</li>; })}</ul></div>}
           <p>{fixtureTarget ? "Fixture mode runs a synthetic mock job only. It does not write to the target or measure SSD performance." : rawTarget ? "This uses the raw-drive workflow and its existing safeguards." : `MapIO prepares a ${profile.size_mb} MiB test file on the selected target. Preparation and write workloads write data.`}</p>
-          {(startReview.profileRevision !== profileRevision || startReview.target !== target || startReview.rawSignature !== rawSignature || (startReview.driveSig ?? "") !== driveSig) && <p className="danger-text">The target or profile changed. Close this review and start again.</p>}
-          <div className="br-row"><button className="btn" onClick={() => setStartReview(null)}>Cancel</button><button className="btn primary" onClick={start} disabled={!canStart || startReview.profileRevision !== profileRevision || startReview.targetRevision !== targetRevision || startReview.target !== target || startReview.rawSignature !== rawSignature || (startReview.driveSig ?? "") !== driveSig}>Confirm and start</button></div>
+          {(startReview.profileRevision !== profileRevision || startReview.target !== target || startReview.rawSignature !== rawSignature || (startReview.driveSig ?? "") !== driveSig) && <p className="danger-text" role="alert">The target or profile changed. Close this review and start again.</p>}
+          <CellStart start={(id)=>{groupIdentity.current=id;void start();}}
+            blocked={!canStart || startReview.profileRevision !== profileRevision || startReview.targetRevision !== targetRevision || startReview.target !== target || startReview.rawSignature !== rawSignature || (startReview.driveSig ?? "") !== driveSig}
+            plan={!fixtureTarget && !rawTarget && !pendingReviewerStage && !comparisonPlanRef.current && !extraDrives.length ? groupPlan(profile, selectedEngine) : ""}>
+            <div className="br-row"><button className="btn" onClick={() => setStartReview(null)}>Cancel</button><button className="btn primary" onClick={start} disabled={!canStart || startReview.profileRevision !== profileRevision || startReview.targetRevision !== targetRevision || startReview.target !== target || startReview.rawSignature !== rawSignature || (startReview.driveSig ?? "") !== driveSig}>Confirm and start</button></div>
+          </CellStart>
         </div>
       </div>, document.body)}
-      {!profileValid && <div className="notice">This profile contains invalid or unsupported settings. Correct them before starting a test.</div>}
+      {!profileValid && <div className="notice" role="alert">This profile contains invalid or unsupported settings. Correct them before starting a test.</div>}
       <BenchSetupWizard
         drive={drive}
         drives={drives}
@@ -1098,7 +1134,10 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
         running={running}
         canStart={canStart}
         stopRequested={stopRequested}
-        onReviewStart={() => setStartReview({ profileRevision, targetRevision, target, rawSignature, driveSig })}
+        onReviewStart={() => {
+          reviewReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+          setStartReview({ profileRevision, targetRevision, target, rawSignature, driveSig });
+        }}
         onStop={() => { setStopRequested(true); api.benchStop().catch(() => setStopRequested(false)); }}
         traceBlock={traceBlock}
         section={benchSection}
@@ -1189,7 +1228,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
             })();
           }}
           targetIdentity={reviewerTargetIdentity}
-          targetLocator={rawTarget ? `PhysicalDrive${rawTarget.disk_number}` : drive}
+          targetLocator={rawTarget ? diskName(rawTarget.disk_number) : drive}
           identityReady={!!reviewerIdentityCheck.identity}
           identityMessage={reviewerIdentityCheck.reason ?? "Stable device identity is ready."}
           onNewAttempt={() => { void startNewReviewerAttempt(); }}
@@ -1263,7 +1302,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
             <label>Order <select className="be-in" disabled={!!comparisonPlan} value={comparisonOrder} onChange={(event) => setComparisonOrder(event.target.value as ComparisonOrder)}><option value="AB">A / B</option><option value="ABA">A / B / A</option><option value="ABBA">A / B / B / A</option></select></label>
             <button className="btn primary" disabled={running || !!comparisonPlan || !comparisonArms.A || !comparisonArms.B || !drive || !selectedEngine || extraDrives.length > 0} onClick={() => {
               const a = comparisonArms.A!, b = comparisonArms.B!;
-              const plan = makeComparisonPlan(rawTarget ? `PhysicalDrive${rawTarget.disk_number}` : drive, { id: "A", ...a }, { id: "B", ...b }, comparisonOrder);
+              const plan = makeComparisonPlan(rawTarget ? diskName(rawTarget.disk_number) : drive, { id: "A", ...a }, { id: "B", ...b }, comparisonOrder);
               comparisonPendingRef.current = null;
               comparisonPlanRef.current = plan;
               setComparisonPlan(plan);
@@ -1274,7 +1313,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
           {comparisonPlan && <div className="notice" role="status" style={{ marginTop: "var(--sp-3)" }}>
             {comparisonPlan.nextIndex >= comparisonPlan.order.length ? <><b>Comparison complete.</b> {comparisonPlan.records.map((record) => `${record.stage} #${record.runId}`).join(" · ")}</> : <>
               <b>Next: {comparisonPlan.order[comparisonPlan.nextIndex]}</b> · {comparisonPlan.nextIndex + 1} of {comparisonPlan.order.length} · {comparisonPlan.records.length} recorded
-              <button className="btn" disabled={running || comparisonPlan.target !== (rawTarget ? `PhysicalDrive${rawTarget.disk_number}` : drive)} style={{ marginLeft: "var(--sp-2)" }} onClick={() => {
+              <button className="btn" disabled={running || comparisonPlan.target !== (rawTarget ? diskName(rawTarget.disk_number) : drive)} style={{ marginLeft: "var(--sp-2)" }} onClick={() => {
                 const nextPlan = comparisonPlan;
                 const stage = nextPlan.order[nextPlan.nextIndex];
                 const arm = nextPlan.arms[stage];
@@ -1309,6 +1348,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
             <button className="btn" onClick={() => setRunsOpen(true)}>Open saved runs</button>
           </div>
         )}
+      {shown && runWaits(shown).length > 0 && <div className="dk-box"><IdleWaits waits={runWaits(shown)} /></div>}
       <RunManifest run={shown} />
       {shown?.group && <GroupSummary shown={shown} history={history} spd={spd} />}
       {shown?.tracking_active && <div className="notice warn" role="note">Live file tracking was on during this run, so its numbers can be lower than a quiet run. Compare it only with runs made the same way.</div>}
@@ -1330,7 +1370,16 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
         </div>
       )}
       {shown && shown.method !== "drive-map" && skippedRows(shown).length > 0 && (
-        <div className="cb-head"><div className="dk-sub" role="note">Not run on this volume: {skippedRows(shown).join("; ")}</div><ChartExport /></div>
+        <div className="cb-head">
+          <div className="dk-sub" role="note">Not run on this volume: {skippedRows(shown).join("; ")}</div>
+          <ChartExport
+            title={`Skipped rows - ${shown.label}`}
+            rows={() => ({
+              headers: ["Drive", "Run label", "Skipped row"],
+              rows: skippedRows(shown).map((row) => [shown.drive, shown.label, row]),
+            })}
+          />
+        </div>
       )}
       {shown && results.length > 0 && (
         <>
@@ -1347,7 +1396,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
               return <button key={`${result.name}-${index}`} className={`br-fingerprint${sel === result ? " selected" : ""}`} onClick={() => setSelTest(index)} aria-pressed={sel === result}>
                 <span className="br-fp-top"><b>{result.name}</b><span className="mono">#{index + 1}</span></span>
                 <span className="br-fp-track" role="img" aria-label={`${result.read_pct}% read and ${100 - result.read_pct}% write`}><i className="read" style={{ width: `${result.read_pct}%` }} /><i className="write" style={{ width: `${100 - result.read_pct}%` }} /></span>
-                <span className="br-fp-values"><span>{fmtRate(result.mbps)}</span><span>{fmtNum(result.iops)} IOPS</span><span>p99 {fmtUs(result.p99_us)}</span></span>
+                <span className="br-fp-values">{hasResult(result.flags) ? <><span>{fmtRate(result.mbps)}</span><span>{fmtNum(result.iops)} IOPS</span><span>p99 {fmtUs(result.p99_us)}</span></> : <span>No result: no I/O completed</span>}</span>
                 <span className="br-fp-meta">{result.seq ? "SEQ" : "RND"} · {bsName(result.bs)} · QD {result.qd}×{result.threads}{result.pre ? " · precondition" : ""}</span>
                 <span className={`br-fp-verdict${rowVerdict === "valid" ? " good" : " attention"}`}>{rowVerdict}{result.flags?.length ? ` · ${result.flags.length} flags` : ""}</span>
               </button>;
@@ -1356,6 +1405,8 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
           </details>
           {cmp && <CompareGateBanner gate={comparisonGate} acknowledged={comparisonAcknowledged} onAck={(value) => setCmpAck({ key: cmpKey, value })} what="chart overlay" />}
           {replayOpen && <RunReplay run={shown} results={results} selectedIndex={selTest} onSelectIndex={setSelTest} compareRun={cmpOverlay} compareResult={cmpSel} compareNotes={cmpWarn?.lines ?? []} comparePending={!cmpChecked} />}
+          <EncryptionReport results={results}/>
+          {sel && <ConsumerResults selected={sel} results={results}/> }
           <div className="dk-box bn-tablebox br-tablebox">
             <div className="dk-sub" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "var(--sp-2)" }}>
               <span>
@@ -1404,19 +1455,19 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
                       r.qd,
                       r.threads,
                       r.read_pct,
-                      (r.mbps / 1e6).toFixed(2),
-                      r.iops.toFixed(1),
-                      r.p50_us.toFixed(1),
-                      r.p95_us.toFixed(1),
-                      r.p99_us.toFixed(1),
-                      r.p999_us.toFixed(1),
-                      r.p9999_us.toFixed(1),
+                      hasResult(r.flags) ? (r.mbps / 1e6).toFixed(2) : "",
+                      hasResult(r.flags) ? r.iops.toFixed(1) : "",
+                      csvUs(r.p50_us),
+                      csvUs(r.p95_us),
+                      csvUs(r.p99_us),
+                      csvUs(r.p999_us),
+                      csvUs(r.p9999_us),
                       csvUs(r.p99999_us),
                       csvUs(r.p999999_us),
                       csvUs(r.p9999999_us),
                       csvUs(r.p99999999_us),
                       csvUs(r.p999999999_us),
-                      r.max_us.toFixed(1),
+                      csvUs(r.max_us),
                       r.bytes_r + r.bytes_w,
                       r.ops_r + r.ops_w,
                       r.secs.toFixed(2),
@@ -1457,9 +1508,16 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
                     onSelect: () => exportRunSeries(shown, api),
                   },
                   {
+                    id: "json-redacted",
+                    label: "Redacted run JSON",
+                    title: "A copy to share: without user names, folder and file paths, drive letters, serial numbers and process names. All numbers, the drive model, the firmware and the name you gave the run stay",
+                    disabled: viewId === "live",
+                    onSelect: () => saveFile(`mapio-run-${shown.id}-redacted`, runToRedactedJson(shown), "application/json").then(() => undefined),
+                  },
+                  {
                     id: "json",
                     label: "Full run JSON",
-                    title: "The whole saved run as JSON: every field, histogram and series, nothing dropped",
+                    title: "The whole saved run as JSON: includes local paths, your user name and drive serial numbers (to share a run, use the redacted one)",
                     disabled: viewId === "live",
                     onSelect: () => saveFile(`mapio-run-${shown.id}`, runToJson(shown), "application/json").then(() => undefined),
                   },
@@ -1557,7 +1615,7 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
                           {r.cpu_ms_per_gb != null ? " · CPU " + r.cpu_ms_per_gb.toFixed(1) + " ms/GB" : ""}
                           {r.staging_mb != null ? " · staging " + r.staging_mb + " MiB" : ""}
                           {r.vram_ring_mb != null ? " · VRAM ring " + r.vram_ring_mb + " MiB" : ""}
-                          {r.batch_lat_avg_us != null ? " · Per-batch lat avg " + fmtUs(r.batch_lat_avg_us) + " / p50 " + fmtUs(r.batch_lat_p50_us ?? 0) + " / p99 " + fmtUs(r.batch_lat_p99_us ?? 0) + " (separate from Win32 per-I/O)" : ""}
+                          {(r.batch_lat_avg_us != null || r.batch_lat_p50_us != null || r.batch_lat_p99_us != null) ? " · Per-batch lat avg " + (r.batch_lat_avg_us != null ? fmtUs(r.batch_lat_avg_us) : "–") + " / p50 " + (r.batch_lat_p50_us != null ? fmtUs(r.batch_lat_p50_us) : "–") + " / p99 " + (r.batch_lat_p99_us != null ? fmtUs(r.batch_lat_p99_us) : "–") + " (separate from Win32 per-I/O)" : ""}
                           {r.bypassio ? " · BypassIO: " + r.bypassio : ""}
                           {" · same request size, same submitted backlog (not QD-equivalent)"}
                         </small>
@@ -1581,13 +1639,13 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
                           : r.ds_format && r.ds_format !== "uncompressed"
                             ? "Disk " + (r.disk_mb_s / 1000).toFixed(2) + " / Out " + (r.output_mb_s / 1000).toFixed(2) + " GB/s"
                             : spd(r.mbps)
-                        : spd(r.mbps)}
+                        : hasResult(r.flags) ? spd(r.mbps) : "No result"}
                     </td>
-                    <td className="mono">{fmtNum(r.iops)}</td>
-                    <td className="mono" title={r.engine === "dstorage" ? "Per-batch average latency (separate from Win32 per-I/O)" : undefined}>{fmtUs(r.engine === "dstorage" ? (r.batch_lat_avg_us ?? 0) : r.lat_avg_us)}</td>
-                    <td className="mono" title={r.engine === "dstorage" ? "Per-batch p50 latency" : undefined}>{fmtUs(r.engine === "dstorage" ? (r.batch_lat_p50_us ?? 0) : r.p50_us)}</td>
-                    <td className="mono">{r.engine === "dstorage" ? "–" : fmtUs(r.p95_us)}</td>
-                    <td className="mono" title={r.engine === "dstorage" ? "Per-batch p99 latency" : undefined}>{fmtUs(r.engine === "dstorage" ? (r.batch_lat_p99_us ?? 0) : r.p99_us)}</td>
+                    <td className="mono">{hasResult(r.flags) ? fmtNum(r.iops) : "–"}</td>
+                    <td className="mono" title={r.engine === "dstorage" ? "Per-batch average latency (separate from Win32 per-I/O)" : undefined}>{r.engine === "dstorage" ? (r.batch_lat_avg_us != null ? fmtUs(r.batch_lat_avg_us) : "–") : fmtUs(r.lat_avg_us)}</td>
+                    <td className="mono" title={r.engine === "dstorage" ? "Per-batch p50 latency" : undefined}>{r.engine === "dstorage" ? (r.batch_lat_p50_us != null ? fmtUs(r.batch_lat_p50_us) : "–") : tail(r.p50_us, r, 0.5)}</td>
+                    <td className="mono">{r.engine === "dstorage" ? "–" : tail(r.p95_us, r, 0.95)}</td>
+                    <td className="mono" title={r.engine === "dstorage" ? "Per-batch p99 latency" : undefined}>{r.engine === "dstorage" ? (r.batch_lat_p99_us != null ? fmtUs(r.batch_lat_p99_us) : "–") : tail(r.p99_us, r, 0.99)}</td>
                     <td className="mono">{r.engine === "dstorage" ? "–" : tail(r.p999_us, r, 0.999)}</td>
                     <td className="mono">{r.engine === "dstorage" ? "–" : tail(r.p9999_us, r, 0.9999)}</td>
                     <td className="mono">{r.engine === "dstorage" ? "–" : tail(r.p99999_us, r, 0.99999)}</td>
@@ -1595,10 +1653,10 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
                     <td className="mono">{r.engine === "dstorage" ? "–" : tail(r.p9999999_us, r, 0.9999999)}</td>
                     <td className="mono">{r.engine === "dstorage" ? "–" : tail(r.p99999999_us, r, 0.99999999)}</td>
                     <td className="mono">{r.engine === "dstorage" ? "–" : tail(r.p999999999_us, r, 0.999999999)}</td>
-                    <td className="mono" title={r.engine === "dstorage" ? "Per-batch max latency" : undefined}>{fmtUs(r.engine === "dstorage" ? (r.batch_lat_max_us ?? 0) : r.max_us)}</td>
-                    <td className="mono">{fmtNum(r.ops_r + r.ops_w)}</td>
-                    <td className="mono">{r.traffic_r == null ? "–" : (r.traffic_r / 1e9).toFixed(3)}</td>
-                    <td className="mono">{r.traffic_w == null ? "–" : (r.traffic_w / 1e9).toFixed(3)}</td>
+                    <td className="mono" title={r.engine === "dstorage" ? "Per-batch max latency" : undefined}>{r.engine === "dstorage" ? (r.batch_lat_max_us != null ? fmtUs(r.batch_lat_max_us) : "–") : hasResult(r.flags) ? fmtUs(r.max_us) : "–"}</td>
+                    <td className="mono">{fmtCount(r.ops_r + r.ops_w)}</td>
+                    <td className="mono">{trafficGb(r.traffic_r, r)}</td>
+                    <td className="mono">{trafficGb(r.traffic_w, r)}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1613,7 +1671,17 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
                     Speed vs block size · {sweeps.blockGrp.seq ? "sequential" : "random"}, Q{sweeps.blockGrp.qd}
                     {sweeps.blockGrp.threads > 1 ? ` T${sweeps.blockGrp.threads}` : ""}
                   </div>
-                  <ChartExport />
+                  <ChartExport
+                    title={`Speed vs block size - ${shown.label}`}
+                    rows={() =>
+                      scatterDotRows(
+                        "Block size (B)",
+                        "Throughput (B/s)",
+                        both(isBlock, (r) => r.bs, (r) => r.mbps),
+                        `${shown.label} (${shown.drive})`,
+                      )
+                    }
+                  />
                 </div>
                 <ScatterChart
                   title="Speed vs block size"
@@ -1636,7 +1704,17 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
                     <div className="dk-sub">
                       IOPS vs queue depth · {sweeps.qdGrp.seq ? "sequential" : "random"} {bsName(sweeps.qdGrp.bs)}
                     </div>
-                    <ChartExport />
+                    <ChartExport
+                      title={`IOPS vs queue depth - ${shown.label}`}
+                      rows={() =>
+                        scatterDotRows(
+                          "Effective queue depth (Q x T)",
+                          "IOPS",
+                          both(isQd, (r) => r.qd * Math.max(1, r.threads), (r) => r.iops),
+                          `${shown.label} (${shown.drive})`,
+                        )
+                      }
+                    />
                   </div>
                   <ScatterChart
                     title="IOPS vs queue depth"
@@ -1652,7 +1730,20 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
                   />
                 </section>
                 <section className="dk-box">
-                  <div className="cb-head"><div className="dk-sub">Latency vs load · p99, as a share of the drive's own peak IOPS</div><ChartExport /></div>
+                  <div className="cb-head">
+                    <div className="dk-sub">Latency vs load · p99, as a share of the drive's own peak IOPS</div>
+                    <ChartExport
+                      title={`Latency vs load - ${shown.label}`}
+                      rows={() =>
+                        scatterDotRows(
+                          "Load (% of own peak IOPS)",
+                          "p99 latency (µs)",
+                          loadCurve,
+                          `${shown.label} (${shown.drive})`,
+                        )
+                      }
+                    />
+                  </div>
                   <ScatterChart
                     title="Latency vs load"
                     sub="p99, % of peak IOPS"
@@ -1674,7 +1765,17 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
                     IOPS vs read share · {sweeps.mixGrp.seq ? "sequential" : "random"} {bsName(sweeps.mixGrp.bs)}, Q{sweeps.mixGrp.qd}
                     {sweeps.mixGrp.threads > 1 ? ` T${sweeps.mixGrp.threads}` : ""}
                   </div>
-                  <ChartExport />
+                  <ChartExport
+                    title={`IOPS vs read share - ${shown.label}`}
+                    rows={() =>
+                      scatterDotRows(
+                        "Read share (%)",
+                        "IOPS",
+                        both(isMix, (r) => r.read_pct, (r) => r.iops),
+                        `${shown.label} (${shown.drive})`,
+                      )
+                    }
+                  />
                 </div>
                 <ScatterChart
                   title="IOPS vs read share"
@@ -1689,7 +1790,13 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
                 />
               </section>
             )}
-            {sel && (
+            {sel && !hasResult(sel.flags) && (
+              <section className="dk-box">
+                <div className="dk-sub">Latency and speed · {sel.name}</div>
+                <div className="dim">No result</div>
+              </section>
+            )}
+            {sel && hasResult(sel.flags) && (
               <>
                 <section className="dk-box">
                   <div className="cb-head">
@@ -1697,7 +1804,17 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
                       Latency by percentile · {sel.name} · each nine is ten times rarer
                       {cmpSel ? ` · vs ${cmp!.label}` : ""}
                     </div>
-                    <ChartExport />
+                    <ChartExport
+                      title={`Latency by percentile - ${sel.name}`}
+                      rows={() =>
+                        scatterDotRows(
+                          "Tail exceedance reciprocal (1 / (1 - q))",
+                          "Latency (µs)",
+                          pctCurve,
+                          `${shown.label} · ${sel.name}`,
+                        )
+                      }
+                    />
                   </div>
                   <ScatterChart
                     title={`Latency by percentile · ${sel.name}`}
@@ -1717,7 +1834,10 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
                       Latency spread · {sel.name}
                       {cmpSel ? ` · vs ${cmp!.label}` : ""}
                     </div>
-                    <ChartExport />
+                    <ChartExport
+                      title={`Latency spread - ${sel.name}`}
+                      rows={() => barBinRows(bars, `${shown.label} (requests)`, cmpSel ? `${cmp!.label} (requests)` : undefined)}
+                    />
                   </div>
                   <BarChart
                     title={`Latency spread · ${sel.name}`}
@@ -1736,7 +1856,22 @@ export default function BenchRunner({ target, drives, rawDisk }: { target: strin
                       Speed every {speedStep} · {sel.name} · wheel to zoom, drag to pan
                       {cmpSel ? ` · dashed: ${cmp!.label}` : ""}
                     </div>
-                    <ChartExport />
+                    <ChartExport
+                      title={`Speed every ${speedStep} - ${sel.name}`}
+                      rows={() =>
+                        lineSeriesRows({
+                          stepS: speedStepMs / 1000,
+                          unitLabel: "B/s",
+                          filterLabel: `${sel.name} · ${shown.drive}`,
+                          series: [
+                            { label: shown.label, values: selSpeed ? atStep(selSpeed, speedStepMs) : [] },
+                            ...(cmpSel && cmpSpeed && cmpSpeed.values.length
+                              ? [{ label: cmp!.label, values: atStep(cmpSpeed, speedStepMs) }]
+                              : []),
+                          ],
+                        })
+                      }
+                    />
                   </div>
                   <LineChart
                     title={`Speed every ${speedStep} · ${sel.name}`}

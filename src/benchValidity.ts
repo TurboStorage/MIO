@@ -4,9 +4,9 @@
  * `verdict` is the only verdict implementation (the Rust copy, validity.rs, had no caller and was removed for RC-2).
  */
 
-export type Verdict = "valid" | "valid-with-notes" | "noise-bound" | "too-few-ios" | "not-steady" | "host-limited" | "engine-fallback" | "partial" | "degraded" | "throttled" | "contaminated";
+export type Verdict = "valid" | "valid-with-notes" | "noise-bound" | "too-few-ios" | "not-steady" | "host-limited" | "engine-fallback" | "partial" | "degraded" | "throttled" | "contaminated" | "no-result" | "buffered" | "quiet-unchecked";
 
-const CONTAMINATED = ["cached_open_suspected", "quiet_gate_failed", "reads_may_be_synthetic", "collector_interference", "above_link_ceiling", "passthrough_not_overlapped"];
+const CONTAMINATED = ["cached_open_suspected", "quiet_gate_failed", "drive_not_quiet", "reads_may_be_synthetic", "collector_interference", "above_link_ceiling", "passthrough_not_overlapped"];
 const THROTTLED = ["throttled", "link_downtrained"];
 const HOST = ["host_limited", "worker_host_limited", "worker_cpu_over_90"];
 const PARTIAL = ["stopped_partial", "partial_stopped", "stopped_early", "partial_fill", "replay_truncated", "floor_not_reached", "cache_cliff_reached", "not_recovered"];
@@ -15,20 +15,38 @@ const PARTIAL = ["stopped_partial", "partial_stopped", "stopped_early", "partial
 export function verdict(flags: string[] | undefined, steady?: boolean | null, insideNoise = false): Verdict {
   const f = flags ?? [];
   const any = (set: string[]) => f.some((x) => set.includes(x));
+  if (!hasResult(flags)) return "no-result";
   if (any(CONTAMINATED)) return "contaminated";
   if (any(THROTTLED)) return "throttled";
   if (f.includes("errors_tolerated") || f.includes("fio_job_error")) return "degraded";
   if (any(PARTIAL)) return "partial";
+  if (f.includes("buffered_io")) return "buffered";
   if (f.includes("engine_fallback") || f.includes("ds_cpu_fallback")) return "engine-fallback";
   if (any(HOST)) return "host-limited";
+  if (f.includes("quiet_gate_unchecked")) return "quiet-unchecked";
   if (steady === false) return "not-steady";
   if (f.includes("too_few_ios")) return "too-few-ios";
   if (insideNoise) return "noise-bound";
   return f.length ? "valid-with-notes" : "valid";
 }
 
-/** A contaminated or throttled row is never ranked or used as "best". */
-export const rankable = (v: Verdict): boolean => v !== "contaminated" && v !== "throttled" && v !== "partial" && v !== "degraded";
+/** False when not one request completed: the row's speed and latency are not measurements and are shown as "no result". */
+export const hasResult = (flags: string[] | undefined): boolean => !(flags ?? []).includes("no_io_completed");
+
+/** A percentile for the results table: a dash when none was saved, "~" in front when too few requests lie beyond it. */
+export function percentileText(us: number | null | undefined, ops: number, q: number, fmt: (us: number) => string): string {
+  if (us == null || !(us > 0)) return "–";
+  return tailValid(ops, q) ? fmt(us) : `~${fmt(us)}`;
+}
+
+/** Read or written GB of a row, or a dash when the count is missing or not one request completed. */
+export function trafficGb(bytes: number | null | undefined, r: { flags?: string[]; ops_r: number; ops_w: number; mbps: number }): string {
+  const none = !hasResult(r.flags) || (r.ops_r + r.ops_w === 0 && !(r.mbps > 0));
+  return bytes == null || none ? "–" : (bytes / 1e9).toFixed(3);
+}
+
+/** A row without a result, or a contaminated or throttled one, is never ranked or used as "best". */
+export const rankable = (v: Verdict): boolean => v !== "no-result" && v !== "contaminated" && v !== "throttled" && v !== "partial" && v !== "degraded";
 
 /** Badge level for the UI: ok = no badge, info = notes, warn = read with care, err = do not quote. */
 export function badgeLevel(v: Verdict): "ok" | "info" | "warn" | "err" {
@@ -37,6 +55,7 @@ export function badgeLevel(v: Verdict): "ok" | "info" | "warn" | "err" {
       return "ok";
     case "valid-with-notes":
       return "info";
+    case "no-result":
     case "contaminated":
     case "throttled":
       return "err";
@@ -68,12 +87,12 @@ const FLAG_TEXT: Record<string, string> = {
   exclusive_is_lock_state: "Raw disk: no volumes were on the disk when the run started and nothing was held open, so other programs could still have used it during the run.",
   raw_target_held_offline: "Raw disk: the disk was offline when the run started and when it ended (it was not watched in between), so Windows most likely did not mount a volume on it. Other programs could still have opened it raw.",
   raw_target_hold_moved: "Raw disk: at the end of the run the disk with this serial was at a different disk number than where MapIO held it offline, so MapIO did not touch it. It may still be offline: set it online in Disk Management or restart Windows.",
-  disk_left_offline_format: "Raw disk: MapIO left the disk offline after a Format that may have changed its sector size, and it was not verified. Do not set it online or restart Windows: run the Verify and bring online button in the Drives view, or mapio-bench format-check (MapIO's check is required).",
+  disk_left_offline_format: "Raw disk: MapIO left the disk offline after a secure erase that may have changed its sector size, and it was not verified. Do not set it online or restart Windows: run the Verify and bring online button in the Drives view, or mapio-bench format-check (MapIO's check is required).",
   disk_left_offline_sanitize: "Raw disk: MapIO left the disk offline after a Sanitize that may have run, and the drive's state was not verified. Do not set it online or restart Windows: run the Verify and bring online button in the Drives view, or mapio-bench format-check (MapIO's check, including the Sanitize Status log, is required).",
-  raw_target_hold_moved_format: "Raw disk: at the end of the run the disk with this serial was at a different disk number, and a Format may have changed its sector size. MapIO did not touch it; do not set it online: run the Verify and bring online button in the Drives view, or mapio-bench format-check.",
+  raw_target_hold_moved_format: "Raw disk: at the end of the run the disk with this serial was at a different disk number, and a secure erase may have changed its sector size. MapIO did not touch it; do not set it online: run the Verify and bring online button in the Drives view, or mapio-bench format-check.",
   raw_target_hold_moved_sanitize: "Raw disk: at the end of the run the disk with this serial was at a different disk number, and a Sanitize may have run. MapIO did not touch it; do not set it online: run the Verify and bring online button in the Drives view, or mapio-bench format-check (MapIO's check, including the Sanitize Status log).",
   disk_left_offline: "Raw disk: MapIO set the disk offline for the run and could not bring it back online afterwards. It stays offline until you set it online in Disk Management (or Set-Disk -IsOffline $false) or restart Windows (the offline is not persistent).",
-  raw_target_hold_lost_format: "Raw disk: a Format was sent during this run and the disk was online (or gone) when the run ended. Whether it was held offline says nothing about its state: MapIO's check (rescan, serial, sector size) decides it; if MapIO reports the check failed, run the Verify and bring online button in the Drives view, or mapio-bench format-check. Do not set it online yourself.",
+  raw_target_hold_lost_format: "Raw disk: a secure erase was sent during this run and the disk was online (or gone) when the run ended. Whether it was held offline says nothing about its state: MapIO's check (rescan, serial, sector size) decides it; if MapIO reports the check failed, run the Verify and bring online button in the Drives view, or mapio-bench format-check. Do not set it online yourself.",
   raw_target_hold_lost_sanitize: "Raw disk: a Sanitize was sent during this run and the disk was online (or gone) when the run ended. MapIO's check (including the Sanitize Status log) decides its state; run the Verify and bring online button in the Drives view, or mapio-bench format-check if MapIO reports it failed. Do not set it online yourself.",
   raw_target_hold_lost: "Raw disk: the disk was not offline when the run ended (it was online again, or no longer there), so it may not have been held offline for the whole run.",
   raw_target_hold_kept: "Raw disk (Linux): a benchmark worker's I/O could not be confirmed finished, so MapIO kept its exclusive hold on the device instead of releasing it. Restart MapIO to release the device.",
@@ -92,13 +111,18 @@ const FLAG_TEXT: Record<string, string> = {
   reads_of_trimmed_blocks: "TRIM in the mix: some reads hit blocks trimmed since their last write (count in the row's trim record). They read what the OS returns for a deallocated range (zeros on Linux; on Windows the old data, zeros, ones or a mix, per Microsoft), not written data, so they can be faster than reads of written blocks.",
   earlier_trims_untracked: "An earlier row of this run trimmed part of the test file; those blocks are not tracked by this row, so its count of reads of trimmed blocks may be low.",
   file_preconditioned: "An SPRandom preconditioning pass rewrote the test file before this read: it read what that pass wrote, not what was there.",
-  engine_fallback: "The I/O engine fell back to a slower path than requested.",
+  engine_fallback: "The row ran on a different I/O engine than the one requested.",
   throttled: "The drive's thermal counters moved during the test (time at or above its warning temperature, or thermal-management transitions), or its temperature reached its warning threshold: the drive may have slowed itself to cool down.",
   link_downtrained: "The PCIe link was at the drive's full speed and width when the measured passes started and below it when they ended: it dropped during the test. (On Windows, whether the OS updates these link values after start-up is not yet verified, so a drop may go unseen.)",
   above_link_ceiling: "The measured rate is above what the drive's link can carry (its PCIe or USB line rate after encoding, from the link the row recorded), so these bytes were most likely served from a cache or from RAM, not from the drive. Read it as invalid for the drive: it is never ranked.",
   link_below_capable: "The PCIe link ran below the speed or width the drive is capable of for the whole test, usually the slot's or the board's limit. Results are valid for this slot, not for the drive at its best.",
   throttle_unchecked: "MapIO could not judge thermal throttling for this test: it needs the drive's warning and critical temperature thresholds and its warning-temperature time counter (NVMe log 02h) at both ends. On Linux the log is not read yet; on Windows the drive or its driver did not answer or reports no thresholds. Even when checked, a throttle shorter than a minute or below the warning temperature is not seen.",
+  drive_not_quiet: "After an erase or TRIM the drive did not go quiet before the time limit, or nothing could be read that shows its background work. This result may include that work.",
   quiet_gate_failed: "The machine was not idle when the test started.",
+  quiet_gate_unchecked: "MapIO could not read the counters that show whether the machine and the drive were idle, so other programs may have been using the drive during this test.",
+  no_io_completed: "No result: not one request completed in the measured time. The zeros in this row are not measurements.",
+  latency_not_measured: "This run counted requests and bytes only (lean accounting), so no latency was measured.",
+  buffered_io: "Buffered run: the operating system's file cache was in the path, so reads can come from RAM and writes can end in RAM. The numbers describe the system with its cache, not the drive. Turn on unbuffered (direct) I/O to measure the drive.",
   ds_cpu_fallback: "DirectStorage fell back to CPU decompression instead of GPU decompression.",
   ds_bypassio_off: "Windows BypassIO is disabled or partially supported on this volume (check filter drivers).",
   ds_ram_disk: "RAM-disk target: proves correctness only, not real storage speed or BypassIO.",

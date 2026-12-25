@@ -109,7 +109,7 @@ test("TuningControls lists libaio and preadv2 as Linux only; RWF boxes only for 
   assert.match(tuning, /<option value="preadv2"[^>]*>preadv2 \(Linux only\)<\/option>/, "preadv2 is in the engine picker with a Linux only note");
   for (const box of ["RWF hipri", "RWF dsync", "RWF nowait"]) assert.ok(tuning.includes(box), `${box} checkbox exists`);
   // The three boxes sit in one fragment that renders only when the engine is preadv2.
-  assert.match(tuning, /profile\.tuning\?\.engine === "preadv2" && \(\s*<>[\s\S]*?RWF hipri[\s\S]*?RWF dsync[\s\S]*?RWF nowait[\s\S]*?<\/>\s*\)/, "RWF boxes gated on preadv2");
+  assert.match(tuning, /\{isPreadv2 && \(\s*<>[\s\S]*?RWF hipri[\s\S]*?RWF dsync[\s\S]*?RWF nowait[\s\S]*?<\/>\s*\)/, "RWF boxes gated on preadv2");
   // NOWAIT is disabled on buffered I/O, copied from the Rust refusal; it can still be unchecked.
   assert.match(tuning, /disabled=\{disabled \|\| \(!profile\.unbuffered && !profile\.tuning\?\.rwf_nowait\)\}/, "nowait disabled when buffered and not already on");
   assert.ok(tuning.includes("io_knobs.rs"), "the UI cites the Rust rules it mirrors");

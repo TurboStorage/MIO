@@ -62,7 +62,7 @@
   --read: #38e0f8;
   --write: #fcc83c;
   --mix: #7dd3fc;
-  --del: #fb7185;
+  --del: #ff895b;
   --ren: #a8b2c4;
   --ok: #34d399;
   --warn: #fcc83c;
@@ -3956,7 +3956,7 @@ textarea {
   position: relative;
   flex: 1;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
 }
 .sf-canvas-wrap canvas {
   position: absolute;
@@ -4293,6 +4293,7 @@ textarea {
 
 .run-manifest summary { cursor: pointer; }
 .run-manifest table { width: 100%; border-collapse: collapse; margin-top: var(--sp-3); }
+.run-manifest th[scope="row"] { width: 19%; }
 .run-manifest td, .run-manifest th { text-align: left; padding: var(--sp-2); border-top: 1px solid var(--line); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 
 /* View-only display: nothing is clickable, controls are hidden. */
@@ -4734,6 +4735,7 @@ body.hscroll-dragging, body.hscroll-dragging * { cursor: grabbing !important; us
   .analysis-layout {
     height: 100%;
     min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
     align-items: stretch;
   }
   /* The run library card is as tall as its content (scrolling above its max height), not the full view. */
@@ -4746,6 +4748,9 @@ body.hscroll-dragging, body.hscroll-dragging * { cursor: grabbing !important; us
   .analysis-workspace-column {
     align-self: start;
     min-height: 0;
+    /* Notes above a chart make it longer than the page: the column scrolls, so the time axis can always be reached. */
+    max-height: 100%;
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
   }
@@ -4856,12 +4861,11 @@ body.hscroll-dragging, body.hscroll-dragging * { cursor: grabbing !important; us
   background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
 .info-tip-pop {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%);
+  position: fixed;
   z-index: var(--z-tooltip);
-  width: min(300px, 76vw);
+  width: min(340px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  overflow-y: auto;
   padding: var(--sp-3) var(--sp-3);
   display: flex;
   flex-direction: column;
@@ -4873,9 +4877,10 @@ body.hscroll-dragging, body.hscroll-dragging * { cursor: grabbing !important; us
   color: var(--text);
   pointer-events: none;
   white-space: normal;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
 }
-.info-tip-wrap.align-right .info-tip-pop { left: auto; right: 0; transform: none; }
-.info-tip-wrap.align-left .info-tip-pop { left: 0; transform: none; }
+.info-tip-pop.pinned { pointer-events: auto; }
 .info-tip-title { font-size: var(--fs-sm); font-weight: 650; color: var(--accent); }
 .info-tip-detail { font-size: var(--fs-xs); color: var(--muted); padding-top: var(--sp-1); border-top: 1px solid var(--line); }
 
@@ -5012,6 +5017,7 @@ body.hscroll-dragging, body.hscroll-dragging * { cursor: grabbing !important; us
 }
 .bw-pill.accent { color: var(--text); border-color: color-mix(in srgb, var(--accent) 42%, transparent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 .bw-pill.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent); background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.bw-pill.err { color: var(--danger-text); border-color: color-mix(in srgb, var(--danger) 50%, transparent); background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .bw-multi-bar {
   display: flex;
   flex-wrap: wrap;
@@ -5025,23 +5031,51 @@ body.hscroll-dragging, body.hscroll-dragging * { cursor: grabbing !important; us
 }
 .bw-multi-mode { display: flex; align-items: center; gap: var(--sp-2); }
 .bw-raw-box { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: var(--sp-3) var(--sp-3); border-radius: var(--r-md); background: color-mix(in srgb, var(--warn) 8%, var(--glass)); border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--line)); }
+.bw-raw-section { display: grid; gap: var(--sp-2); margin-top: var(--sp-3); padding-top: var(--sp-3); border-top: 1px solid var(--line); }
+.bw-raw-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); font-size: var(--fs-sm); }
+.bw-raw-legend { display: flex; flex-wrap: wrap; gap: var(--sp-3); font-size: var(--fs-xs); color: var(--muted); }
+.bw-raw-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
+.bw-drive-card.raw-os {
+  border-color: rgba(239, 68, 68, 0.72);
+  background: color-mix(in srgb, #ef4444 13%, var(--glass));
+}
+.bw-drive-card.raw-data {
+  border-color: rgba(234, 179, 8, 0.72);
+  background: color-mix(in srgb, #eab308 12%, var(--glass));
+}
+.bw-drive-card.raw-free {
+  border-color: rgba(34, 197, 94, 0.72);
+  background: color-mix(in srgb, #22c55e 12%, var(--glass));
+}
+.bw-drive-card.raw-os.primary { box-shadow: 0 0 0 1px #ef4444; }
+.bw-drive-card.raw-data.primary { box-shadow: 0 0 0 1px #eab308; }
+.bw-drive-card.raw-free.primary { box-shadow: 0 0 0 1px #22c55e; }
+.bw-pill.os { background: rgba(239, 68, 68, 0.2); border-color: rgba(239, 68, 68, 0.55); color: #fca5a5; }
+.bw-pill.data { background: rgba(234, 179, 8, 0.2); border-color: rgba(234, 179, 8, 0.55); color: #fde047; }
+.bw-pill.raw-ok { background: rgba(34, 197, 94, 0.2); border-color: rgba(34, 197, 94, 0.55); color: #86efac; }
 
 .bw-workload-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: var(--sp-2);
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: var(--sp-3);
+  align-items: stretch;
+}
+.bw-workload-grid.compact {
+  max-height: 360px;
+  overflow-y: auto;
+  padding-right: 4px;
 }
 .bw-workload-card {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: var(--sp-1);
-  padding: var(--sp-3) var(--sp-3);
+  align-items: stretch;
+  gap: var(--sp-2);
+  height: 100%;
+  padding: var(--sp-3);
   border: 1px solid var(--line);
   border-radius: var(--r-md);
   background: color-mix(in srgb, var(--glass) 75%, transparent);
   text-align: left;
-  cursor: pointer;
   transition: border-color 140ms var(--ease), background 140ms var(--ease);
 }
 .bw-workload-card:hover { border-color: var(--line-strong); background: color-mix(in srgb, var(--glass-hi) 75%, transparent); }
@@ -5049,23 +5083,72 @@ body.hscroll-dragging, body.hscroll-dragging * { cursor: grabbing !important; us
   border-color: color-mix(in srgb, var(--accent) 68%, var(--line));
   background: color-mix(in srgb, var(--accent) 13%, var(--glass));
 }
-.bw-wl-top { display: flex; align-items: center; gap: var(--sp-2); width: 100%; }
-.bw-wl-top strong { font-size: var(--fs-base); color: var(--text); }
-.bw-wl-desc { font-size: var(--fs-sm); color: var(--muted); line-height: 1.4; }
-.bw-wl-meta {
+.bw-workload-select {
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  flex: 1;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bw-workload-select:disabled { cursor: not-allowed; opacity: 0.65; }
+.bw-wl-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  width: 100%;
+}
+.bw-wl-title {
+  font-size: var(--fs-base);
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--text);
+}
+.bw-wl-desc {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.bw-wl-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
   gap: var(--sp-2);
   margin-top: auto;
-  padding-top: var(--sp-1);
+  padding-top: var(--sp-2);
+  border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+}
+.bw-wl-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
   font-size: var(--fs-xs);
   color: var(--muted);
 }
 .bw-wl-meta > span {
-  padding: 0 var(--sp-2);
+  padding: 1px var(--sp-2);
   border-radius: var(--r-sm);
   background: color-mix(in srgb, var(--glass-hi) 65%, transparent);
   border: 1px solid var(--line);
+}
+.bw-wl-add {
+  white-space: nowrap;
+  padding: 2px var(--sp-2);
+  font-size: var(--fs-xs);
 }
 
 .bw-config-split {
@@ -5721,6 +5804,7 @@ body.hscroll-dragging, body.hscroll-dragging * { cursor: grabbing !important; us
   font-size: var(--fs-base);
   line-height: 1.4;
 }
+.bph-guide > .bw-pill { margin-inline-start: 0; }
 .drive-pressure { position: relative; width: 100%; min-width: 0; }
 .drive-pressure svg { display: block; width: 100%; height: auto; }
 .bph-guide ul { flex: 1 1 100%; margin: 0; padding-left: var(--sp-5); }
@@ -5815,8 +5899,6 @@ body.hscroll-dragging, body.hscroll-dragging * { cursor: grabbing !important; us
 
 
 /* ---------- Task 9: richer InfoTip, drive tabs, draggable rows, SPRandom calculator ---------- */
-.info-tip-pop { width: min(340px, 80vw); }
-.be-table th .info-tip-pop { top: calc(100% + 8px); bottom: auto; }
 .info-tip-body { display: block; }
 .info-tip-src { font-size: var(--fs-xs); color: var(--warn); padding-top: var(--sp-1); border-top: 1px dashed var(--line); }
 
@@ -5901,6 +5983,31 @@ body.hscroll-dragging, body.hscroll-dragging * { cursor: grabbing !important; us
 .dk-detail > * { margin-top: 0; margin-bottom: 0; }
 .dk-detail > .br-rail { margin: 0; }
 
+.be-step-row td { vertical-align: middle; }
+/* Keep Tests & sequence right beneath Step 2 workload cards; Profile tools & Run settings sit below it. */
+.be { display: flex; flex-direction: column; gap: var(--sp-3); }
+.be > .be-card-tests { order: 1; }
+.be > .be-card-pts { order: 2; }
+.be > section[aria-label="Run settings and safety"] { order: 3; }
+.be > section[aria-label="Profile tools"] { order: 4; }
+.be > .be-card-advanced { order: 5; }
+.be-step-inline {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: var(--sp-3);
+  vertical-align: middle;
+}
+.be-step-inline label {
+  display: inline-flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 6px !important;
+  white-space: nowrap;
+  margin: 0 !important;
+}
+.be-step-inline .be-in { height: 28px; padding: 2px 8px; }
+.be-step-row .be-name { width: 170px; height: 28px; padding: 2px 8px; display: inline-block; vertical-align: middle; }
 /* Benchmark checkboxes: the box and its label keep a visible gap whichever rule wraps them (Raw disk, Skip stall retest, ...). */
 .be label:has(> input[type="checkbox"]),
 .be-chk:has(> input[type="checkbox"]) { flex-direction: row; align-items: center; gap: var(--sp-2) !important; }

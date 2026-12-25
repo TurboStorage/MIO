@@ -1,19 +1,27 @@
+import { groupCode, groupWindows, summaryRows, evidenceRows } from "../groupEvidence";
+import { toCsv } from "../exportCsv";
+import { CaptureCoverage } from "./CaptureCoverage";
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { PtsReportView } from "./PtsReportView";
+import IdleWaits from "./IdleWaits";
+import { runWaits } from "../idleWaits";
 import { saveFile } from "../export/save";
 import { api } from "../api";
 import { useBenchmark } from "../BenchmarkContext";
 import type { BenchResult, BenchRun, RunDiff } from "../types";
 import { compareGate, compareTestSpecs, deltaAllowed } from "../compareGate";
 import { CompareGateBanner } from "./CompareGate";
+import { ResultTrust } from "./ResultTrust";
+import { engineVersionLabel } from "../resultTrust";
 import { BarChart, CellHeatmap, LineChart, MatrixView, ScatterChart, cssVar } from "./AxisChart";
 import { ChartExport } from "./ChartExport";
 import type { ExportMenuItem } from "./ExportMenu";
 import { compareModel, iopsMatrix, outcomeOf as outcomeOfRun, passLatencyGrid, secondLatencyGrid } from "../analysisModel";
 import { buildAnalysisReportHtml } from "../export/analysisReport";
 import { fmtRate } from "../format";
-import { fmtNum, fmtUs } from "./disks/units";
-import { badgeLevel, flagLines, pairResults, tailValid, verdict, deltaWithinNoise } from "../benchValidity";
+import { engineUsed } from "../engineUsed";
+import { fmtCount, fmtNum, fmtUs } from "./disks/units";
+import { badgeLevel, flagLines, hasResult, pairResults, tailValid, verdict, deltaWithinNoise } from "../benchValidity";
 import { buildPtsHtml, buildSvgWithCaption, changeLines, diffChipViews, headlineBasis, ioCountLine, latencySource, latencyStampLabel, pooledLatencyLine, spreadLine } from "../resultProvenance";
 import ErrorBoundary from "./ErrorBoundary";
 import { useThroughput } from "../charts/useRowSeries";
@@ -164,12 +172,14 @@ export default function AnalysisView({ onOpenBenchmark }: { onOpenBenchmark?: ()
   const comparisonGate = useMemo(() => {
     if (!runA || !runB) return compareGate({ sameRun: true, pending: false, failed: false, diffs: [] });
     if (diffs == null) return compareGate({ sameRun: false, pending: !diffErr, failed: diffErr, diffs: null });
-    const rowDiffs = pairResults(runA.results, runB.results).flatMap(({ a, b }, index) =>
+    const pairs = pairResults(runA.results, runB.results);
+    const rowDiffs = pairs.flatMap(({ a, b }, index) =>
       compareTestSpecs([a], [b]).map((diff) => ({ ...diff, field: `paired test ${index + 1}: ${diff.field.replace(/^test 1: /, "")}` })),
     );
-    return compareGate({ sameRun: runA.id === runB.id, pending: false, failed: false, diffs: [...diffs, ...rowDiffs] });
+    return compareGate({ sameRun: runA.id === runB.id, pending: false, failed: false, pairs: pairs.length, diffs: [...diffs, ...rowDiffs] });
   }, [runA, runB, diffs, diffErr]);
-  const comparisonDeltaVisible = deltaAllowed(comparisonGate, comparisonAcknowledged);
+  const windows=useMemo(()=>runA && runB && (runA.cell || runB.cell) ? groupWindows(runA,runB) : [], [runA,runB]);
+  const comparisonDeltaVisible = !windows.some(row=>row.issue) && deltaAllowed(comparisonGate, comparisonAcknowledged);
   const targets = useMemo(() => [...new Set(history.map((run) => run.drive).filter(Boolean))].sort((a, b) => a.localeCompare(b)), [history]);
   const filteredHistory = useMemo(() => {
     const query = runSearch.trim().toLowerCase();
@@ -245,6 +255,27 @@ export default function AnalysisView({ onOpenBenchmark }: { onOpenBenchmark?: ()
 
   const exportBase = runA ? `mapio-${view}${runB ? "-comparison" : ""}` : "mapio-analysis";
   const analysisExportItems: ExportMenuItem[] = [
+    {
+      id: "measurements",
+      label: "Run measurements as CSV",
+      disabled: !runA,
+      onSelect: () => {
+        if(!runA)return;
+        const {headers,rows}=summaryRows(runA);
+        return saveText(exportBase+"-measurements.csv",toCsv(headers,rows),"text/csv;charset=utf-8");
+      },
+    },
+    {
+      id: "samples",
+      label: "Selected row samples and passes as CSV",
+      disabled: !res,
+      onSelect: () => {
+        if(!res)return;
+        const {headers,rows}=evidenceRows(res);
+        if(!rows.length)throw Error("This row has no samples to export.");
+        return saveText(exportBase+"-samples.csv",toCsv(headers,rows),"text/csv;charset=utf-8");
+      },
+    },
     {
       id: "png",
       label: "Chart as PNG image",
@@ -323,7 +354,7 @@ export default function AnalysisView({ onOpenBenchmark }: { onOpenBenchmark?: ()
             <div className="analysis-selected-run" role="group" aria-label="Selected run summary">
               <div className="analysis-selected-run-top"><strong>{runA.label}</strong><span className={`analysis-outcome ${outcomeForRun(runA).toLowerCase()}`}>{outcomeForRun(runA)}</span></div>
               <div>{runA.fixture_only ? "Fixture" : "MapIO"} · {runA.drive_model ?? runA.drive}</div>
-              <div>{formatRunWhen(runA.when)} · {runA.results.length} rows · {runA.secs}s</div>
+              <div>{formatRunWhen(runA.when)} · {runA.results.length} {runA.results.length === 1 ? "row" : "rows"} · {runA.secs}s</div>
             </div>
           )}
           {runAId != null && !runA && <div className="analysis-run-empty" role="status">The selected run is unavailable in saved history.</div>}
@@ -474,8 +505,10 @@ export default function AnalysisView({ onOpenBenchmark }: { onOpenBenchmark?: ()
             {res.ratio != null && <span className="mono">Ratio: {res.ratio.toFixed(3)}×</span>}
             {res.cpu_ms_per_gb != null && <span className="mono">CPU: {res.cpu_ms_per_gb.toFixed(1)} ms/GB</span>}
             {res.vram_ring_mb != null && <span className="mono">VRAM ring: {res.vram_ring_mb} MiB</span>}
-            {res.batch_lat_avg_us != null && (
-              <span className="mono">Per-batch lat: avg {fmtUs(res.batch_lat_avg_us)} · p50 {fmtUs(res.batch_lat_p50_us ?? 0)} · p99 {fmtUs(res.batch_lat_p99_us ?? 0)} · max {fmtUs(res.batch_lat_max_us ?? 0)} (not per-I/O)</span>
+            {(res.batch_lat_avg_us != null || res.batch_lat_p50_us != null || res.batch_lat_p99_us != null || res.batch_lat_max_us != null) && (
+              <span className="mono">
+                Per-batch lat: avg {res.batch_lat_avg_us != null ? fmtUs(res.batch_lat_avg_us) : "–"} · p50 {res.batch_lat_p50_us != null ? fmtUs(res.batch_lat_p50_us) : "–"} · p99 {res.batch_lat_p99_us != null ? fmtUs(res.batch_lat_p99_us) : "–"} · max {res.batch_lat_max_us != null ? fmtUs(res.batch_lat_max_us) : "–"} (not per-I/O)
+              </span>
             )}
             {res.bypassio && <span className="dim">BypassIO: {res.bypassio}</span>}
             <span className="dim">Same request size, same submitted backlog (not QD-equivalent)</span>
@@ -514,6 +547,17 @@ export default function AnalysisView({ onOpenBenchmark }: { onOpenBenchmark?: ()
           </div>
         </div>
 
+        {runA?.cell && <div className="notice" style={{marginBottom:8}}>
+          Group {groupCode(runA.cell.host)} · Device {groupCode(runA.cell.member)}
+          {runB?.cell && <> · Compared with {groupCode(runB.cell.member)}</>}
+        </div>}
+        {windows.length>0 && <details open className="notice" style={{marginBottom:8}}>
+          <summary>Measurement windows · {windows.some(row=>row.issue)?"Check before comparing · deltas hidden":"Reported times align"}</summary>
+          <p>Start gaps and overlap use recorded wall clocks. Check that both computers were synchronized.</p>
+          <div style={{maxHeight:172,overflow:"auto"}} tabIndex={0} role="region" aria-label="Group measurement windows">
+            {windows.map(w=><div key={w.index}>Row {w.index} · {w.gap!=null && <>{w.gap} ms apart · {w.overlap} ms overlap </>}{w.issue}</div>)}
+          </div>
+        </details>}
         {runA && runB && (outcomeForRun(runA) !== "Complete" || outcomeForRun(runB) !== "Complete") && (
           <div className="notice warn" role="alert" style={{ marginBottom: 8 }}>
             <strong>Incomplete comparison:</strong> Run A is <b>{outcomeForRun(runA)}</b> and Run B is <b>{outcomeForRun(runB)}</b>. Overall verdict is suppressed; deltas are shown only for compatible valid measured rows.
@@ -588,70 +632,75 @@ export default function AnalysisView({ onOpenBenchmark }: { onOpenBenchmark?: ()
           ) : view === "time" ? (
             <>
               <div className="dk-sub">
-                {res.name} — Throughput ({resStep >= 1000 ? `${resStep / 1000} s` : `${resStep} ms`} points) &amp; System CPU % · {res.pass_detail?.length ?? res.passes} pass(es)
+                {res.name} — Throughput ({resStep >= 1000 ? `${resStep / 1000} s` : `${resStep} ms`} points) &amp; System CPU % · {res.pass_detail?.length ? res.pass_detail.filter((p) => !p.warmup).length : res.passes} measured pass(es)
               </div>
-              <div className="small dim">Trace and CPU: {latencySource(res)}. Headline speed: {headlineBasis(res)}.</div>
-              <LineChart
-                height={traceH}
-                stepS={resStep / 1000}
-                yfmt={(v) => fmtRate(v)}
-                series={[
-                  { label: "Throughput", color: res.read_pct >= 50 ? readC : writeC, values: resSpeed?.values ?? [] },
-                  ...(resSpeed?.cpu?.length
-                    ? [
-                        {
-                          label: "CPU % (scaled)",
-                          color: accentC,
-                          values: resSpeed.cpu.map((c) => ((c ?? 0) / 100) * resSpeed.values.reduce((m, v) => Math.max(m, v), 1)),
-                        },
-                      ]
-                    : []),
-                ]}
-              />
+              <div className="small dim">Engine: {engineVersionLabel(res, runA.io_engine, runA.app_version)} · Trace and CPU: {latencySource(res)}.{hasResult(res.flags) && ` Headline speed: ${headlineBasis(res)}.`}</div>
+              <ResultTrust r={res} spd={fmtRate} />
+              {!hasResult(res.flags) && <div className="dim">No speed was measured.</div>}
+              {(hasResult(res.flags) || !!resSpeed?.cpu?.length) && (
+                <LineChart
+                  height={traceH}
+                  stepS={resStep / 1000}
+                  yfmt={(v) => fmtRate(v)}
+                  yTitle="Speed"
+                  percentTitle="Processor load"
+                  series={[
+                    ...(hasResult(res.flags) ? [{ label: "Throughput", color: res.read_pct >= 50 ? readC : writeC, values: resSpeed?.values ?? [] }] : []),
+                    ...(resSpeed?.cpu?.length ? [{ label: "Processor load", color: cssVar("--muted", "#94a3b8"), values: resSpeed.cpu.map((c) => c ?? NaN), percent: true }] : []),
+                  ]}
+                />
+              )}
             </>
           ) : view === "passes" ? (
             <>
               <div className="dk-sub">
                 {res.name} — Per-pass speeds ({res.pass_mbps.length} measured{res.warmup_mbps != null ? " + 1 warmup" : ""})
               </div>
-              <BarChart
-                height={230}
-                yfmt={(v) => fmtRate(v)}
-                xTitle="Pass"
-                yTitle="Speed"
-                bars={[
-                  ...(res.warmup_mbps != null ? [{ label: "Warm", a: res.warmup_mbps, tip: `Warmup: ${fmtRate(res.warmup_mbps)}` }] : []),
-                  ...res.pass_mbps.map((v, i) => ({
-                    label: `P${i + 1}`,
-                    a: v,
-                    tip: `Pass ${i + 1}: ${fmtRate(v)}${res.pass_slowest_pct?.[i] != null ? ` (slowest ${res.pass_slowest_pct[i].toFixed(0)}%)` : ""}`,
-                  })),
-                ]}
-                aColor={res.read_pct >= 50 ? readC : writeC}
-              />
+              {hasResult(res.flags) ? (
+                <BarChart
+                  height={230}
+                  yfmt={(v) => fmtRate(v)}
+                  xTitle="Pass"
+                  yTitle="Speed"
+                  bars={[
+                    ...(res.warmup_mbps != null ? [{ label: "Warm", a: res.warmup_mbps, tip: `Warmup: ${fmtRate(res.warmup_mbps)}` }] : []),
+                    ...res.pass_mbps.map((v, i) => ({
+                      label: `P${i + 1}`,
+                      a: v,
+                      tip: `Pass ${i + 1}: ${fmtRate(v)}${res.pass_slowest_pct?.[i] != null ? ` (slowest ${res.pass_slowest_pct[i].toFixed(0)}%)` : ""}`,
+                    })),
+                  ]}
+                  aColor={res.read_pct >= 50 ? readC : writeC}
+                />
+              ) : (
+                <div className="dim">No speed was measured.</div>
+              )}
               <div className="small dim">
-                Headline: {headlineBasis(res)}. {spreadLine(res) || "One measured pass: no spread to show."} {ioCountLine(res)}.
+                Engine: {engineVersionLabel(res, runA.io_engine, runA.app_version)} · Headline: {headlineBasis(res)}. {spreadLine(res) || "One measured pass: no spread to show."} {ioCountLine(res)}.
               </div>
+              <ResultTrust r={res} spd={fmtRate} />
+              <CaptureCoverage row={res} />
             </>
           ) : view === "workers" ? (
             <>
               <div className="dk-sub">
-                {res.name} — Per-worker ops, CPU % &amp; QDs ({res.workers?.length ?? 0} workers)
+                {res.name} — Requests and processor load per worker ({res.workers?.length ?? 0} {res.workers?.length === 1 ? "worker" : "workers"})
               </div>
               {res.workers?.length ? (
                 <BarChart
                   height={230}
-                  yfmt={(v) => fmtNum(v)}
+                  yfmt={fmtCount}
                   xTitle="Worker"
-                  yTitle="Ops / CPU%"
+                  yTitle="Requests"
+                  bPercentTitle="Processor load"
                   bars={res.workers.map((w, i) => ({
                     label: `W${i}`,
                     a: w.ops,
-                    b: w.cpu_pct ?? 0,
-                    tip: `W${i}: ${fmtNum(w.ops)} ops · CPU ${(w.cpu_pct ?? 0).toFixed(1)}% · QD ${(w.qd_device ?? 0).toFixed(1)} · CPUs [${w.cpus.join(",")}]`,
+                    b: w.cpu_pct ?? undefined,
+                    tip: `W${i}: ${fmtNum(w.ops)} requests · processor ${w.cpu_pct == null ? "not measured" : `${w.cpu_pct.toFixed(1)}%`} · QD ${(w.qd_device ?? 0).toFixed(1)} · CPUs [${w.cpus.join(",")}]`,
                   }))}
-                  aColor={readC}
-                  bColor={writeC}
+                  aColor={res.read_pct >= 50 ? readC : writeC}
+                  bColor={cssVar("--muted", "#94a3b8")}
                 />
               ) : (
                 <div className="dim">No per-worker data recorded for this older run.</div>
@@ -660,6 +709,7 @@ export default function AnalysisView({ onOpenBenchmark }: { onOpenBenchmark?: ()
           ) : view === "latency" ? (
             <>
               <div className="dk-sub">{res.name} — Latency Nines &amp; Histogram</div>
+              <ResultTrust r={res} spd={fmtRate} />
               <div className="small dim">
                 Source: {latencySource(res)}{latencyStampLabel(res.lat_stamp) ? ` (${latencyStampLabel(res.lat_stamp)})` : ""}{res.submit_lat_avg_us != null ? `. Intended-time latency (from when each paced request was due); submit-time view: avg ${fmtUs(res.submit_lat_avg_us)}${res.submit_p99_us != null ? `, p99 ${fmtUs(res.submit_p99_us)}` : ""}` : ""}. {ioCountLine(res)}.
                 {res.lat_stddev_us != null && <> Stddev {fmtUs(res.lat_stddev_us)} (sample, fastest pass).</>}
@@ -687,30 +737,34 @@ export default function AnalysisView({ onOpenBenchmark }: { onOpenBenchmark?: ()
                   </table>
                 </details>
               )}
-              <ScatterChart
-                height={220}
-                xlog
-                connect
-                xTitle="Tail percentile (1 / (1 - q))"
-                yTitle="Latency"
-                xfmt={(v) => `${v}x`}
-                yfmt={(v) => fmtUs(v)}
-                dots={[
-                  { q: 0.5, x: 2, y: res.p50_us, color: accentC, label: `p50 ${fmtUs(res.p50_us)}` },
-                  { q: 0.95, x: 20, y: res.p95_us, color: accentC, label: `p95 ${fmtUs(res.p95_us)}` },
-                  { q: 0.99, x: 100, y: res.p99_us, color: readC, label: `p99 ${fmtUs(res.p99_us)}` },
-                  { q: 0.999, x: 1000, y: res.p999_us, color: readC, label: `p99.9 ${fmtUs(res.p999_us)}` },
-                  { q: 0.9999, x: 10000, y: res.p9999_us, color: writeC, label: `p99.99 ${fmtUs(res.p9999_us)}` },
-                  { q: 0.99999, x: 100000, y: res.p99999_us, color: writeC, label: `p99.999 ${fmtUs(res.p99999_us)}` },
-                ]
-                  // Drop the nines this row has too few I/Os for (n >= 10 / (1 - q)); same rule as the results table.
-                  .filter((d) => d.y > 0 && tailValid(res.ops_r + res.ops_w, d.q))
-                  .map(({ q: _q, ...d }) => d)}
-              />
+              {hasResult(res.flags) ? (
+                <ScatterChart
+                  height={220}
+                  xlog
+                  connect
+                  xTitle="Tail percentile (1 / (1 - q))"
+                  yTitle="Latency"
+                  xfmt={(v) => `${v}x`}
+                  yfmt={(v) => fmtUs(v)}
+                  dots={[
+                    { q: 0.5, x: 2, y: res.p50_us, color: accentC, label: `p50 ${fmtUs(res.p50_us)}` },
+                    { q: 0.95, x: 20, y: res.p95_us, color: accentC, label: `p95 ${fmtUs(res.p95_us)}` },
+                    { q: 0.99, x: 100, y: res.p99_us, color: readC, label: `p99 ${fmtUs(res.p99_us)}` },
+                    { q: 0.999, x: 1000, y: res.p999_us, color: readC, label: `p99.9 ${fmtUs(res.p999_us)}` },
+                    { q: 0.9999, x: 10000, y: res.p9999_us, color: writeC, label: `p99.99 ${fmtUs(res.p9999_us)}` },
+                    { q: 0.99999, x: 100000, y: res.p99999_us, color: writeC, label: `p99.999 ${fmtUs(res.p99999_us)}` },
+                  ]
+                    // Drop the nines this row has too few I/Os for (n >= 10 / (1 - q)); same rule as the results table.
+                    .filter((d) => d.y > 0 && tailValid(res.ops_r + res.ops_w, d.q))
+                    .map(({ q: _q, ...d }) => d)}
+                />
+              ) : (
+                <div className="dim">No latency was measured.</div>
+              )}
               {(() => {
                 const ops = res.ops_r + res.ops_w;
                 const dropped = [["p99.9", 0.999], ["p99.99", 0.9999], ["p99.999", 0.99999]].filter(([, q]) => !tailValid(ops, q as number)).map(([n]) => n);
-                return dropped.length ? <div className="small dim">Not shown (too few I/Os, {fmtNum(ops)} here): {dropped.join(", ")}.</div> : null;
+                return dropped.length && hasResult(res.flags) ? <div className="small dim">Not shown (too few I/Os, {fmtNum(ops)} here): {dropped.join(", ")}.</div> : null;
               })()}
               {(() => {
                 // Heatmaps of saved percentiles, never counts: per pass (pass_detail) and per second (lat_per_s).
@@ -741,6 +795,7 @@ export default function AnalysisView({ onOpenBenchmark }: { onOpenBenchmark?: ()
           ) : view === "oio" ? (
             <>
               <div className="dk-sub">{res.name} — Outstanding I/O: Requested vs Device vs Host-held</div>
+              <ResultTrust r={res} spd={fmtRate} />
               <BarChart
                 height={220}
                 yfmt={(v) => v.toFixed(1)}
@@ -791,6 +846,7 @@ export default function AnalysisView({ onOpenBenchmark }: { onOpenBenchmark?: ()
           ) : view === "pts" ? (
             <>
               {runA.pts && <PtsReportView rep={runA.pts} />}
+              <IdleWaits waits={runWaits(runA)} />
               <div className="dk-sub">{runA.pts ? `Measurement Window averages (${runA.pts.metric})` : "IOPS matrix and measured steady-state rounds"}</div>
               {ptsMatrix && (
                 <MatrixView
@@ -844,6 +900,7 @@ export default function AnalysisView({ onOpenBenchmark }: { onOpenBenchmark?: ()
           ) : (
             <>
               <div className="dk-sub">Compare Run A vs Run B</div>
+              {runB && <div className="dim small">Run A engine: {engineUsed(runA)} · Run B engine: {engineUsed(runB)}</div>}
               {!runB ? (
                 <div className="dim">Select Run B above to compare.</div>
               ) : (
@@ -880,6 +937,8 @@ export default function AnalysisView({ onOpenBenchmark }: { onOpenBenchmark?: ()
                               <th>Basis</th>
                               <th>Inside A spread?</th>
                               <th>Validity A / B</th>
+                              <th>Engine (A / B)</th>
+                              <th>Why flagged</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -892,20 +951,22 @@ export default function AnalysisView({ onOpenBenchmark }: { onOpenBenchmark?: ()
                                   <td>{fmtRate(row.aMbps)}</td>
                                   <td>{fmtRate(row.bMbps)}</td>
                                   <td style={{ color: !d || deltaWithinNoise(d.pct, noise) ? mutedC : d.pct > 0 ? readC : writeC }}>
-                                    {d ? `${d.pct >= 0 ? "+" : ""}${d.pct.toFixed(2)}%` : "n/a"}
+                                    {d ? (row.isTie ? "+0.00% (tie)" : `${d.pct >= 0 ? "+" : ""}${d.pct.toFixed(2)}%`) : "n/a"}
                                   </td>
                                   <td>{d ? `${d.basis}${noise == null ? " · pass CV unknown (one pass)" : ` · pass CV ±${noise.toFixed(1)}%`}` : "not comparable"}</td>
                                   <td>{row.inside == null ? "one pass: unknown" : row.inside ? "yes" : "no"}</td>
                                   <td>
                                     {badge(row.verdictA, row.flagsA)} {badge(row.verdictB, row.flagsB)}
                                   </td>
+                                  <td>{row.engineA} / {row.engineB}</td>
+                                  <td className="small" style={{ whiteSpace: "normal", minWidth: 240, textAlign: "left" }}>{row.flagReasons.length ? row.flagReasons.join(" ") : "No issues flagged"}</td>
                                 </tr>
                               );
                             })}
                           </tbody>
                         </table>
                         {unpaired > 0 && <div className="small dim">{unpaired} test(s) of Run A have no test with the same definition in Run B and are not listed.</div>}
-                        <CompareExtras a={runA.results} b={runB.results} diffs={diffs} pairs={pairs} pairIndex={testIdx} />
+                        {comparisonDeltaVisible && <CompareExtras a={runA.results} b={runB.results} diffs={diffs} pairs={pairs} pairIndex={testIdx} />}
                       </>
                     );
                   })()}

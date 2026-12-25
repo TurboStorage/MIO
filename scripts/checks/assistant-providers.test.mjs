@@ -57,8 +57,8 @@ test("an incomplete GGUF setup does not hide a usable detected provider", () => 
 
 test("a saved projector selection is recovered to a real local provider", () => {
   const chosen = chooseAssistantProvider(
-    { ...defaultAssistantSettings, executable: "C:/llama/llama-server.exe", model: "E:/models/mmproj-Gemma-4-12B-Heretic.gguf" },
-    { models: [localModel("mmproj-Gemma-4-12B-Heretic.gguf")], runtimes: [localRuntime("C:/llama/llama-server.exe")] },
+    { ...defaultAssistantSettings, executable: "C:/llama/llama-server.exe", model: "E:/models/mmproj-Gemma-4-12B.gguf" },
+    { models: [localModel("mmproj-Gemma-4-12B.gguf")], runtimes: [localRuntime("C:/llama/llama-server.exe")] },
     [provider("ollama", true, ["qwen3.8:27b"])],
   );
   assert.equal(chosen.provider, "ollama");
@@ -160,7 +160,8 @@ test("provider settings show discovery status and model choices without asking u
   assert.match(ui, /discoveryCanApplyDraft/);
   assert.match(ui, /saveCanClearDraftDirty\(saveRevision, draftRevision\.current\)/);
   assert.match(ui, /discoverModels\(modelDirectory\)\.then\(\(found\) => \{ setModels\(found\); markDraftDirty\(\); setSettingsDraft/);
-  assert.match(ui, /downloadModel\(\)\.then\(\(path\) => \{ markDraftDirty\(\); setSettingsDraft/);
+  assert.match(ui, /assistantApi\.downloadModel\(/);
+  assert.match(ui, /markDraftDirty\(\);\s*setSettingsDraft/);
   assert.match(ui, /!detached && canApply && setup\.autoConfigured/);
   assert.match(ui, /!settingsLoaded/);
   assert.match(context, /saved\.status === "fulfilled"\) \{ setSettings\(saved\.value\); setSettingsLoaded\(true\); \}/);
@@ -174,7 +175,7 @@ test("provider settings show discovery status and model choices without asking u
   assert.match(ui, /LM Studio/);
   assert.match(store, /serde\(default = "default_provider"\)/);
   assert.match(store, /fn default_provider\(\) -> String \{ "llama_cpp"\.into\(\) \}/);
-  assert.doesNotMatch(ui, /Provider endpoint|Server URL|Base URL/i);
+  assert.doesNotMatch(ui, /Provider endpoint|Server URL/i);
 });
 
 test("Cell mascot keeps the Eyes on Flash brand colors across MapIO themes", async () => {

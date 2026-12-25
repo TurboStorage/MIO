@@ -357,7 +357,7 @@ pub fn start(tx: Sender<RawEv>, counters: Arc<Counters>, procs: ProcMap) -> Resu
     let disk = match crate::disk::start(names) {
         Ok(d) => Some(d),
         Err(e) => {
-            if let Some(p) = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(crate::APP_ID).join("resolver.log")) {
+            if let Some(p) = std::env::var_os("LOCALAPPDATA").map(|_| crate::bench::profile_guard::data_dir().join("resolver.log")) {
                 use std::io::Write;
                 if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
                     let _ = writeln!(f, "{} disk session failed: {}", now_ms(), e);
@@ -388,7 +388,7 @@ fn spawn_resolver(s: Arc<Shared>) {
         };
         // resolver.log in the data folder: how many already-open files got named, and how many reads /
         // writes were held, named later, or gave up (so "Unresolved" can be checked on the real PC).
-        let log_path = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(crate::APP_ID).join("resolver.log"));
+        let log_path = std::env::var_os("LOCALAPPDATA").map(|_| crate::bench::profile_guard::data_dir().join("resolver.log"));
         let log = |line: String| {
             if let Some(p) = &log_path {
                 use std::io::Write;

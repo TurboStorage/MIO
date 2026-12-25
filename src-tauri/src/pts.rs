@@ -163,6 +163,11 @@ pub enum PtsClass {
 
 #[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 pub struct PtsPlan {
+    #[serde(default)]
+    pub report_fields: std::collections::BTreeMap<String, String>,
+    /// Refuse known departures before the purge. Report runtime departures separately.
+    #[serde(default)]
+    pub strict: bool,
     pub test: PtsTest,
     #[serde(default)]
     pub class: PtsClass,
@@ -566,6 +571,8 @@ pub fn latency_confidence(plan: &PtsPlan, target_bytes: u64) -> TestSpec {
 /// One logged point of a time series: the test clock when the step ended, and the step's numbers.
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
 pub struct TimeSample {
+    #[serde(default)]
+    pub sys_cpu_pct: Option<f64>,
     pub elapsed_s: u64,
     pub iops: f64,
     /// Bytes per second (the name says MB/s; kept for saved-run compatibility).
@@ -687,8 +694,17 @@ fn run_wsat(plan: &PtsPlan, timing: &WsatTiming, user_capacity: u64, c: &Cell, r
     Ok(())
 }
 
+fn check_cpu_samples(rep: &mut PtsReport, clause: &str) {
+    let missing = rep.series.iter().filter(|s| !s.name.contains("histogram capture"))
+        .flat_map(|s| &s.samples).filter(|p| p.sys_cpu_pct.is_none()).count()
+        + rep.rounds.iter().flatten().filter(|c| c.sys_cpu_pct.is_none()).count();
+    if missing > 0 {
+        rep.deviations.push(format!("{clause}: SYS_CPU missing for {missing} minute(s) or sweep cells"));
+    }
+}
+
 fn sample(clock: u64, r: &TestResult) -> TimeSample {
-    TimeSample { elapsed_s: clock, iops: r.iops, mb_s: r.mbps, avg_latency_us: r.lat_avg_us, max_latency_us: r.max_us }
+    TimeSample { sys_cpu_pct: mean_cpu(&r.sys_cpu_pct), elapsed_s: clock, iops: r.iops, mb_s: r.mbps, avg_latency_us: r.lat_avg_us, max_latency_us: r.max_us }
 }
 
 fn push_sample(series: &mut Vec<Series>, name: &str, s: TimeSample) {
@@ -933,6 +949,12 @@ pub struct PtsIopsMarker {
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
 pub struct PtsReport {
+    #[serde(default)]
+    pub report_fields: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub strict: bool,
+    #[serde(default)]
+    pub sweep_cache_disabled: bool,
     pub standard: String,
     pub test: String,
     pub class: String,
@@ -1393,10 +1415,10 @@ fn validate_planned(plan: &PtsPlan, rows: &[Cell], pre: Option<&TestSpec>, user_
                     out.push("14.2 step 2.2: the sweep needs one block size".into());
                 }
             }
-            // 2.1.1 sets the write cache enabled for PTS-C pre-conditioning, 3.1.1 disables it for the sweep. The engine
-            // keeps the class's cache state for the whole run (runner.rs), so a PTS-C DIRTH runs its sweep cache-enabled.
+            // Strict Client DIRTH performs the transition at the phase boundary.
+            // Other runs retain the initial cache state.
             if plan.class == PtsClass::Client {
-                out.push("14.3 3.1.1: the sweep runs with the volatile write cache disabled; PTS-C pre-conditioning enables it (14.3 2.1.1), and this run keeps it enabled, since the engine does not change the cache state mid-test".into());
+                if !plan.strict { out.push("14.3 3.1.1: the sweep runs with the volatile write cache disabled; PTS-C pre-conditioning enables it (14.3 2.1.1), and this run keeps it enabled, since strict mode was not selected".into()); }
             }
         }
         _ => {}
@@ -1656,7 +1678,7 @@ fn execute_cbw(plan: &PtsPlan, user_capacity: u64, target_bytes: u64, logical_se
     let rows = cbw_rows(plan, target_bytes, &CBW_MIX, logical_sector);
     let pre = wipc(plan, user_capacity, target_bytes);
     rep.deviations.extend(validate_pts_plan(plan, &rows, pre.as_ref(), user_capacity, target_bytes));
-    rep.deviations.push("13.2 3.2.1 and 4.2.2: system CPU (SYS_CPU) is recorded for the sweep cells only, not for the pre-conditioning or pre-write minutes".into());
+    // Check the actual SYS_CPU capture after running the timed phases.
     if let Some(w) = pre {
         let r = run(Step::Wipc(&w))?;
         rep.wipc_bytes_written = r.bytes_w;
@@ -1667,6 +1689,7 @@ fn execute_cbw(plan: &PtsPlan, user_capacity: u64, target_bytes: u64, logical_se
     }
     let mut clock = 0u64;
     run_cbw(plan, &CBW_SPEC, user_capacity, target_bytes, logical_sector, &mut clock, &mut rep, &mut run)?;
+    check_cpu_samples(&mut rep, "13.2");
     rep.compliant = rep.deviations.is_empty();
     Ok(rep)
 }
@@ -1750,6 +1773,10 @@ fn run_dirth(plan: &PtsPlan, timing: &CbwTiming, user_capacity: u64, target_byte
         }
     }
     rep.tracked.push(pc_track);
+    if plan.strict && plan.class == PtsClass::Client {
+        run(Step::DisableSweepCache)?;
+        rep.sweep_cache_disabled = true;
+    }
     // 3: the sweep. The tracking cell is TC32 QD32 at the access pattern (3.3.3). Each inter-round pre-write runs the access
     // pattern at TC32 QD32 (3.2.1), 1-minute samples.
     let sweep = dirth_rows(plan, target_bytes, bs, read);
@@ -1808,7 +1835,7 @@ fn execute_dirth(plan: &PtsPlan, user_capacity: u64, target_bytes: u64, logical_
     let rows = dirth_rows(plan, target_bytes, bs, read);
     let pre = wipc(plan, user_capacity, target_bytes);
     rep.deviations.extend(validate_pts_plan(plan, &rows, pre.as_ref(), user_capacity, target_bytes));
-    rep.deviations.push("14.3 3.2.2 and 3.3.3: system CPU (SYS_CPU) is recorded for the sweep cells only, not for the pre-conditioning or pre-write minutes".into());
+    // Check the actual SYS_CPU capture after running the timed phases.
     if let Some(w) = pre {
         let r = run(Step::Wipc(&w))?;
         rep.wipc_bytes_written = r.bytes_w;
@@ -1819,12 +1846,15 @@ fn execute_dirth(plan: &PtsPlan, user_capacity: u64, target_bytes: u64, logical_
     }
     let mut clock = 0u64;
     run_dirth(plan, &DIRTH_SPEC, user_capacity, target_bytes, &mut clock, &mut rep, &mut run)?;
+    check_cpu_samples(&mut rep, "14.3");
     rep.compliant = rep.deviations.is_empty();
     Ok(rep)
 }
 
 /// What `execute` asks the engine to run.
 pub enum Step<'a> {
+    /// PTS-C DIRTH 14.3 3.1.1. The caller verifies the disabled state or aborts.
+    DisableSweepCache,
     Wipc(&'a TestSpec),
     Cell { round: u32, spec: &'a TestSpec },
     Confidence(&'a TestSpec),
@@ -1840,6 +1870,8 @@ pub enum Step<'a> {
 pub fn execute(plan: &PtsPlan, user_capacity: u64, target_bytes: u64, logical_sector: u64, mut run: impl FnMut(Step) -> Result<TestResult, String>) -> Result<PtsReport, String> {
     let (qd, tc) = plan.qd_tc();
     let mut rep = PtsReport {
+        strict: plan.strict,
+        report_fields: plan.report_fields.clone(),
         standard: STANDARD.into(),
         test: plan.title().into(),
         class: match plan.class { PtsClass::Enterprise => "PTS-E", PtsClass::Client => "PTS-C" }.into(),
@@ -1958,7 +1990,7 @@ mod tests {
     use super::*;
 
     fn plan(test: PtsTest) -> PtsPlan {
-        PtsPlan { test, class: PtsClass::Enterprise, qd: None, threads: None, continue_past_max: false, cell_secs: None, active_range_gib: None, lba_format: None, wipc_cap_secs: None, wsat_max_hours: None, access_bs: None, access_read_pct: None }
+        PtsPlan { strict: false, report_fields: Default::default(), test, class: PtsClass::Enterprise, qd: None, threads: None, continue_past_max: false, cell_secs: None, active_range_gib: None, lba_format: None, wipc_cap_secs: None, wsat_max_hours: None, access_bs: None, access_read_pct: None }
     }
 
     #[test]
@@ -2996,7 +3028,12 @@ mod tests {
         assert!(rep.pts_histograms[0].name.starts_with("MaxIOPS") && rep.pts_histograms[0].name.contains("MRT"));
         assert_eq!(rep.pts_histograms[0].bins.iter().map(|b| b.count).sum::<u64>(), 7);
         assert_eq!(rep.rounds[0][0].sys_cpu_pct, Some(15.0), "the cell's CPU is the mean of its measured samples");
-        assert!(rep.deviations.iter().any(|d| d.contains("pre-write minutes")), "the CPU gap is named");
+        assert!(rep.series.iter().flat_map(|s| &s.samples).all(|m| m.sys_cpu_pct == Some(15.0)));
+        assert!(!rep.deviations.iter().any(|d| d.contains("SYS_CPU")));
+        let mut missing = rep.clone();
+        missing.series[0].samples[0].sys_cpu_pct = None;
+        check_cpu_samples(&mut missing, "13.2");
+        assert!(missing.deviations.iter().any(|d| d.contains("SYS_CPU missing")));
         assert_eq!(rep.logical_sector, 512);
     }
 
@@ -3025,6 +3062,30 @@ mod tests {
             }
         })
         .expect("the DIRTH run completes")
+    }
+
+    #[test]
+    fn strict_client_dirth_switches_once_before_sweep() {
+        let p = PtsPlan { strict: true, class: PtsClass::Client, ..plan(PtsTest::Dirth) };
+        assert!(check_plan(&p, CAP, 512).is_empty());
+        let mut switched = false;
+        let mut conditioned = false;
+        let report = execute(&p, CAP, CAP, 512, |step| match step {
+            Step::Wipc(spec) => Ok(TestResult { bytes_w: 2 * CAP, ..cbw_result(spec) }),
+            Step::Timed { spec, label } => {
+                if label.contains("pre-conditioning") { assert!(!switched); conditioned = true; }
+                else { assert!(switched); }
+                Ok(cbw_result(spec))
+            }
+            Step::DisableSweepCache => {
+                assert!(conditioned && !switched);
+                switched = true;
+                Ok(TestResult::default())
+            }
+            Step::Cell { spec, .. } => { assert!(switched); Ok(cbw_result(spec)) }
+            _ => Err("unexpected step".into()),
+        }).unwrap();
+        assert!(report.sweep_cache_disabled && report.strict);
     }
 
     #[test]

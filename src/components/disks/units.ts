@@ -6,4 +6,6 @@ export function fmtUs(us: number): string {
   return `${(us / 1e6).toFixed(2)} s`;
 }
 export const fmtNum = (n: number) => (n >= 10000 ? `${(n / 1000).toFixed(1)}k` : n >= 100 ? Math.round(n).toString() : n.toFixed(n >= 10 ? 0 : 1));
+/** A number of things: small counts stay whole numbers. */
+export const fmtCount = (n: number) => (n < 10 && Number.isInteger(n) ? String(n) : fmtNum(n));
 export const fmtSize = (b: number) => (b <= 0 ? "–" : b < 1024 ? `${Math.round(b)} B` : b < 1048576 ? `${(b / 1024).toFixed(b < 10240 ? 1 : 0)} KB` : `${(b / 1048576).toFixed(1)} MB`);

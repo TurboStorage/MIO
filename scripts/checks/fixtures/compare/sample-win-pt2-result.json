@@ -616,10 +616,10 @@
         "unstable_pct": -0.0,
         "notes": []
       },
-      "temp_c_start": 28.850000000000023,
-      "temp_c_end": 30.850000000000023,
+      "temp_c_start": 31.850000000000023,
+      "temp_c_end": 33.85000000000002,
       "thermal_start": {
-        "temp_k": 302,
+        "temp_k": 305,
         "warn_temp_k": 343,
         "crit_temp_k": 383,
         "critical_warning": 0,
@@ -633,7 +633,7 @@
         "link_below_capable": false
       },
       "thermal_end": {
-        "temp_k": 304,
+        "temp_k": 307,
         "warn_temp_k": 343,
         "crit_temp_k": 383,
         "critical_warning": 0,
@@ -2291,10 +2291,10 @@
         "unstable_pct": -0.0,
         "notes": []
       },
-      "temp_c_start": 31.850000000000023,
-      "temp_c_end": 32.85000000000002,
+      "temp_c_start": 34.85000000000002,
+      "temp_c_end": 35.85000000000002,
       "thermal_start": {
-        "temp_k": 305,
+        "temp_k": 308,
         "warn_temp_k": 343,
         "crit_temp_k": 383,
         "critical_warning": 0,
@@ -2308,7 +2308,7 @@
         "link_below_capable": false
       },
       "thermal_end": {
-        "temp_k": 306,
+        "temp_k": 309,
         "warn_temp_k": 343,
         "crit_temp_k": 383,
         "critical_warning": 0,
@@ -4136,10 +4136,10 @@
         "unstable_pct": -0.0,
         "notes": []
       },
-      "temp_c_start": 33.85000000000002,
-      "temp_c_end": 34.85000000000002,
+      "temp_c_start": 36.85000000000002,
+      "temp_c_end": 37.85000000000002,
       "thermal_start": {
-        "temp_k": 307,
+        "temp_k": 310,
         "warn_temp_k": 343,
         "crit_temp_k": 383,
         "critical_warning": 0,
@@ -4153,7 +4153,7 @@
         "link_below_capable": false
       },
       "thermal_end": {
-        "temp_k": 308,
+        "temp_k": 311,
         "warn_temp_k": 343,
         "crit_temp_k": 383,
         "critical_warning": 0,

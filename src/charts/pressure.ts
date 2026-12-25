@@ -1,5 +1,5 @@
 import type { BenchResult } from "../types";
-import { tailValid } from "../benchValidity";
+import { hasResult, tailValid } from "../benchValidity";
 
 export interface PressureMetrics {
   offered_iops?: number | null;
@@ -198,7 +198,7 @@ const finite = (n: number | null | undefined): number | null => typeof n === "nu
 
 /** Uses offered IOPS for paced rows, and achieved IOPS for uncapped sweeps. */
 export function latencyPressurePoints(results: BenchResult[]): PressurePoint[] {
-  const points = results.filter((result) => !result.pre).flatMap((row) => {
+  const points = results.filter((result) => !result.pre && hasResult(result.flags)).flatMap((row) => {
     const result = row as PressureResult;
     const measuredPasses = ((result.pass_detail ?? []) as unknown as PressurePass[]).filter((pass) => !pass.warmup);
     const passRows = measuredPasses.filter((pass) => pass.pressure);

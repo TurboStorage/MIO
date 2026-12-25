@@ -27,12 +27,9 @@ use std::time::Duration;
 /// Readback attempts while the kernel reports the new block size, one second apart.
 pub(crate) const SETTLE_ATTEMPTS: u32 = 30;
 
-/// Why a Sanitize is not sent under a namespace hold: a Sanitize acts on the whole controller and needs an exclusive open on
-/// every namespace, and the run holds one.
-pub(crate) const SANITIZE_REFUSAL: &str = "Refused on Linux: Sanitize is not supported on this path. A Sanitize acts on the whole controller and needs an exclusive hold on every namespace, and this run holds one namespace. Nothing was sent and the run stops. (Known parity gap: see docs/FORMAT-HOLD-MARKERS.md.)";
-
-/// Why a Format is not sent when the run does not hold the namespace exclusively.
-pub(crate) const NOT_HELD_REFUSAL: &str = "Refused: this run does not hold the namespace exclusively, so no Format is sent; nothing was sent.";
+/// Why no erase is sent when the run does not hold the namespace exclusively. A Sanitize acts on the whole controller: its gate
+/// allows one namespace only, so holding that one covers the drive.
+pub(crate) const NOT_HELD_REFUSAL: &str = "Refused: this run does not hold the namespace exclusively, so no erase is sent; nothing was sent.";
 
 /// The record of a hold this call wrote: the marker's serial, writer and start time. A clear removes the marker only when it
 /// still carries these values, so a marker written by another process or an earlier run is never removed here.
@@ -118,9 +115,7 @@ where
     D: FormatHoldDevice + ?Sized,
     E: HoldNote,
 {
-    if initial.is_sanitize() {
-        return Err(fail(SANITIZE_REFUSAL.into()));
-    }
+    let what = if initial.is_sanitize() { "Sanitize" } else { "secure erase" };
     if !dev.is_held() {
         return Err(fail(NOT_HELD_REFUSAL.into()));
     }
@@ -132,11 +127,11 @@ where
     }
     let before = match dev.block_bytes() {
         Ok(b) => b,
-        Err(why) => return Err(fail(format!("Refused: the sector size could not be read before the Format ({why}); nothing was sent."))),
+        Err(why) => return Err(fail(format!("Refused: the sector size could not be read before the {what} ({why}); nothing was sent."))),
     };
     let token = match dev.record_hold(initial, want.as_ref()) {
         Ok(t) => t,
-        Err(why) => return Err(fail(format!("The hold could not be recorded before the Format ({why}); nothing was sent."))),
+        Err(why) => return Err(fail(format!("The hold could not be recorded before the {what} ({why}); nothing was sent."))),
     };
     let gate = || dev.pre_send_check();
     match f(&gate) {
@@ -151,11 +146,16 @@ where
             }
             Err(e)
         }
+        Err(e) if initial.is_sanitize() => {
+            // The drive may still be at it, and then it refuses reads: the hold stays and nothing more is asked of it here.
+            dev.refuse_writes("the Sanitize may have been sent and is not proven");
+            Err(e)
+        }
         Err(e) => {
             // A Format may have reached the drive. The hold stays whatever the readback says (the same as the Windows hold on
             // every sent error); a readback that does not match also refuses raw writes.
             if let Err(why) = verify_after_send(dev, before, want.as_ref()) {
-                dev.refuse_writes(&format!("the Format may have been sent and its readback did not verify ({why})"));
+                dev.refuse_writes(&format!("the secure erase may have been sent and its readback did not verify ({why})"));
             }
             Err(e)
         }
@@ -166,28 +166,21 @@ where
                     Ok(()) => Ok(t),
                     Err(why) => {
                         dev.refuse_writes(&format!("its hold could not be cleared ({why})"));
-                        Err(sent_fail(format!("The Format was sent and read back, but its hold could not be cleared ({why}). Raw writes are refused.")))
+                        Err(sent_fail(format!("The {what} was sent and read back, but its hold could not be cleared ({why}). Raw writes are refused.")))
                     }
                 },
                 Err(why) => {
-                    dev.refuse_writes(&format!("the Format was sent and its readback did not verify ({why})"));
-                    Err(sent_fail(format!("The Format was sent, but its readback did not verify ({why}). The drive's state is not verified: the namespace stays held and raw writes are refused.")))
+                    dev.refuse_writes(&format!("the {what} was sent and its readback did not verify ({why})"));
+                    Err(sent_fail(format!("The {what} was sent, but its readback did not verify ({why}). The drive's state is not verified: the namespace stays held and raw writes are refused.")))
                 }
             }
         }
     }
 }
 
-/// Whether a send is refused before the device is touched: a Sanitize never runs under a namespace hold, and a Format is sent
-/// only under one.
-pub(crate) fn send_refusal(is_sanitize: bool, run_holds_disk: bool) -> Option<String> {
-    if is_sanitize {
-        return Some(SANITIZE_REFUSAL.into());
-    }
-    if !run_holds_disk {
-        return Some(NOT_HELD_REFUSAL.into());
-    }
-    None
+/// Whether a send is refused before the device is touched: an erase is sent only under a hold.
+pub(crate) fn send_refusal(run_holds_disk: bool) -> Option<String> {
+    (!run_holds_disk).then(|| NOT_HELD_REFUSAL.into())
 }
 
 /// The post-purge check a drive profile runs inside the hold: the size and the serial the namespace reports after the Format must
@@ -256,25 +249,48 @@ pub(crate) struct RecoveryFacts<'a> {
     pub capacity: u64,
 }
 
+/// What the user does with a disk whose marker MapIO does not clear on its own.
+pub(crate) fn verify_advice(serial: &str) -> String {
+    format!("Run MapIO's check: the Verify button in MapIO's Drives view (or `mapio-bench format-check --serial {serial}`).")
+}
+
+/// The decision behind the user's Verify on a held namespace: the marker's drive and namespace, and a sane size. After a Format
+/// that recorded what it asked for, the drive has to show it. The Sanitize log is judged apart (`sanitize::after_hold`).
+pub(crate) fn verify_outcome(marker: &Marker, facts: &RecoveryFacts<'_>) -> Result<(), String> {
+    if !matches!(marker.hold.as_deref(), Some("format" | "sanitize")) {
+        return Err(format!("Refused: the marker for {} is kept: it cannot be read, so what was sent is unknown. It needs the manual step in docs/FORMAT-HOLD-MARKERS.md.", marker.serial));
+    }
+    same_namespace(marker, facts)?;
+    marker_clear_decision(marker, facts.identify, facts.block_bytes, facts.capacity)
+}
+
 /// The stale-marker recovery decision. Only a Format marker whose writer is gone, that recorded the LBA format it asked for and
 /// the namespace it held, and whose read-only facts match, may be cleared. Every other marker stays: a Format marker with no
-/// recorded `want` cannot be proven, so it needs the manual step in docs/FORMAT-HOLD-MARKERS.md.
+/// recorded `want` cannot be proven, so it waits for the user's Verify.
 pub(crate) fn recovery_outcome(marker: &Marker, writer_gone: bool, facts: &RecoveryFacts<'_>) -> Result<(), String> {
     if !writer_gone {
         return Err(format!("Refused: the marker for {} is kept: the run that wrote it may still be running.", marker.serial));
     }
     if marker.hold.as_deref() != Some("format") {
         return Err(format!(
-            "Refused: the marker for {} is kept: it is not a Format hold (a Sanitize or unknown hold is never cleared automatically).",
-            marker.serial
+            "Refused: the marker for {} is kept: it is not a secure erase hold (a Sanitize or unknown hold is never cleared automatically). {}",
+            marker.serial,
+            verify_advice(&marker.serial)
         ));
     }
     if marker.want.is_none() {
         return Err(format!(
-            "Refused: the marker for {} is kept: a Format may have been sent and nothing could prove its state, because no LBA format was recorded. Clearing it needs the manual step in docs/FORMAT-HOLD-MARKERS.md.",
-            marker.serial
+            "Refused: the marker for {} is kept: a secure erase may have been sent and nothing could prove its state, because no LBA format was recorded. {}",
+            marker.serial,
+            verify_advice(&marker.serial)
         ));
     }
+    same_namespace(marker, facts)?;
+    marker_clear_decision(marker, facts.identify, facts.block_bytes, facts.capacity)
+}
+
+/// The held namespace is the marker's, and its size in blocks is the capacity the device reports.
+fn same_namespace(marker: &Marker, facts: &RecoveryFacts<'_>) -> Result<(), String> {
     if marker.nsid != Some(facts.held_nsid) {
         return Err(format!(
             "Refused: the marker for {} is kept: it was recorded for namespace {}, not the held namespace {}.",
@@ -289,7 +305,7 @@ pub(crate) fn recovery_outcome(marker: &Marker, writer_gone: bool, facts: &Recov
             marker.serial, facts.nsze, facts.block_bytes, facts.capacity
         ));
     }
-    marker_clear_decision(marker, facts.identify, facts.block_bytes, facts.capacity)
+    Ok(())
 }
 
 /// The readback after a send, in the order the drive state settles: the controller rescan, the wait for the new block size, the
@@ -334,13 +350,13 @@ where
             return Err(format!("the data size is {data_bytes} bytes, not the {} asked for", w.bytes));
         }
         if norm(&w.ident) != norm(&serial) {
-            return Err(format!("the Identify serial {serial} is not the one recorded before the Format"));
+            return Err(format!("the Identify serial {serial} is not the one recorded before the secure erase"));
         }
     }
-    dev.post_send_audit().map_err(|why| format!("the audit after the Format failed: {why}"))?;
+    dev.post_send_audit().map_err(|why| format!("the audit after the secure erase failed: {why}"))?;
     // The signature check is part of the readback, not a caller's option: a signature that survives the Format fails it.
-    match dev.post_send_signature().map_err(|why| format!("the signature read after the Format failed: {why}"))? {
-        Some(sig) => Err(format!("a {sig} is still on the disk after the Format")),
+    match dev.post_send_signature().map_err(|why| format!("the signature read after the secure erase failed: {why}"))? {
+        Some(sig) => Err(format!("a {sig} is still on the disk after the secure erase")),
         None => Ok(()),
     }
 }
@@ -359,6 +375,7 @@ pub(crate) fn hold_marker(serial: &str, model: &str, hold: HoldReason, want: Opt
         serial_hash: super::offline::serial_hash(serial),
         hold: Some(if hold.is_sanitize() { "sanitize" } else { "format" }.to_string()),
         want: want.cloned(),
+        sanitize: None,
         nsid: None,
         boot_id: String::new(),
         proc_start: 0,
@@ -648,11 +665,35 @@ mod tests {
     }
 
     #[test]
-    fn a_sanitize_is_refused_before_anything_else() {
-        let dev = Fake::new();
-        let e = run_format_hold(&dev, HoldReason::SanitizeUnverified, None, |_gate| -> Result<(), String> { panic!("a Sanitize must not run") }, |_: &String| false, |m: String| m, |m: String| m, |_: &()| Ok(())).unwrap_err();
-        assert_eq!(e, SANITIZE_REFUSAL);
-        assert!(dev.log.borrow().is_empty(), "no check, no hold, no send");
+    fn a_sanitize_runs_under_the_same_hold_and_needs_it() {
+        let same_size = || Fake { before: Fake::new().after, ..Fake::new() };
+        let run = |dev: &Fake, end: Result<(), String>| run_format_hold(dev, HoldReason::SanitizeUnverified, None, |gate| { gate()?; dev.sent.set(true); end }, |_: &String| true, |m: String| m, |m: String| m, |_: &()| Ok(()));
+        let dev = same_size();
+        run(&dev, Ok(())).unwrap();
+        assert!(dev.disk_marker.borrow().is_none(), "a proven erase clears its marker");
+        // not proven: the marker stays, writes are refused, and the drive is asked nothing more
+        let dev = same_size();
+        assert_eq!(run(&dev, Err("the erase is stuck".into())).unwrap_err(), "the erase is stuck");
+        assert!(dev.disk_marker.borrow().is_some());
+        assert!(!dev.log.borrow().iter().any(|l| l == "rescan" || l == "clear"), "{:?}", dev.log.borrow());
+        assert_eq!(dev.refused.borrow().len(), 1, "raw writes are refused");
+        let dev = Fake { held: false, ..same_size() };
+        assert_eq!(run(&dev, Ok(())).unwrap_err(), NOT_HELD_REFUSAL);
+        assert!(!dev.sent.get());
+    }
+
+    #[test]
+    fn the_users_verify_takes_a_sanitize_or_a_format_without_a_want_but_never_another_drive() {
+        let facts = |id: (&'static str, u8, u32), nsid| RecoveryFacts { held_nsid: nsid, identify: id, nsze: 1000, block_bytes: 512, capacity: 512_000 };
+        for hold in [HoldReason::SanitizeUnverified, HoldReason::FormatUnverified] {
+            let mut m = hold_marker("S-1", "Test", hold, None, 1, 1);
+            m.nsid = Some(1);
+            assert!(verify_outcome(&m, &facts(("S-1", 0, 512), 1)).is_ok());
+            assert!(verify_outcome(&m, &facts(("S-2", 0, 512), 1)).is_err(), "another drive");
+            assert!(verify_outcome(&m, &facts(("S-1", 0, 512), 2)).is_err(), "another namespace");
+            m.hold = Some("unknown".into());
+            assert!(verify_outcome(&m, &facts(("S-1", 0, 512), 1)).is_err(), "a marker that cannot be read");
+        }
     }
 
     #[test]
@@ -678,13 +719,13 @@ mod tests {
             },
             |_: &PurgeError| false,
             |m: String| PurgeError { msg: m, format_sent: false, sanitize: false },
-            |m: String| PurgeError { msg: format!("A Format was sent: {m}"), format_sent: true, sanitize: false },
+            |m: String| PurgeError { msg: format!("A secure erase was sent: {m}"), format_sent: true, sanitize: false },
             |_: &()| Ok(()),
         )
         .unwrap_err();
         assert!(e.format_sent, "the send reached the drive, so the caller must not print the purge as done");
         assert!(!crate::purge::purge_failure_continues(&e), "a sent error never lets a run continue unpurged");
-        assert!(e.msg.starts_with("A Format was sent:") && e.msg.contains("LBA format is 0"), "{}", e.msg);
+        assert!(e.msg.starts_with("A secure erase was sent:") && e.msg.contains("LBA format is 0"), "{}", e.msg);
         assert_eq!(*dev.hold.borrow(), Some(HoldReason::FormatUnverified), "the hold is kept");
     }
 
@@ -810,7 +851,7 @@ mod tests {
         let mut dev = Fake::new();
         dev.audit_result = Err("Refused: nvme1n1 is mounted.".into());
         let e = go(&dev, want_lba1(), Ok(()), false).unwrap_err();
-        assert!(e.starts_with("SENT:") && e.contains("the audit after the Format failed"), "{e}");
+        assert!(e.starts_with("SENT:") && e.contains("the audit after the secure erase failed"), "{e}");
         assert_eq!(*dev.hold.borrow(), Some(HoldReason::FormatUnverified));
     }
 
@@ -876,11 +917,9 @@ mod tests {
     }
 
     #[test]
-    fn a_send_is_refused_for_a_sanitize_and_for_a_format_without_a_hold() {
-        assert_eq!(send_refusal(true, true).as_deref(), Some(SANITIZE_REFUSAL), "a Sanitize is refused even under a hold");
-        assert_eq!(send_refusal(true, false).as_deref(), Some(SANITIZE_REFUSAL));
-        assert_eq!(send_refusal(false, false).as_deref(), Some(NOT_HELD_REFUSAL), "a Format with no hold is refused");
-        assert_eq!(send_refusal(false, true), None, "a Format under the hold goes on");
+    fn an_erase_is_sent_only_under_a_hold() {
+        assert_eq!(send_refusal(false).as_deref(), Some(NOT_HELD_REFUSAL));
+        assert_eq!(send_refusal(true), None);
     }
 
     #[test]
@@ -977,7 +1016,7 @@ mod tests {
         let mut m = hold_marker("S-1", "Test E18", HoldReason::FormatUnverified, None, 1, 1);
         m.nsid = Some(1);
         let e = recovery_outcome(&m, true, &RecoveryFacts { held_nsid: 1, identify: ("S-1", 1, 512), nsze: 1000, block_bytes: 512, capacity: 512 * 1000 }).unwrap_err();
-        assert!(e.contains("nothing could prove its state") && e.contains("docs/FORMAT-HOLD-MARKERS.md"), "{e}");
+        assert!(e.contains("nothing could prove its state") && e.contains("format-check"), "{e}");
     }
 
     #[test]
@@ -986,10 +1025,10 @@ mod tests {
         let facts = RecoveryFacts { held_nsid: 1, identify: ("S-1", 1, 512), nsze: 1000, block_bytes: 512, capacity: 512 * 1000 };
         let mut san = hold_marker("S-1", "Test E18", HoldReason::SanitizeUnverified, None, 1, 1);
         san.nsid = Some(1);
-        assert!(recovery_outcome(&san, true, &facts).unwrap_err().contains("not a Format hold"));
+        assert!(recovery_outcome(&san, true, &facts).unwrap_err().contains("not a secure erase hold"));
         let mut unk = Marker { hold: Some("unknown".into()), ..hold_marker("S-1", "Test E18", HoldReason::FormatUnverified, Some(&w), 1, 1) };
         unk.nsid = Some(1);
-        assert!(recovery_outcome(&unk, true, &facts).unwrap_err().contains("not a Format hold"));
+        assert!(recovery_outcome(&unk, true, &facts).unwrap_err().contains("not a secure erase hold"));
     }
 
     #[test]
@@ -1012,7 +1051,7 @@ mod tests {
         let mut dev = Fake::new();
         dev.signature = Ok(Some("GPT partition table"));
         let e = go(&dev, want_lba1(), Ok(()), false).unwrap_err();
-        assert!(e.starts_with("SENT:") && e.contains("still on the disk after the Format"), "{e}");
+        assert!(e.starts_with("SENT:") && e.contains("still on the disk after the secure erase"), "{e}");
         assert_eq!(*dev.hold.borrow(), Some(HoldReason::FormatUnverified), "the hold is kept");
         assert!(dev.log.borrow().iter().any(|l| l == "signature"), "the signature step runs in every readback");
     }
@@ -1022,7 +1061,7 @@ mod tests {
         let mut dev = Fake::new();
         dev.signature = Err("EIO".into());
         let e = go(&dev, want_lba1(), Ok(()), false).unwrap_err();
-        assert!(e.starts_with("SENT:") && e.contains("signature read after the Format failed"), "{e}");
+        assert!(e.starts_with("SENT:") && e.contains("signature read after the secure erase failed"), "{e}");
     }
     #[test]
     fn an_nsze_that_does_not_match_the_capacity_after_the_format_is_a_sent_error() {
@@ -1044,7 +1083,7 @@ mod tests {
             PurgeError::from,
         )
         .unwrap_err();
-        assert!(!sent.get(), "the Format is not sent");
+        assert!(!sent.get(), "the secure erase is not sent");
         assert!(e.msg.starts_with("Refused:") && e.msg.contains("hold is on nvme1n1") && !e.format_sent, "{}", e.msg);
         assert_eq!(send_on_bound("nvme1n1", "nvme1n1", || Ok::<u8, PurgeError>(3), PurgeError::from), Ok(3));
     }
@@ -1079,7 +1118,7 @@ mod tests {
             want_lba1(),
             |gate| {
                 dev.log.borrow_mut().push("rounds".into());
-                gate().map_err(|why| PurgeError { msg: format!("{why} No Format was sent."), format_sent: false, sanitize: false })?;
+                gate().map_err(|why| PurgeError { msg: format!("{why} No erase was sent."), format_sent: false, sanitize: false })?;
                 dev.sent.set(true);
                 dev.log.borrow_mut().push("format".into());
                 Ok::<(), PurgeError>(())
@@ -1091,8 +1130,8 @@ mod tests {
         )
         .unwrap_err();
         assert!(!e.format_sent, "a refusal in the send path is a pre-send error");
-        assert!(e.msg.contains("holder appeared") && e.msg.ends_with("No Format was sent."), "{}", e.msg);
-        assert!(!dev.sent.get(), "the Format is not sent");
+        assert!(e.msg.contains("holder appeared") && e.msg.ends_with("No erase was sent."), "{}", e.msg);
+        assert!(!dev.sent.get(), "the secure erase is not sent");
         assert_eq!(*dev.hold.borrow(), None, "a pre-send refusal clears the hold this call recorded");
         let log = dev.log.borrow().clone();
         let at = |s: &str| log.iter().position(|l| l == s).unwrap_or_else(|| panic!("{s} missing from {log:?}"));
@@ -1130,7 +1169,7 @@ mod tests {
             &dev,
             HoldReason::FormatUnverified,
             want_lba1(),
-            |_gate| Err::<(), PurgeError>(PurgeError { msg: "The check round before the Format failed: timed out. No Format was sent.".into(), format_sent: false, sanitize: false }),
+            |_gate| Err::<(), PurgeError>(PurgeError { msg: "The check round before the secure erase failed: timed out. No erase was sent.".into(), format_sent: false, sanitize: false }),
             |_: &PurgeError| false,
             |m: String| PurgeError { msg: m, format_sent: false, sanitize: false },
             |m: String| PurgeError { msg: format!("SENT: {m}"), format_sent: true, sanitize: false },
@@ -1138,7 +1177,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(!e.format_sent, "nothing was sent: a failed clear does not make the error a sent one");
-        assert!(e.msg.contains("No Format was sent.") && e.msg.contains("marker remains"), "{}", e.msg);
+        assert!(e.msg.contains("No erase was sent.") && e.msg.contains("marker remains"), "{}", e.msg);
         assert!(e.msg.contains("docs/FORMAT-HOLD-MARKERS.md"), "the manual step is named: {}", e.msg);
         assert_eq!(dev.refused.borrow().len(), 1, "raw writes are refused while the marker stays");
     }

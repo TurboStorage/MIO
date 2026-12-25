@@ -983,6 +983,22 @@ pub fn record(store: &RunStore, slot: &parking_lot::Mutex<Option<RunWriter>>, ev
     Ok(())
 }
 
+/// Attaches a storage persistence fault onto terminal benchmark events (including inside
+/// `BenchEvent::Group`) when emitting to the UI after persistence failed.
+pub fn attach_save_fault(ev: &mut crate::bench::BenchEvent, fault: &str) {
+    match ev {
+        crate::bench::BenchEvent::Group { event, .. } => attach_save_fault(event, fault),
+        crate::bench::BenchEvent::Done { run }
+        | crate::bench::BenchEvent::Failed { run, .. }
+        | crate::bench::BenchEvent::Stopped { run } => {
+            if run.storage_fault.is_none() {
+                run.storage_fault = Some(fault.to_string());
+            }
+        }
+        _ => {}
+    }
+}
+
 pub struct Recorder {
     pub store: RunStore,
     slot: parking_lot::Mutex<Option<RunWriter>>,
@@ -1648,5 +1664,241 @@ mod tests {
         assert_eq!(rec.store.get(1).unwrap().unwrap()["status"], "refused");
         assert_eq!(rec.store.get(2).unwrap().unwrap()["status"], "stopped");
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod reliability_mocks {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!(
+                "mapio-wp1-{tag}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn attach_save_fault_marks_terminal_and_group_events_without_overwriting_existing_fault() {
+        use crate::bench::{BenchEvent, BenchRun};
+        let mut done = BenchEvent::Done {
+            run: BenchRun { id: 1, ..Default::default() },
+        };
+        attach_save_fault(&mut done, "disk full");
+        match &done {
+            BenchEvent::Done { run } => assert_eq!(run.storage_fault.as_deref(), Some("disk full")),
+            _ => panic!("expected Done"),
+        }
+
+        let mut stopped = BenchEvent::Stopped {
+            run: BenchRun {
+                id: 2,
+                storage_fault: Some("earlier fault".into()),
+                ..Default::default()
+            },
+        };
+        attach_save_fault(&mut stopped, "new fault");
+        match &stopped {
+            BenchEvent::Stopped { run } => assert_eq!(run.storage_fault.as_deref(), Some("earlier fault")),
+            _ => panic!("expected Stopped"),
+        }
+
+        let mut grouped = BenchEvent::Group {
+            index: 0,
+            count: 2,
+            drive: "F:".into(),
+            event: Box::new(BenchEvent::Failed {
+                error: "io err".into(),
+                run: BenchRun { id: 3, ..Default::default() },
+            }),
+        };
+        attach_save_fault(&mut grouped, "write denied");
+        match &grouped {
+            BenchEvent::Group { event, .. } => match &**event {
+                BenchEvent::Failed { run, .. } => assert_eq!(run.storage_fault.as_deref(), Some("write denied")),
+                _ => panic!("expected Failed"),
+            },
+            _ => panic!("expected Group"),
+        }
+    }
+
+    #[test]
+    fn torn_journal_recovers_single_partial_run_and_second_pass_is_idempotent() {
+        let d = TempDir::new("torn-journal");
+        let history = d.0.join("bench.json");
+        let journals = d.0.join("run-journals");
+        std::fs::create_dir_all(&journals).unwrap();
+        let journal = journals.join("run-701.jsonl");
+        std::fs::write(
+            &journal,
+            b"{\"kind\":\"started\",\"id\":701,\"started_ms\":123,\"drive\":\"F:\",\"label\":\"torn\",\"seed\":null,\"settings\":{\"size_mb\":64,\"secs\":2}}\n{\"kind\":\"terminal\"",
+        )
+        .unwrap();
+
+        let first = recover_journals(&history, &journals).unwrap();
+        assert_eq!(first.len(), 1);
+        assert!(first[0].contains("interrupted"));
+        assert!(first[0].contains("torn tail"));
+
+        let runs = load(&history).runs;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0]["id"], json!(701));
+        assert_eq!(runs[0]["durable_outcome"], json!("interrupted"));
+        assert_eq!(runs[0]["journal_torn_tail_ignored"], json!(true));
+
+        let second = recover_journals(&history, &journals).unwrap();
+        assert!(second.is_empty(), "second recovery pass must be idempotent");
+        assert_eq!(load(&history).runs.len(), 1);
+    }
+
+    #[test]
+    fn unwritable_store_target_returns_error_and_preserves_prior_runs() {
+        use crate::bench::{BenchEvent, BenchRun, TestResult};
+        let d = TempDir::new("unwritable-store");
+        let rec = Recorder::new(&d.0);
+        let run1 = BenchRun {
+            id: 1,
+            when: 100,
+            drive: "F:".into(),
+            status: "completed".into(),
+            results: vec![TestResult { name: "r1".into(), mbps: 120.0, ..Default::default() }],
+            ..Default::default()
+        };
+        rec.on_event(&BenchEvent::Done { run: run1 }).unwrap();
+
+        // Obstruct run #2's destination path with a non-empty directory so atomic rename fails.
+        let obstacle = rec.store.run_path(2);
+        std::fs::create_dir_all(obstacle.join("keep")).unwrap();
+        std::fs::write(obstacle.join("keep").join("sentinel"), b"locked").unwrap();
+
+        let run2 = BenchRun {
+            id: 2,
+            when: 200,
+            drive: "F:".into(),
+            status: "completed".into(),
+            results: vec![TestResult { name: "r2".into(), mbps: 240.0, ..Default::default() }],
+            ..Default::default()
+        };
+        let err = rec.on_event(&BenchEvent::Done { run: run2 }).unwrap_err();
+        assert!(!err.is_empty());
+
+        let preserved = rec.store.get(1).unwrap().expect("prior run must remain readable");
+        assert_eq!(preserved["results"][0]["name"], json!("r1"));
+        assert!(rec.store.get(2).is_err() || rec.store.get(2).unwrap().is_none());
+    }
+
+    #[test]
+    fn changed_target_identity_refuses_start_with_zero_files_created() {
+        let d = TempDir::new("target-id");
+        let target_str = d.0.to_string_lossy().into_owned();
+        let actual = crate::target_identity::identity(&target_str).expect("temp dir identity");
+        let wrong = format!("{actual}-changed");
+
+        let mut cfg = crate::bench::BenchConfig::default();
+        cfg.drive = target_str.clone();
+        cfg.target = Some(crate::bench::BenchTarget::File { drive: target_str.clone() });
+        cfg.expected_target_identity = Some(wrong.clone());
+        assert!(crate::bench::validate_expected_target_identity(&cfg).is_err());
+
+        let mut ids = std::collections::BTreeMap::new();
+        ids.insert(target_str.clone(), wrong);
+        assert!(crate::bench_group::validate_group_identities(&cfg, &[target_str], Some(&ids)).is_err());
+        assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 0, "no test files may be created on identity mismatch");
+    }
+
+    #[test]
+    fn refused_assistant_proposal_executes_nothing_and_creates_zero_files() {
+        use crate::assistant_proposals::{ProposalState, ProposalStore};
+        let d = TempDir::new("refused-proposal");
+        let state = ProposalState {
+            profile_revision: 1,
+            target_revision: 1,
+            target: Some(d.0.to_string_lossy().into_owned()),
+            raw: false,
+            job_id: None,
+            result_ids: vec![],
+        };
+        let mut store = ProposalStore::default();
+        let (id, _) = store
+            .issue(r#"{"version":1,"kind":"request_start"}"#, &state)
+            .expect("valid start proposal issues");
+        let stale = ProposalState { target_revision: 2, ..state.clone() };
+        assert!(store.approve(&id, &stale).is_err(), "stale target revision must be refused");
+
+        let (id2, _) = store
+            .issue(r#"{"version":1,"kind":"request_start"}"#, &state)
+            .expect("second start proposal issues");
+        store.discard(&id2);
+        assert!(store.approve(&id2, &state).is_err(), "discarded proposal must remain refused");
+        assert_eq!(std::fs::read_dir(&d.0).unwrap().count(), 0, "no files created when proposals are refused");
+    }
+
+    #[test]
+    fn fixture_stop_at_pre_start_and_rendezvous_cancel_leave_clean_state() {
+        use crate::bench::BenchEvent;
+        let stop = Arc::new(AtomicBool::new(true));
+        let mut events = Vec::new();
+        crate::bench_fixture::run_job(stop.clone(), crate::bench_fixture::Outcome::Complete, |ev| {
+            events.push(ev);
+        });
+        assert!(matches!(events.last(), Some(BenchEvent::Stopped { run }) if run.results.is_empty()));
+
+        let rv = crate::bench_group::Rendezvous::new(2);
+        let rv2 = rv.clone();
+        let stop2 = Arc::new(AtomicBool::new(false));
+        let trigger = stop2.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            trigger.store(true, Ordering::Release);
+            drop(rv2);
+        });
+        assert!(!rv.wait(1, &stop2), "cancelled barrier must unblock with false");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn export_save_disk_full_and_readonly_target_leave_existing_file_untouched() {
+        let d = TempDir::new("export-fault");
+        #[cfg(all(feature = "gui", any(windows, target_os = "linux")))]
+        {
+            let err = crate::export_save::check_room(&d.0, u64::MAX).unwrap_err();
+            assert!(err.contains("bytes free"), "{err}");
+        }
+
+        let target = d.0.join("report.csv");
+        std::fs::write(&target, b"original-export").unwrap();
+        let mut perms = std::fs::metadata(&target).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&target, perms).unwrap();
+
+        let err_ro = crate::history_io::save_atomic_bytes(&target, b"overwritten");
+        // Restore writable bit in Drop cleanup after asserting result.
+        let mut reset = std::fs::metadata(&target).unwrap().permissions();
+        reset.set_readonly(false);
+        let _ = std::fs::set_permissions(&target, reset);
+
+        #[cfg(windows)]
+        assert!(err_ro.is_err(), "readonly target must refuse overwrite on Windows");
+        if err_ro.is_err() {
+            assert_eq!(std::fs::read(&target).unwrap(), b"original-export");
+        }
     }
 }

@@ -19,5 +19,5 @@
 .dx-hit { fill: #e11d48; }
 .dx-lane-list { margin: 0; padding-left: var(--sp-4); font-size: var(--fs-sm); color: var(--muted); }
 .dx-lane-list b { color: var(--text); font-weight: 600; }
-.dx-bad { color: #fb7185; }
+.dx-bad { color: #ff895b; }
 .dx-dim { color: var(--muted); }

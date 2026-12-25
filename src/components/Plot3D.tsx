@@ -77,7 +77,7 @@ function readTheme(): Theme {
     muted: cssVar("--muted", "#9aa1b5"),
     line: cssVar("--line", "rgba(255,255,255,0.12)"),
     lineStrong: cssVar("--line-strong", "rgba(255,255,255,0.22)"),
-    palette: [cssVar("--read", "#22d3ee"), cssVar("--write", "#fbb024"), cssVar("--accent", "#e3b45a"), cssVar("--mix", "#8cb2d2"), cssVar("--ok", "#34d399"), cssVar("--del", "#fb7185")],
+    palette: [cssVar("--read", "#22d3ee"), cssVar("--write", "#fbb024"), cssVar("--accent", "#e3b45a"), cssVar("--mix", "#8cb2d2"), cssVar("--ok", "#34d399"), cssVar("--del", "#ff895b")],
   };
 }
 /** three.js ignores (and warns about) an rgba() alpha: split it into a plain color and an opacity. */

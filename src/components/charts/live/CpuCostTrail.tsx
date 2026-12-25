@@ -12,6 +12,7 @@ import { rampAt } from "./color";
 import { costPoints, joinSys, summarizeCost, costCaption } from "./sysSignals";
 import { setSelection, useSelection } from "./selection";
 import { ChartExport } from "../../ChartExport";
+import { csvCell } from "../../../export/chartRows";
 
 const M = { l: 48, r: 14, t: 10, b: 30 };
 const X_LO = 0;
@@ -117,7 +118,19 @@ export default function CpuCostTrail({ rows, frames, version }: { rows: readonly
         <canvas ref={canvasRef} role="img" aria-label={caption} style={{ position: "absolute", inset: 0 }} />
       </div>
       <p className="sr-only">{caption}</p>
-      <div className="cb-head"><figcaption style={{ fontSize: "var(--fs-sm)", marginTop: "var(--sp-1)" }}>{caption}</figcaption><ChartExport /></div>
+      <div className="cb-head"><figcaption style={{ fontSize: "var(--fs-sm)", marginTop: "var(--sp-1)" }}>{caption}</figcaption><ChartExport
+        title="CPU cost trail"
+        rows={() => ({
+          headers: ["Time (s)", "IOPS", "Kernel CPU (%)", "Total CPU (%)", "CPU cost (ms/GB)"],
+          rows: points.map((p) => [
+            csvCell(p.t),
+            csvCell(p.iops),
+            csvCell(p.kernel),
+            csvCell(p.cpuTotal),
+            csvCell(p.msPerGb),
+          ]),
+        })}
+      /></div>
       <div aria-hidden="true" style={{ fontSize: "var(--fs-xs)", marginTop: "var(--sp-1)" }}>
         Each dot is one recorded second. Light to dark = old to new. Kernel CPU rising steeply with IOPS means the I/O path costs CPU.{" "}
         <button type="button" onClick={() => setSelection(null, "cost")} style={{ fontSize: "var(--fs-xs)" }}>

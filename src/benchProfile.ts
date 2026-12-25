@@ -14,6 +14,8 @@ export type { PtsEstimate, PtsRates } from "./ptsEstimate.ts";
  */
 
 export interface Row {
+  cipher?: BenchTest["cipher"];
+  streams?: BenchTest["streams"];
   id: string;
   name: string; // empty = generated from the other fields
   seq: boolean;
@@ -44,7 +46,7 @@ export interface Row {
   rate_mbps?: number;
   arrival?: string;
   refill_pct?: number;
-  /** spec.rs TestSpec::warm_source: touch each write's source before the send. Absent = the OS default (Linux on, Windows off). */
+  /** spec.rs TestSpec::warm_source: touch each write's source before the send. Absent = the OS default (Linux on, Windows on from 1 MiB). */
   warm_source?: boolean;
   trim_mix_pct?: number;
   /** This row's own TRIM opt-in (the editor's checkbox): its TRIM percent and TRIM in the mix are sent. Never preallocation. */
@@ -67,6 +69,9 @@ export interface Row {
   trim_pct?: number;
   think_us?: number;
   fsync_every?: number;
+  shared_qd?: number;
+  flush_ms?: number;
+  flush_bytes?: number;
   /** Flush/fsync the test file at the close of each write pass (engine fsync_at_close; fio end_fsync). Writes only. */
   fsync_at_close?: boolean;
   /** Number of test files for a row (engine file_count; fio nrfiles): the test size is split over this many files and worker i uses file i mod count. Created test files only. */
@@ -380,6 +385,8 @@ export function stepRefusal(r: Row, p: Profile): string | null {
 export function toTest(r: Row): BenchTest {
   if (isStepRow(r)) return stepTest(r);
   const t: BenchTest = { name: rowName(r), bs: r.bs, qd: Math.max(1, r.qd), threads: Math.max(1, r.threads), seq: r.seq, read_pct: Math.min(100, Math.max(0, r.read)) };
+  if (r.streams) t.streams = r.streams;
+  if (r.cipher) t.cipher = r.cipher;
   if (r.secs) t.secs = r.secs;
   if (r.ramp) t.ramp = r.ramp;
   if (r.stop === "ops" && r.stopVal) t.min_ops = r.stopVal;
@@ -412,6 +419,9 @@ export function toTest(r: Row): BenchTest {
   if (r.dedupe_pct != null) t.dedupe_pct = r.dedupe_pct;
   if (r.think_us != null) t.think_us = r.think_us;
   if (r.fsync_every != null) t.fsync_every = r.fsync_every;
+  if (r.flush_ms != null) t.flush_ms = r.flush_ms;
+  if (r.flush_bytes != null) t.flush_bytes = r.flush_bytes;
+  if (r.shared_qd != null) t.shared_qd = r.shared_qd;
   if (r.fsync_at_close === true) t.fsync_at_close = true;
   if (r.file_count != null) t.file_count = r.file_count;
   if (r.engine && r.engine !== "win32") t.engine = r.engine;
@@ -797,7 +807,11 @@ export function nativeEngineKey(engine: string | undefined): NativeEngine {
 export function engineTuningPatch(tuning: Profile["tuning"], engine: NativeEngine): NonNullable<Profile["tuning"]> {
   const next = { ...(tuning ?? {}), engine };
   if (engine === "preadv2") return next;
-  return { ...next, rwf_hipri: undefined, rwf_dsync: undefined, rwf_nowait: undefined };
+  // Taken out, not set to undefined: a key without a value still counts as an unknown setting, and the profile could not run.
+  delete next.rwf_hipri;
+  delete next.rwf_dsync;
+  delete next.rwf_nowait;
+  return next;
 }
 
 /**
@@ -919,6 +933,9 @@ export function passthroughEngineLine(engine: string | null | undefined): string
  * `latency_target_us` is not exported: fio's `latency_target` changes the queue depth, MapIO's only flags the run.
  */
 export function exportFio(p: Profile, filename: string, os: FioOs | null = currentFioOs()): string {
+  if (p.rows.some(r => r.cipher)) throw new Error("Encryption transforms are native only. Save a MapIO JSON profile.");
+  if (p.rows.some(r => r.shared_qd || r.flush_ms || r.flush_bytes)) throw new Error("Shared queue depth and periodic byte/time flushes require the native engine. Save as JSON.");
+  if (p.rows.some(r => r.streams || r.dist === "paired-copy" || /^(shuffle|chunk|sequential):/.test(r.dist ?? ""))) throw new Error("Concurrent streams and locality patterns require MapIO. Save as profile JSON.");
   // fio's default engine is psync on Linux: it ignores iodepth, so a missing engine would run every row at QD1 silently.
   if (!os) throw new Error("Cannot export a fio job: unknown OS, so the ioengine (windowsaio, io_uring or posixaio) cannot be named and fio would run at queue depth 1.");
   const lines = ["; Exported by MapIO. Random offsets: MapIO's default repeats (fio norandommap=1); its no-repeat map is fio's default."];
@@ -1143,7 +1160,7 @@ function cleanTraceFields(r: Partial<Row>): Partial<Row> {
   for (const k of ["align", "offset_mb", "range_mb", "rate_iops", "rate_mbps", "latency_target_us", "think_us", "fsync_every", "file_count", "compress_pct", "dedupe_pct", "trim_pct", "trim_mix_pct", "burst", "burst_delay_us", "error_budget", "refill_pct", "replay_scale", "replay_idle_cap_ms"] as const) {
     const n = fioNum(o[k]); if (n == null || n < 0) delete o[k]; else (o as Record<string, unknown>)[k] = n;
   }
-  if (typeof o.dist === "string" && !fioDistValue(o.dist)) delete o.dist;
+  if (typeof o.dist === "string" && o.dist !== "uniform" && o.dist !== "paired-copy" && !fioDistValue(o.dist) && !/^(shuffle|chunk|sequential):\d+$/.test(o.dist)) delete o.dist;
   if (o.size_mix !== undefined && (!Array.isArray(o.size_mix) || o.size_mix.some((x) => !x || fioNum(x.bs) == null || fioNum(x.pct) == null))) delete o.size_mix;
   // An imported trace name waits for the user's confirmation, whatever the JSON says about it.
   delete o.trace_pending;

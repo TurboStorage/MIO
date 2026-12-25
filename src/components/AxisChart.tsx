@@ -21,6 +21,8 @@ export interface LineSeries {
   label: string;
   /** Hide from the area fill. */
   noFill?: boolean;
+  /** Read this line on the percent axis at the right (0 to 100 %), not on the main axis. */
+  percent?: boolean;
 }
 
 export interface Dot {
@@ -140,10 +142,37 @@ interface LineProps {
   height?: number;
   yMax?: number;
   yTitle?: string;
+  /** Name on the percent axis, for charts with a `percent` line. */
+  percentTitle?: string;
   title?: string;
   sub?: string;
   /** Hide the full-screen button (used by the full-screen copy itself). */
   inner?: boolean;
+}
+const pctText = (v: number) => `${Math.round(v)}%`;
+const percentMargin = (title?: string) => leftMargin([pctText(100)]) + (title ? 12 : 0);
+/** The percent axis at the right of a plot, in the colour of what is read on it. `gridFrom`: where its lines start. */
+function drawPercentAxis(g: CanvasRenderingContext2D, W: number, right: number, top: number, ph: number, y: (v: number) => number, color: string, line: string, title?: string, gridFrom = W - right) {
+  g.save();
+  g.fillStyle = color;
+  g.strokeStyle = line;
+  g.textAlign = "left";
+  g.textBaseline = "middle";
+  for (const v of [0, 50, 100]) {
+    const yy = Math.round(y(v)) + 0.5;
+    g.beginPath();
+    g.moveTo(gridFrom, yy);
+    g.lineTo(W - right + 4, yy);
+    g.stroke();
+    g.fillText(pctText(v), W - right + 7, yy);
+  }
+  if (title) {
+    g.translate(W - 9, top + ph / 2);
+    g.rotate(-Math.PI / 2);
+    g.textAlign = "center";
+    g.fillText(title, 0, 0);
+  }
+  g.restore();
 }
 
 /** Wraps a chart with a full-screen button (top right, on hover). */
@@ -151,14 +180,16 @@ interface LineProps {
 export const ChartDescribedBy = createContext<string | undefined>(undefined);
 
 function valueStats(vals: number[]): { min: number; max: number; last: number } | null {
-  if (vals.length === 0) return null;
   let min = Infinity;
   let max = -Infinity;
+  let last = NaN;
   for (const v of vals) {
+    if (!Number.isFinite(v)) continue;
     if (v < min) min = v;
     if (v > max) max = v;
+    last = v;
   }
-  return { min, max, last: vals[vals.length - 1] };
+  return Number.isFinite(last) ? { min, max, last } : null;
 }
 /** Text alternative for one plotted series: its point count, min, max and last value. */
 export function describeSeries(name: string, vals: number[], fmt: (v: number) => string): string {
@@ -171,7 +202,7 @@ function rangeText(vals: number[], fmt: (v: number) => string): string {
 }
 function barSummary(p: BarsProps): string {
   const out = [describeSeries(`${p.yTitle} first series`, p.bars.map((b) => b.a), p.yfmt)];
-  if (p.bColor) out.push(describeSeries(`${p.yTitle} second series`, p.bars.map((b) => b.b ?? 0), p.yfmt));
+  if (p.bColor) out.push(p.bPercentTitle ? describeSeries(p.bPercentTitle, p.bars.map((b) => b.b ?? NaN), pctText) : describeSeries(`${p.yTitle} second series`, p.bars.map((b) => b.b ?? 0), p.yfmt));
   return `${p.bars.length} groups. ` + out.join(". ");
 }
 function scatterSummary(p: ScatterProps): string {
@@ -276,7 +307,7 @@ export function LineChart(props: LineProps) {
       title={props.title ?? props.yTitle}
       sub={props.sub}
       legend={legend}
-      summary={props.series.map((s) => describeSeries(s.label, s.values, props.yfmt)).join(". ")}
+      summary={props.series.map((s) => describeSeries(s.label, s.values, s.percent ? pctText : props.yfmt)).join(". ")}
       full={(h) => <LineChartInner {...props} inner height={h} />}
     >
       <LineChartInner {...props} />
@@ -284,16 +315,24 @@ export function LineChart(props: LineProps) {
   );
 }
 
-function LineChartInner({ series, yfmt, log, stepS = 1, height = 110, yMax, yTitle, inner }: LineProps) {
+function LineChartInner({ series, yfmt, log, stepS = 1, height = 110, yMax, yTitle, percentTitle, inner }: LineProps) {
   const describedBy = useContext(ChartDescribedBy);
+  const pctLines = series.filter((s) => s.percent);
+  const hasPct = pctLines.length > 0;
+  const mainAxis = pctLines.length < series.length || !hasPct;
   const ref = useRef<HTMLCanvasElement>(null);
   const [hover, setHover] = useState<number | null>(null); // samples back from the newest
   const [zoom, setZoom] = useState({ z: 1, pan: 0 }); // pan = samples back of the right edge
   const drag = useRef<{ x: number; pan: number } | null>(null);
   const nAll = Math.max(0, ...series.map((s) => s.values.length));
-  const rawTopV = Math.max(0, ...series.map((s) => maxOf(s.values)));
+  const rawTopV = Math.max(0, ...series.filter((s) => !s.percent).map((s) => maxOf(s.values)));
   const topV = Math.max(yMax ?? 0, rawTopV > 0 ? rawTopV : log ? 10 : 1);
-  const M = { ...BASE_M, l: leftMargin([yfmt(topV * 1.08), yfmt(topV * 0.5), yTitle ? "" : ""]) + (yTitle ? 12 : 0) };
+  const pctW = percentMargin(percentTitle);
+  const M = {
+    ...BASE_M,
+    l: mainAxis ? leftMargin([yfmt(topV * 1.08), yfmt(topV * 0.5)]) + (yTitle ? 12 : 0) : pctW,
+    r: hasPct ? pctW : BASE_M.r,
+  };
   const V = Math.max(2, Math.min(nAll, Math.ceil(nAll / zoom.z)));
   const pan = Math.max(0, Math.min(Math.max(0, nAll - V), zoom.pan));
   const draw = () => {
@@ -305,7 +344,7 @@ function LineChartInner({ series, yfmt, log, stepS = 1, height = 110, yMax, yTit
     const pw = W - M.l - M.r;
     const ph = H - M.t - M.b;
     const vis = series.map((s) => ({ ...s, values: s.values.slice(Math.max(0, s.values.length - pan - V), Math.max(0, s.values.length - pan)) }));
-    const all = vis.flatMap((s) => s.values).filter((v) => Number.isFinite(v) && v > 0);
+    const all = vis.filter((s) => !s.percent).flatMap((s) => s.values).filter((v) => Number.isFinite(v) && v > 0);
     const noActivity = all.length === 0;
     const dataHi = noActivity ? 0 : Math.max(1e-9, ...all);
     let hi = yMax != null ? Math.max(yMax, dataHi) : noActivity ? (log ? 10 : 1) : dataHi;
@@ -326,6 +365,7 @@ function LineChartInner({ series, yfmt, log, stepS = 1, height = 110, yMax, yTit
       const t = log ? (Math.log10(Math.max(v, lo)) - Math.log10(lo)) / Math.max(1e-9, Math.log10(hi) - Math.log10(lo)) : v / hi;
       return M.t + ph - Math.min(1, Math.max(0, t)) * ph;
     };
+    const yPct = (v: number) => M.t + ph - (Math.min(100, Math.max(0, v)) / 100) * ph;
     const N = Math.max(V, 2);
     const x = (i: number) => M.l + pw - ((N - 1 - i) / (N - 1)) * pw; // i: 0 = oldest visible
     const line = cssVar("--line", "rgba(148,163,184,0.2)");
@@ -333,7 +373,7 @@ function LineChartInner({ series, yfmt, log, stepS = 1, height = 110, yMax, yTit
     g.lineWidth = 1;
     g.textAlign = "right";
     g.textBaseline = "middle";
-    for (const v of yt) {
+    for (const v of mainAxis ? yt : []) {
       const yy = Math.round(y(v)) + 0.5;
       g.strokeStyle = line;
       g.beginPath();
@@ -342,6 +382,7 @@ function LineChartInner({ series, yfmt, log, stepS = 1, height = 110, yMax, yTit
       g.stroke();
       g.fillText(yfmt(v), M.l - 5, yy);
     }
+    if (hasPct) drawPercentAxis(g, W, M.r, M.t, ph, yPct, pctLines[0].color, line, percentTitle, mainAxis ? undefined : M.l);
     g.textBaseline = "top";
     const s0s = pan * stepS;
     const s1s = (pan + N - 1) * stepS;
@@ -370,7 +411,7 @@ function LineChartInner({ series, yfmt, log, stepS = 1, height = 110, yMax, yTit
     g.lineTo(W - M.r, M.t + ph + 0.5);
     g.stroke();
     g.globalAlpha = 1;
-    if (yTitle) {
+    if (yTitle && mainAxis) {
       g.save();
       g.translate(9, M.t + ph / 2);
       g.rotate(-Math.PI / 2);
@@ -397,17 +438,18 @@ function LineChartInner({ series, yfmt, log, stepS = 1, height = 110, yMax, yTit
         const m = s.values.length;
         if (m < 2) continue;
         const off = N - m;
+        const ys = s.percent ? yPct : y;
         g.beginPath();
         // Every sample is kept in the data; only the drawing is thinned, to about two points per pixel, with the
         // peaks and dips kept (LTTB). A NaN still ends the line, so a gap stays a gap.
         for (const run of thinnedRuns(s.values, Math.max(3, Math.floor(pw * 2)))) {
-          run.forEach((i, k) => (k ? g.lineTo(x(i + off), y(s.values[i])) : g.moveTo(x(i + off), y(s.values[i]))));
+          run.forEach((i, k) => (k ? g.lineTo(x(i + off), ys(s.values[i])) : g.moveTo(x(i + off), ys(s.values[i]))));
         }
         g.strokeStyle = s.color;
         g.lineWidth = s.dashed ? 1.2 : 1.8;
         g.setLineDash(s.dashed ? [4, 3] : []);
         g.stroke();
-        if (!s.dashed && !s.noFill && !log) {
+        if (!s.dashed && !s.noFill && !s.percent && !log) {
           g.lineTo(x(N - 1), M.t + ph);
           g.lineTo(x(off), M.t + ph);
           g.closePath();
@@ -434,7 +476,7 @@ function LineChartInner({ series, yfmt, log, stepS = 1, height = 110, yMax, yTit
         if (i < 0 || !Number.isFinite(s.values[i])) continue;
         g.fillStyle = s.color;
         g.beginPath();
-        g.arc(hx, y(s.values[i]), 2.6, 0, Math.PI * 2);
+        g.arc(hx, (s.percent ? yPct : y)(s.values[i]), 2.6, 0, Math.PI * 2);
         g.fill();
       }
     }
@@ -488,9 +530,9 @@ function LineChartInner({ series, yfmt, log, stepS = 1, height = 110, yMax, yTit
       ? series
           .map((s) => {
             const v = s.values[s.values.length - 1 - hover];
-            return v == null ? null : (
+            return !Number.isFinite(v) ? null : (
               <span key={s.label} style={{ color: s.color }}>
-                {s.label} {yfmt(v)}
+                {s.label} {s.percent ? pctText(v) : yfmt(v)}
               </span>
             );
           })
@@ -498,7 +540,7 @@ function LineChartInner({ series, yfmt, log, stepS = 1, height = 110, yMax, yTit
       : null;
   return (
     <div className="axc" style={{ height }}>
-      <canvas role="img" aria-describedby={describedBy} aria-label={`${yTitle ?? "Line chart"} over time`}
+      <canvas role="img" aria-describedby={describedBy} aria-label={`${(mainAxis ? yTitle : percentTitle) ?? "Line chart"} over time`}
         ref={ref}
         style={{ cursor: zoom.z > 1 ? "grab" : "default" }}
         onMouseDown={(e) => (drag.current = { x: e.clientX, pan })}
@@ -750,6 +792,8 @@ interface BarsProps {
   yfmt: (v: number) => string;
   aColor: string;
   bColor?: string;
+  /** The second bars are percentages: they are read on their own axis at the right (0 to 100 %), which has this name. */
+  bPercentTitle?: string;
   xTitle: string;
   yTitle: string;
   title?: string;
@@ -773,11 +817,12 @@ export function BarChart(props: BarsProps) {
   );
 }
 
-function BarInner({ bars, yfmt, aColor, bColor, xTitle, yTitle, height = 120, inner }: BarsProps) {
+function BarInner({ bars, yfmt, aColor, bColor, bPercentTitle, xTitle, yTitle, height = 120, inner }: BarsProps) {
   const describedBy = useContext(ChartDescribedBy);
   const ref = useRef<HTMLCanvasElement>(null);
-  const topB = Math.max(1, maxOf(bars.map((b) => Math.max(b.a, b.b ?? 0))));
-  const M = { ...BASE_M, l: leftMargin([yfmt(topB * 1.08), yfmt(topB * 0.5)]) + 12 };
+  const onMain = (b: BarsProps["bars"][number]) => (bPercentTitle ? b.a : Math.max(b.a, b.b ?? 0));
+  const topB = Math.max(1, maxOf(bars.map(onMain)));
+  const M = { ...BASE_M, l: leftMargin([yfmt(topB * 1.08), yfmt(topB * 0.5)]) + 12, r: bPercentTitle ? percentMargin(bPercentTitle) : BASE_M.r };
   const [hov, setHov] = useState<number | null>(null);
   const draw = () => {
     const cv = ref.current;
@@ -788,10 +833,11 @@ function BarInner({ bars, yfmt, aColor, bColor, xTitle, yTitle, height = 120, in
     const L = { ...M, b: 34 };
     const pw = W - L.l - L.r;
     const ph = H - L.t - L.b;
-    const mx = Math.max(1, ...bars.map((b) => Math.max(b.a, b.b ?? 0)));
+    const mx = Math.max(1, ...bars.map(onMain));
     const yt = niceScaleTicks(mx, 3);
     const top = yt[yt.length - 1] ?? mx;
     const y = (v: number) => L.t + ph - (v / top) * ph;
+    const yB = bPercentTitle ? (v: number) => L.t + ph - (Math.min(100, Math.max(0, v)) / 100) * ph : y;
     const line = cssVar("--line", "rgba(148,163,184,0.2)");
     axisStyle(g);
     g.textAlign = "right";
@@ -805,6 +851,7 @@ function BarInner({ bars, yfmt, aColor, bColor, xTitle, yTitle, height = 120, in
       g.stroke();
       g.fillText(yfmt(v), L.l - 5, yy);
     }
+    if (bPercentTitle && bColor) drawPercentAxis(g, W, L.r, L.t, ph, yB, bColor, line, bPercentTitle);
     const bw = pw / Math.max(1, bars.length);
     const two = bColor != null;
     bars.forEach((b, i) => {
@@ -818,7 +865,7 @@ function BarInner({ bars, yfmt, aColor, bColor, xTitle, yTitle, height = 120, in
       g.fillRect(x0 + 1, y(b.a), w, L.t + ph - y(b.a));
       if (two) {
         g.fillStyle = bColor!;
-        g.fillRect(x0 + 1 + w, y(b.b ?? 0), w, L.t + ph - y(b.b ?? 0));
+        g.fillRect(x0 + 1 + w, yB(b.b ?? 0), w, L.t + ph - yB(b.b ?? 0));
       }
       g.fillStyle = cssVar("--muted", "#94a3b8");
       if (b.label) {

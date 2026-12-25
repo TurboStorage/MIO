@@ -40,13 +40,17 @@ const LABEL: Record<string, string> = {
   "manifest.link_negotiated": "negotiated link",
   "manifest.link_capable": "maximum link",
   "manifest.driver": "storage driver",
+  "manifest.driver_version": "storage driver version",
+  "manifest.filters": "filter drivers and layers",
   "manifest.power_plan": "power plan",
   "manifest.engine": "I/O engine",
   "manifest.firmware": "firmware",
 };
 
 const show = (v: unknown) => (v == null ? "not recorded" : typeof v === "boolean" ? (v ? "on" : "off") : String(v));
-const kindName = (k: RunDiff["kind"]) => (k === "setting" ? "settings" : k === "drive" ? "drive" : k === "app" ? "app version" : "OS build");
+/** What the driver of a drive is, apart from the drive itself. */
+const DRIVER_FIELDS = ["manifest.driver", "manifest.driver_version", "manifest.filters"];
+const kindName = ({ field, kind: k }: RunDiff) => (DRIVER_FIELDS.includes(field) ? "storage drivers" : k === "setting" ? "settings" : k === "drive" ? "drives" : k === "app" ? "app versions" : "OS builds");
 
 export interface DiffChip {
   /** warn = the runs really differ; info = only values an older run did not record; error = could not compare. */
@@ -66,7 +70,7 @@ export function describeDiffs(diffs: RunDiff[] | null): DiffChip | null {
   const line = (d: RunDiff) => `${LABEL[d.field] ?? d.field}: ${show(d.a)} vs ${show(d.b)}`;
   const lines = [...differs.map(line), ...missing.map(line)];
   if (differs.length) {
-    const kinds = [...new Set(differs.map((d) => kindName(d.kind)))];
+    const kinds = [...new Set(differs.map(kindName))];
     return { level: "warn", short: `Not like for like: ${kinds.join(", ")} differ${missing.length ? "; some values not recorded" : ""}`, lines };
   }
   return { level: "info", short: "Some comparison values not recorded", lines };

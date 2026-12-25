@@ -31,7 +31,7 @@ import "./perSecond.css";
 import "./driveExtras.css";
 import { ChartExport } from "../ChartExport";
 
-const C_READ = "#22d3ee", C_WRITE = "#fbb024", C_WARN = "#e11d48", C_CRIT = "#fb7185";
+const C_READ = "#22d3ee", C_WRITE = "#fbb024", C_WARN = "#e11d48", C_CRIT = "#ff895b";
 
 export default function DriveExtrasViews(props: { run?: { runId: number; results: BenchResult[] } | null; profile?: DpResult | null }) {
   return (
@@ -141,7 +141,7 @@ function TelemetryCharts({ resp }: { resp: SeriesResponse }) {
   );
 }
 
-const TEMP_COLORS = ["#22d3ee", "#fbb024", "#34d399", "#fb7185", "#8cb2d2", "#e3b45a", "#a3e635", "#fb923c"];
+const TEMP_COLORS = ["#22d3ee", "#fbb024", "#34d399", "#ff895b", "#8cb2d2", "#e3b45a", "#a3e635", "#fb923c"];
 const fmtLine = (l: SmartLine) => (l.recorded ? `${Math.round(l.first as number).toLocaleString()} → ${Math.round(l.last as number).toLocaleString()} (${(l.delta as number) >= 0 ? "+" : ""}${Math.round(l.delta as number).toLocaleString()})` : "not recorded");
 
 function SmartCharts({ resp }: { resp: SeriesResponse }) {
@@ -246,7 +246,23 @@ function ProfileExtras({ r }: { r: DpResult }) {
   const f = (v: number | null | undefined, d = 0) => (v === null || v === undefined ? "–" : v.toFixed(d));
   return (
     <section className="dx-section">
-      <div className="cb-head"><h4>Drive profile extras</h4><ChartExport /></div>
+      <div className="cb-head"><h4>Drive profile extras</h4><ChartExport
+        title="Drive profile extras"
+        rows={() => ({
+          headers: ["Time (s)", "Fill", "Bytes written (B)", "Speed (MB/s)", "IOPS", "Avg latency (µs)", "Temp (°C)", "Power (W)", "Error"],
+          rows: r.samples.map((s) => [
+            s.t_s,
+            s.fill,
+            s.bytes_cum,
+            s.mbps,
+            s.iops ?? "",
+            s.avg_lat_us ?? "",
+            s.temp_c ?? "",
+            s.watts ?? "",
+            s.io_error ?? "",
+          ]),
+        })}
+      /></div>
 
       <h5>Errors and integrity, per second</h5>
       <svg className="dx-lanes" viewBox={`0 0 1000 ${lanes.length * 22 + 18}`} preserveAspectRatio="none" role="img" aria-label="Per-second error and integrity timeline">

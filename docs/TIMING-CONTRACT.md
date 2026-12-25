@@ -113,9 +113,9 @@ One rule set for every I/O loop: the completion-port batch loop, the DiskSpd-sty
 ## Claims with no test (unproven)
 - **Later writes in a batch queue behind earlier flushes** and **a read that completed before the stop is never dropped
   for a neighbor's flush**: by reading `worker.rs` only; the tests above would pass if one read were dropped.
-- **A flushed write whose flush returns after `stop_ns` is not counted** (batch and lookaside loops): by reading
-  `worker.rs` (the window is re-read and checked at the flush return); a test needs a flush whose duration can be
-  forced, which the loops do not allow.
+- **A flushed write whose flush returns after `stop_ns` is not counted**: the window decision helper
+  (`evaluate_post_flush_window`) and mixed-batch exclusion are unit-tested (`worker::mixed_batch_keeps_pre_stop_read_and_excludes_post_stop_flushed_write`);
+  forcing an arbitrary OS flush stall inside live kernel IOCP / io_uring loops remains outside automated unit tests.
 - **One clock read per batch** (batch and lookaside loops): by reading `worker.rs` only; no test counts clock reads.
 - **Sync-loop stamp after the `fsync_every` flush**: by reading only; the sync loop's flush case is not driven by a test.
 - **Accept stamp on Linux** is tested at the stamp sites: `sys_unix_tests::accept_stamp_is_taken_before_a_blocking_wait`

@@ -2094,13 +2094,14 @@ mod tests {
         bpf_header[..8].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0]);
         bpf_header[16] = 1;
         bpf_header[18] = 247;
-        let build = |name: &str, with_bench: bool, object: Option<&[u8]>| -> (bool, String) {
+        let describe = "Maintainer: test <t@example.invalid>\nDescription: Drive activity and benchmark\n A long text.\n";
+        let build_as = |name: &str, with_bench: bool, object: Option<&[u8]>, about: &str| -> (bool, String) {
             let dir = fixture_dir(name);
             let lin = copy_packaging(&dir);
             let pkg = dir.join("pkg");
             for d in ["DEBIAN", "usr/libexec/mapio", "usr/lib/mapio", "usr/bin", "lib/systemd/system", "usr/lib/systemd/user", "usr/share/mapio/autostart", "usr/share/doc/mapio"] { std::fs::create_dir_all(pkg.join(d)).unwrap(); }
             if let Some(bytes) = object { std::fs::write(pkg.join("usr/lib/mapio/mapio_collector.bpf.o"), bytes).unwrap(); }
-            std::fs::write(pkg.join("DEBIAN/control"), "Package: mapio\nVersion: 0.0.0\nArchitecture: all\nMaintainer: test <t@example.invalid>\nDescription: test\nDepends: bpftrace, libbpf1\n").unwrap();
+            std::fs::write(pkg.join("DEBIAN/control"), format!("Package: mapio\nVersion: 0.0.0\nArchitecture: all\nDepends: bpftrace, libbpf1\n{about}")).unwrap();
             for (src, dst) in [("postinst.sh", "postinst"), ("prerm.sh", "prerm"), ("postrm.sh", "postrm")] {
                 std::fs::copy(lin.join(src), pkg.join("DEBIAN").join(dst)).unwrap();
                 std::fs::set_permissions(pkg.join("DEBIAN").join(dst), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2118,6 +2119,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             r
         };
+        let build = |name: &str, with_bench: bool, object: Option<&[u8]>| build_as(name, with_bench, object, describe);
         let (ok, out) = build("deb-good", true, Some(&bpf_header));
         assert!(ok, "{out}");
         let (ok, out) = build("deb-noobject", true, None);
@@ -2126,6 +2128,14 @@ mod tests {
         assert!(!ok && out.contains("is not an ELF file"), "{out}");
         let (ok, out) = build("deb-nobench", false, Some(&bpf_header));
         assert!(!ok && out.contains("package lacks usr/bin/mapio-bench"), "{out}");
+        for (name, about, says) in [
+            ("deb-nomail", describe.replace(" <t@example.invalid>", ""), "package must name a maintainer with an address"),
+            ("deb-nolong", describe.replace("A long text.", "(none)"), "package must have a long description"),
+            ("deb-nobenchtext", describe.replace("and benchmark", "only"), "package description must name the benchmark"),
+        ] {
+            let (ok, out) = build_as(name, true, Some(&bpf_header), &about);
+            assert!(!ok && out.contains(says), "{name}: {out}");
+        }
     }
 
     #[test]

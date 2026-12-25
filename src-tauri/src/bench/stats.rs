@@ -201,6 +201,10 @@ pub(super) struct PassInput<'a> {
 /// Requested outstanding I/Os of a test: qd x threads (the engine's limits are the queue depth's NVMe maximum and the
 /// thread count's field width, checked where the row is planned).
 pub(super) fn total_oio(spec: &TestSpec) -> u64 {
+    if let Some(n) = spec.shared_qd { return u64::from(n); }
+    if let Some(streams) = &spec.streams {
+        return streams.iter().fold(0u64, |n,s| n.saturating_add(u64::from(s.qd) * u64::from(s.threads)));
+    }
     (spec.qd.max(1) as u64).saturating_mul(spec.threads.max(1) as u64)
 }
 
@@ -224,11 +228,16 @@ pub(super) fn build_result(p: PassInput) -> TestResult {
     let (mut max_w_secs, mut min_w_mbps) = (0f64, f64::MAX);
     let mut flags: Vec<String> = Vec::new();
     let mut workers = Vec::with_capacity(p.workers.len());
+    let mut stall_totals = [[(0u64,0.0);5];2];
     let mut cpu_missing = false;
     let mut cpu_over = false;
     let mut worker_low = false;
     for w in &p.workers {
         let a = &w.acc;
+        for (sum, &(n, us)) in stall_totals.iter_mut().flatten().zip(a.stalls.iter().flatten()) {
+            sum.0 += n;
+            sum.1 += us;
+        }
         for (i, v) in a.hist.iter().enumerate() {
             hist[i] += v;
         }
@@ -303,7 +312,7 @@ pub(super) fn build_result(p: PassInput) -> TestResult {
         }
         workers.push(info);
     }
-    let ops = (or_ + ow).max(1);
+    let total_ops = or_ + ow;
     // Kept points are `point_bins` bins wide; `g` of them make a second (or one point is `unit_s` seconds when coarser).
     let point_bins = p.point_bins.max(1);
     let point_ms = point_bins as u64 * (1000 / BINS_PER_S);
@@ -332,7 +341,8 @@ pub(super) fn build_result(p: PassInput) -> TestResult {
         if d < 0.9 * requested {
             flags.push(FLAG_HOST_LIMITED.into());
         }
-        if worker_low {
+        // A worker may intentionally yield credits to its peers under a shared cap.
+        if worker_low && spec.shared_qd.is_none() {
             flags.push(FLAG_WORKER_HOST_LIMITED.into());
         }
         (Some(d), Some(hold / 1e6 / el))
@@ -345,6 +355,9 @@ pub(super) fn build_result(p: PassInput) -> TestResult {
     }
     if cpu_missing {
         flags.push(FLAG_CPU_NOT_MEASURED.into());
+    }
+    if total_ops == 0 && tm_ops == 0 {
+        flags.push(FLAG_NO_IO_COMPLETED.into());
     }
     let few = too_few_ios(or_ + ow);
     if !few.is_empty() {
@@ -391,6 +404,7 @@ pub(super) fn build_result(p: PassInput) -> TestResult {
     let cache_drop = super::changepoint::first_sustained_drop(&per_s).map(in_secs);
     let changepoints = super::changepoint::level_shifts(&per_s).into_iter().map(in_secs).collect();
     TestResult {
+        external_passes: Vec::new(),
         v3: Default::default(),
         verify: None,
         passthrough_issue: None,
@@ -422,8 +436,8 @@ pub(super) fn build_result(p: PassInput) -> TestResult {
         ops_r: or_,
         ops_w: ow,
         mbps: avg,
-        iops: ops as f64 / el,
-        lat_avg_us: sum / ops as f64,
+        iops: total_ops as f64 / el,
+        lat_avg_us: if total_ops > 0 { sum / total_ops as f64 } else { 0.0 },
         p50_us: pct(&hist, 0.50),
         p95_us: pct(&hist, 0.95),
         p99_us: pct(&hist, 0.99),
@@ -502,7 +516,7 @@ pub(super) fn build_result(p: PassInput) -> TestResult {
             }
         }),
         refill_pct: spec.refill_pct.filter(|p| *p > 0),
-        warm_source: (spec.read_pct < 100 && super::worker::warms_source(super::worker::tags_writes(p.pattern), spec.qd as usize, spec.compress_pct, spec.warm_source)).into(),
+        warm_source: super::worker::row_warms(spec, p.pattern).into(),
         think_us: spec.think_us.filter(|&t| t > 0),
         qd1_probe: None,
         slowest_worker_s,
@@ -582,6 +596,8 @@ pub(super) fn build_result(p: PassInput) -> TestResult {
         steady_metric: None,
         steady_judged_rounds: None,
         stream_results: None,
+        stall_totals: (hist.iter().sum::<u64>() > 0).then_some(stall_totals),
+        cipher_ns: spec.cipher.map(|_| p.workers.iter().map(|w| w.acc.cipher_ns).sum()),
         hist_r: if mixed { coarse_hist(&dir_r.hist) } else { Vec::new() },
         hist_w: if mixed { coarse_hist(&dir_w.hist) } else { Vec::new() },
         lat_r: if mixed { LatDetail::from_fine(&dir_r.hist, dir_r.sum_us, dir_r.max_us, dir_r.welford, false, true) } else { None },
@@ -1405,5 +1421,61 @@ mod eb_stats_rounds {
         assert_eq!(pooled.ops, 5, "the warm-up's four requests are not pooled");
         assert!((pooled.avg_us - 300.0).abs() < 1e-9, "mean {}", pooled.avg_us);
         assert_eq!(combined.latency_source, "fastest_pass");
+    }
+
+    #[test]
+    fn zero_completed_ops_reports_zero_iops_and_zero_mean_latency() {
+        let bins = Bins::new();
+        let w = WorkerOut {
+            acc: WorkerAcc::new(),
+            secs: 2.0,
+            traffic: Traffic::default(),
+            info: WorkerInfo::default(),
+            cpu_ok: true,
+            leaked: false,
+        };
+        let spec = spec1();
+        let res = build_result(PassInput {
+            spec: &spec,
+            el: 2.0,
+            workers: vec![w],
+            bins: bins.bytes_vec(),
+            lat_stamp: "batch",
+            judge_qd: false,
+            affinity: Affinity::None,
+            affinity_start: 0,
+            affinity_note: None,
+            pattern: "random",
+            sys_cpu: vec![],
+            steady: None,
+            steady_at: 0.0,
+            start_wall: 1,
+            end_wall: 2,
+            split: false,
+            sec_lat: vec![],
+            sec_ns: vec![],
+            point_bins: 1,
+            sec_span: 1,
+            sec_total: 0,
+            late_bytes: 0,
+            bin_ops: vec![],
+            late_ops: 0,
+            first_done_s: None,
+        });
+        assert_eq!(res.ops_r + res.ops_w, 0);
+        assert_eq!(res.iops, 0.0);
+        assert_eq!(res.lat_avg_us, 0.0);
+        assert_eq!(res.mbps, 0.0);
+    }
+
+    #[test]
+    fn series_plus_tail_conserves_bytes_and_ops_with_partial_bin() {
+        let bins = vec![1000, 2000, 3000, 500];
+        let (series, tail, last_ms) = build_series_at(&bins, 0.34, 100);
+        assert_eq!(series.len(), 3);
+        assert_eq!(tail, 500);
+        assert_eq!(last_ms, Some(40));
+        let reconstructed_whole: f64 = series.iter().map(|bps| bps * 0.1).sum();
+        assert!((reconstructed_whole + tail as f64 - 6500.0).abs() < 1e-6);
     }
 }

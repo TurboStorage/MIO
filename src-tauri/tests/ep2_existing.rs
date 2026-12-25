@@ -7,9 +7,11 @@
 //! temp folder). No raw device is opened and no drive other than the scratch folder is read. The binary's CPU quiet gate
 //! refuses a run while the machine is busy; the test waits and runs again, only for that refusal.
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use std::time::{Duration, Instant};
 
 /// Bigger than the 64 MiB test size (`size_mb` 64), so the file is never too small for the run.
@@ -26,8 +28,7 @@ fn test_base() -> PathBuf {
 fn scratch(tag: &str) -> PathBuf {
     let base = test_base();
     if cfg!(windows) {
-        let drive = base.to_string_lossy().chars().next().map(|c| c.to_ascii_uppercase());
-        assert!(matches!(drive, Some('G' | 'R' | 'M')), "MAPIO_TEST_DIR {} is not on the test drive (G:, R:, M:)", base.display());
+        common::require_test_drive(&base);
     }
     let dir = base.join(format!("ep2-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -68,7 +69,7 @@ fn new_run_folders(root: &Path, dir: &Path, before: &(BTreeSet<String>, BTreeSet
 fn run_when_quiet(args: &[String]) -> Output {
     let deadline = Instant::now() + QUIET_WAIT;
     loop {
-        let out = Command::new(env!("CARGO_BIN_EXE_mapio-bench")).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).output().expect("run mapio-bench");
+        let out = common::bench().args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).output().expect("run mapio-bench");
         let err = String::from_utf8_lossy(&out.stderr);
         if out.status.success() || !err.contains("quiet gate") || Instant::now() >= deadline {
             return out;
@@ -160,7 +161,7 @@ fn existing_file_run_refuses_a_writing_test_before_touching_the_file() {
         "--existing-file".to_string(),
         target.to_string_lossy().into_owned(),
     ];
-    let output = Command::new(env!("CARGO_BIN_EXE_mapio-bench")).args(&args).stdout(Stdio::piped()).stderr(Stdio::piped()).output().expect("run mapio-bench");
+    let output = common::bench().args(&args).stdout(Stdio::piped()).stderr(Stdio::piped()).output().expect("run mapio-bench");
     let out = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     assert!(!output.status.success(), "a writing test on an existing file must be refused: {out}");
     assert!(out.contains("read-only"), "the refusal should name the read-only rule: {out}");

@@ -58,7 +58,7 @@
                                          "reason":  null
                                      },
                    "settle_gate":  {
-                                       "value":  "quiet: ok 16s; min_idle_s: 60; start temp 29 C (limit 40, baseline + 3); waited for temperature 0 s; hot: False",
+                                       "value":  "quiet: ok 16s; min_idle_s: 60; start temp 32 C (limit 40, baseline + 3); waited for temperature 0 s; hot: False",
                                        "reason":  null
                                    },
                    "fill_logical_pct":  {
@@ -98,11 +98,11 @@
                                            "reason":  "not set by G1 (MarkerTrim)"
                                        },
                    "temp_idle_baseline_c":  {
-                                                "value":  28,
+                                                "value":  31,
                                                 "reason":  null
                                             },
                    "temp_start_c":  {
-                                        "value":  29,
+                                        "value":  32,
                                         "reason":  null
                                     },
                    "temp_end_c":  {
@@ -203,8 +203,8 @@
                            },
                   "temp_idle_baseline_note":  "the session\u0027s first log 02h reading, before the ReTrim",
                   "wear_ledger":  {
-                                      "start_duw":  23453978,
-                                      "now_duw":  23453978,
+                                      "start_duw":  7000000,
+                                      "now_duw":  7000000,
                                       "used_bytes":  0,
                                       "planned_bytes":  1073741824,
                                       "after_bytes":  1073741824,

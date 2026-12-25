@@ -80,6 +80,8 @@ export function abRidge(a: BenchResult[] | null | undefined, b: BenchResult[] | 
     .sort((x, y) => Math.abs(y.g.log2Ratio as number) - Math.abs(x.g.log2Ratio as number))[0];
   const takeaway = !worst
     ? "No matched rows with latency on both sides."
+    : worst.g.log2Ratio === 0
+    ? "No difference: every latency is the same in both runs."
     : `Largest shift: ${worst.row} at ${worst.g.label}, ${fmtUs(worst.g.a)} to ${fmtUs(worst.g.b)} (${(worst.g.log2Ratio! >= 0 ? "B slower" : "B faster")}).`;
   return { rows, unmatchedA, unmatchedB, maxAbsLog2: maxAbs, takeaway };
 }

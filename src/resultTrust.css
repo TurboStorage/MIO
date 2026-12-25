@@ -29,3 +29,17 @@
   font-size: var(--fs-xs);
   opacity: 0.85;
 }
+.rt-passes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+.rt-pass-chip {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--panel-2, rgba(148, 163, 184, 0.14));
+  white-space: nowrap;
+}

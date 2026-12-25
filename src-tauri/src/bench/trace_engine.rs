@@ -97,6 +97,32 @@ fn recorded_submits(path: &std::path::Path) -> Vec<u64> {
     parse_fio_iolog(&std::fs::read_to_string(path).unwrap()).unwrap().ops.iter().map(|o| o.t_ns).collect()
 }
 
+/// The first submit that came before its due time in a trace with one request every `gap` ns. A busy machine only makes submits
+/// late, so the submits nearest to the schedule show where it starts: the third-nearest is the reference, with 5 ms slack for the
+/// jitter of recorded stamps. The gap to the submit before proves nothing: after a late one the next is on time and closer to it.
+fn early_submit(submits: &[u64], gap: u64) -> Option<usize> {
+    let off: Vec<i64> = submits.iter().enumerate().map(|(i, t)| *t as i64 - (i as u64 * gap) as i64).collect();
+    let mut near = off.clone();
+    near.sort_unstable();
+    off.iter().position(|d| d + 5_000_000 < near[2])
+}
+
+#[test]
+fn an_early_submit_is_found_and_a_late_one_is_not() {
+    const MS: u64 = 1_000_000;
+    let on_time: Vec<u64> = (0..20).map(|i| 1_000 * MS + i * 100 * MS).collect();
+    assert_eq!(early_submit(&on_time, 100 * MS), None);
+    let mut late = on_time.clone();
+    late[0] += 40 * MS;
+    late[7] += 68 * MS;
+    assert_eq!(early_submit(&late, 100 * MS), None, "late submits, each followed by one on time");
+    for i in [0, 7, 19] {
+        let mut early = late.clone();
+        early[i] = on_time[i] - 10 * MS;
+        assert_eq!(early_submit(&early, 100 * MS), Some(i));
+    }
+}
+
 #[test]
 fn replay_submits_follow_the_trace_gaps_scaled_and_capped() {
     let Some(dir) = scratch_dir("replay-pacing") else { return };
@@ -118,12 +144,9 @@ fn replay_submits_follow_the_trace_gaps_scaled_and_capped() {
         recorded_submits(&rec)
     };
     let span = |s: &[u64]| (s[s.len() - 1] - s[0]) as f64 / 1e9;
-    // Each submit is at or after its due time: no gap between submits is shorter than the traced gap (5 ms slack: recorded stamps jitter on Linux).
     let full = go("full.iolog", 1.0, None);
     assert_eq!(full.len(), 20);
-    for w in full.windows(2) {
-        assert!(w[1] - w[0] + 5_000_000 >= 100_000_000, "a submit came before its traced time: gap {} ns", w[1] - w[0]);
-    }
+    assert_eq!(early_submit(&full, 100_000_000), None, "a submit came before its traced time: {full:?}");
     let s1 = span(&full);
     assert!((1.85..2.6).contains(&s1), "a 1.9 s trace replays in about 1.9 s, got {s1} s");
     // Speed 2 halves the span.

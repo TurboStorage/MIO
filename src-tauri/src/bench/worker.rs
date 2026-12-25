@@ -62,12 +62,43 @@ pub(super) struct WriteStream {
 
 /// Warm tagged write sources only when several requests can overlap and no compress share is requested.
 /// The row setting overrides the platform default.
-pub(super) fn warms_source(unique: bool, qd: usize, compress_pct: Option<u32>, setting: Option<bool>) -> bool {
-    setting.unwrap_or(WARM_SOURCE_DEFAULT) && unique && qd > 1 && compress_pct.unwrap_or(0) == 0
+pub(super) fn warms_source(unique: bool, qd: usize, compress_pct: Option<u32>, smallest: u64, setting: Option<bool>) -> bool {
+    setting.unwrap_or_else(|| warms_by_default(cfg!(target_os = "linux"), smallest)) && unique && qd > 1 && compress_pct.unwrap_or(0) == 0
 }
 
-/// Whether writes warm their source when the row does not say (`warms_source`): on for Linux io_uring, off for Windows.
-pub(super) const WARM_SOURCE_DEFAULT: bool = cfg!(target_os = "linux");
+/// The smallest request that warms its source by default on Windows. At 1 MiB the touch raises the write rate there; at
+/// 4 KiB with many workers the processor is already the limit and the touch lowers it.
+const WARM_FROM_ON_WINDOWS: u64 = 1 << 20;
+
+/// Whether writes warm their source when the row does not say (`warms_source`): on Linux io_uring always, on Windows only
+/// when every request the worker sends is at least `WARM_FROM_ON_WINDOWS`.
+fn warms_by_default(linux: bool, smallest: u64) -> bool {
+    linux || smallest >= WARM_FROM_ON_WINDOWS
+}
+
+/// The smallest request a row sends: its block size, or the smallest line of its size mix.
+pub(super) fn smallest_request(spec: &TestSpec) -> u64 {
+    spec.size_mix.iter().flatten().map(|l| l.bs).min().unwrap_or(spec.bs)
+}
+
+/// Whether one worker of a row warms the sources of its writes. `spec` is what that worker runs: the row, or its stream.
+/// At a dedupe share of 100% every write sends the shared buffer, so none is warmed.
+pub(super) fn worker_warms(spec: &TestSpec, pattern: &str) -> bool {
+    spec.read_pct < 100 && spec.dedupe_pct.unwrap_or(0) < 100 && warms_source(tags_writes(pattern), spec.qd.max(1) as usize, spec.compress_pct, smallest_request(spec), spec.warm_source)
+}
+
+/// What the result records: whether any worker of the row warmed. Each stream decides for itself, with its own block size
+/// and depth, so a stream row is true when at least one of its writing streams warmed.
+pub(super) fn row_warms(spec: &TestSpec, pattern: &str) -> bool {
+    match &spec.streams {
+        Some(streams) => streams.iter().any(|st| {
+            let mut own = spec.clone();
+            (own.bs, own.qd, own.read_pct, own.streams) = (st.bs, st.qd.max(1), st.read_pct, None);
+            worker_warms(&own, pattern)
+        }),
+        None => worker_warms(spec, pattern),
+    }
+}
 
 /// Touches every 64-byte line of a write source (an 8-byte XOR with a value drawn from the write's sequence number), so
 /// the lines are in the CPU cache when the drive reads them. Each write's lines differ from the last write's, which also
@@ -96,7 +127,8 @@ impl WriteStream {
         // SAFETY: the slot is idle (not submitted, so no I/O uses its buffer), and `s.own` points to its own live buffer
         // of `s.len` bytes, owned by the worker's `bufs` for the whole worker.
         let b = unsafe { std::slice::from_raw_parts_mut(s.own, s.len as usize) };
-        if self.warm {
+        // A write that sends the shared buffer has no use for its own source in the cache.
+        if self.warm && !use_z {
             warm_source(b, *write_seq - 1);
         }
         tag_block(b, self.worker, *write_seq - 1, off);
@@ -547,10 +579,50 @@ pub(super) struct SeqCursor(pub(super) AtomicU64);
 
 pub(super) use super::timeline::Bins;
 
+/// A worker that already has requests must be able to reap them, even when no
+/// credits remain. Never block while holding the completion queue.
+fn take_credit(pool: &Option<AtomicU64>) -> bool {
+    let Some(v) = pool else { return true; };
+    let mut n = v.load(Ordering::Relaxed);
+    while n > 0 {
+        match v.compare_exchange_weak(n, n - 1, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return true,
+            Err(current) => n = current,
+        }
+    }
+    false
+}
+
+fn give_credit(pool: &Option<AtomicU64>) {
+    if let Some(v) = pool { v.fetch_add(1, Ordering::Relaxed); }
+}
+
+#[test]
+fn consumer_shared_depth_and_exact_stalls() {
+    let pool = Some(AtomicU64::new(3));
+    assert!(take_credit(&pool) && take_credit(&pool) && take_credit(&pool));
+    assert!(!take_credit(&pool));
+    give_credit(&pool);
+    assert!(take_credit(&pool) && !take_credit(&pool));
+    let mut acc = WorkerAcc::new();
+    let bins = Bins::new();
+    for (us,read) in [(9999.0,true),(10_000.0,true),(50_001.0,true),(1_000_000.0,false)] {
+        acc.record(0,us,None,us,read,4096,&bins);
+    }
+    assert_eq!(acc.stalls[0][0], (2,60_001.0));
+    assert_eq!(acc.stalls[0][1], (1,50_001.0));
+    assert_eq!(acc.stalls[0][2], (0,0.0));
+    assert_eq!(acc.stalls[1][4], (1,1_000_000.0));
+}
+
 pub(super) struct Shared {
+    pub(super) credits: Option<AtomicU64>,
     pub(super) flags: Flags,
     pub(super) next_seq: SeqCursor,
     pub(super) workers_done: AtomicU64,
+    /// Workers whose port ran on pread/pwrite because its io_uring ring could not be created (Linux). A ring is built at
+    /// the first request, so this is counted when a worker ends.
+    pub(super) ring_fallback: AtomicU64,
     /// Windows passthrough: the IOCTL issue counts of every worker, summed as they end (`IssueStats`).
     #[allow(dead_code)] // built only on the Windows path; no Linux reader yet
     pub(super) pt_issue: std::sync::Mutex<super::nvme_passthrough::IssueStats>,
@@ -682,6 +754,8 @@ impl Shared {
 /// end. A bin past the end of the shared bins goes into the last one.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct WorkerAcc {
+    pub(super) stalls: [[(u64, f64);5];2],
+    pub(super) cipher_ns: u64,
     /// Latency histogram, `PER_OCTAVE` buckets per octave.
     pub(super) hist: Vec<u64>,
     /// Submit-to-completion histogram when paced or using think_us.
@@ -804,6 +878,8 @@ impl DirLat {
 impl WorkerAcc {
     pub(super) fn new() -> WorkerAcc {
         WorkerAcc {
+            stalls: [[(0,0.0);5];2],
+            cipher_ns: 0,
             hist: vec![0; LAT_BUCKETS],
             submit_hist: vec![0; LAT_BUCKETS],
             br: 0,
@@ -887,6 +963,13 @@ impl WorkerAcc {
     pub(super) fn record(&mut self, bin: usize, lat_us: f64, submit_lat_us: Option<f64>, busy_us: f64, is_read: bool, bytes: u64, bins: &Bins) {
         self.advance(bin, bins);
         self.busy_us += busy_us;
+        if lat_us >= 10_000.0 {
+            for (counter, ms) in self.stalls[usize::from(!is_read)].iter_mut().zip([10,50,100,500,1000]) {
+                if lat_us < f64::from(ms) * 1000.0 { break; }
+                counter.0 += 1;
+                counter.1 += lat_us;
+            }
+        }
         self.cur_bytes += bytes;
         self.cur_ops += 1;
         let b = lat_bucket(lat_us);
@@ -1178,6 +1261,7 @@ impl Pacer {
 }
 
 pub(super) struct WorkerArgs {
+    pub(super) independent_seq: bool,
     pub(super) tid: u32,
     pub(super) sh: Arc<Shared>,
     pub(super) traffic_total: Arc<std::sync::Mutex<Traffic>>,
@@ -1215,7 +1299,7 @@ pub(super) type ReplayHandle = std::sync::Arc<std::sync::Mutex<super::trace::Rep
 /// `per_entry_stamp`, or around the blocking call); a flush test (FlushFileBuffers after every write) times the
 /// write plus its flush, as before.
 pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
-    let WorkerArgs { tid, sh, traffic_total, spec, pattern, per_entry_stamp, io: io_arg, bs, qd, size, raw_base, threads, per_worker_bytes, seed, pin, tuning, verify, buf, numa_node, perf_class, replay, trim_map } = a;
+    let WorkerArgs { tid, independent_seq, sh, traffic_total, spec, pattern, per_entry_stamp, io: io_arg, bs, qd, size, raw_base, threads, per_worker_bytes, seed, pin, tuning, verify, buf, numa_node, perf_class, replay, trim_map } = a;
     // N1/N3: `io` (the port, which drains its ring when dropped) is re-bound after the I/O memory below, so on every exit
     // (return or panic) the port is dropped FIRST and the buffers after it. This port's own leak handle decides whether
     // the buffers may be freed at all.
@@ -1227,6 +1311,14 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
     let mut info = WorkerInfo { pinned: pin, numa_node, perf_class, qd: qd as u32, seed: x0, ..Default::default() };
     let mut traffic = WorkerTraffic { local: Traffic::default(), total: traffic_total };
     let mut acc = WorkerAcc::new();
+    let mut cipher = match spec.cipher.map(super::cipher_bench::Transform::new).transpose() {
+        Ok(c) => c,
+        Err(e) => {
+            sh.setup_error(e.into());
+            sh.progress[tid as usize].bin.store(u64::MAX, Ordering::Release);
+            return WorkerOut { acc, secs: 0.0, traffic: traffic.local, info, cpu_ok: false, leaked: false };
+        }
+    };
     if let Some(c) = pin {
         if let Err(e) = sys::pin_current_thread(c) {
             sh.setup_error(e);
@@ -1363,9 +1455,12 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
     // CBW rows (Table 13-2) draw a byte offset over the active range, which the slots reach as `(slots_n - 1) * step + bs`.
     let cbw_row = is_cbw_dist(spec.dist.as_deref());
     let cbw_range = (slots_n - 1) * step + bs;
+    let mut locality = Locality::new(spec.dist.as_deref(), slots_n, step, seed ^ (tid as u64).rotate_left(25));
+    let paired = spec.dist.as_deref() == Some("paired-copy");
+    let mut copy_turn = 0u64;
     // The drive's logical sector (`TestSpec::logical_sector`, set by the PTS plan); 0 = a row that is not CBW, aligned to 512.
     let cbw_sector = if spec.logical_sector == 0 { 512 } else { spec.logical_sector };
-    let mut local_slot = if per_worker_bytes.is_some() { ((tid as u64) * (slots_n / threads as u64).max(1)) % slots_n } else { 0 };
+    let mut local_slot = if (independent_seq || per_worker_bytes.is_some()) && spec.file_count.unwrap_or(1) == 1 { ((tid as u64) * (slots_n / threads as u64).max(1)) % slots_n } else { 0 };
     let mut norepeat = spec.no_repeat.then(|| NoRepeatMap::new(slots_n, seed.wrapping_add((tid as u64) * 0x9E37_79B9_7F4A_7C15)));
     let mut submitted = 0u64;
     let mut write_seq = 0u64;
@@ -1401,7 +1496,20 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
                 }
             };
         }
-        let rel = if per_worker_bytes.is_some() && spec.seq {
+        // A blocking read owns the only slot until it completes. The next turn
+        // writes that same buffer into the disjoint second half of the test file.
+        if paired {
+            let half = slots_n / 2;
+            if half == 0 {
+                sh.io_error("Missing copy destination".into());
+                return (u64::MAX, true);
+            }
+            let read = copy_turn % 2 == 0;
+            let slot = copy_turn / 2 + if read { 0 } else { half };
+            copy_turn = (copy_turn + 1) % (2 * half);
+            return (raw_base + base_off + slot * step, read);
+        }
+        let rel = if (per_worker_bytes.is_some() || independent_seq) && spec.seq {
             let s = local_slot;
             local_slot = (local_slot + 1) % slots_n;
             s * step
@@ -1412,6 +1520,8 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
         } else if cbw_row {
             // A byte offset aligned to this request's size (Table 13-2), not a slot.
             cbw_byte_offset(x, cbw_range, size, cbw_sector)
+        } else if let Some(pattern) = &mut locality {
+            pattern.next(x) * step
         } else if spec.dist.is_some() {
             pick_dist(x, slots_n, spec.dist.as_deref()) * step
         } else {
@@ -1459,7 +1569,7 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
     let mut rng_dedupe = Xor(seed ^ ((tid as u64) + 1).wrapping_mul(0x517cc1b727220a95));
     let mut sync_writes = 0u64;
     let mut flush_count = 0u64;
-    let stream = WriteStream { cdm_z: pattern == "cdm_z", unique, dedupe_pct: dedupe_pct as u64, worker: tid, warm: warms_source(unique, qd, spec.compress_pct, spec.warm_source) };
+    let stream = WriteStream { cdm_z: pattern == "cdm_z", unique, dedupe_pct: dedupe_pct as u64, worker: tid, warm: worker_warms(&spec, &pattern) };
     // With verify on, reads are checked on this worker's own checker thread (see `ReadChecker`); it is drained before the
     // worker reports its totals, outside the measured window.
     let mut checker = match verify.as_ref().map(|v| ReadChecker::spawn(v.clone())) {
@@ -1478,7 +1588,11 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
             s.len = 0;
             return;
         }
-        stream.prepare(s, rd, off, zptr, &mut rng_dedupe, &mut write_seq);
+        if paired {
+            s.buf = s.own;
+        } else {
+            stream.prepare(s, rd, off, zptr, &mut rng_dedupe, &mut write_seq);
+        }
         s.off = off;
         s.is_read = rd;
         s.gen = if rd { 0 } else { write_seq };
@@ -1536,27 +1650,31 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
                     let now = Instant::now();
                     if let Some(d) = due.filter(|&d| now < d) {
                         waiting_for_pace = true;
-                        // Stamps the front request while the pacer holds it, so its CRC32C lands before its due time, not after it. Not for a
-                        // replay: its next traced request is taken from the trace only when it is sent (the pacer reads its due time
-                        // from the same cursor).
-                        if let Some(&(front, _, _)) = ready.front() {
-                            if replay.is_none() && pre.is_none_or(|(p, _, _)| p != front) {
-                                // SAFETY: a ready slot is idle (see the submit below); its buffer lives until the worker ends.
-                                let fs = unsafe { &mut *front };
-                                let (o, r, rlen, _) = draw(&mut x, &sh, &mut rng_size);
-                                if size_lines.is_some() {
-                                    fs.len = u32::try_from(rlen).unwrap_or(0);
+                        let rem = pace_after_prep(d, || {
+                            // Stamps the front request while the pacer holds it, so its CRC32C lands before its due time, not after it. Not for a
+                            // replay: its next traced request is taken from the trace only when it is sent (the pacer reads its due time
+                            // from the same cursor).
+                            if let Some(&(front, _, _)) = ready.front() {
+                                if replay.is_none() && pre.is_none_or(|(p, _, _)| p != front) {
+                                    // SAFETY: a ready slot is idle (see the submit below); its buffer lives until the worker ends.
+                                    let fs = unsafe { &mut *front };
+                                    let (o, r, rlen, _) = draw(&mut x, &sh, &mut rng_size);
+                                    if size_lines.is_some() {
+                                        fs.len = u32::try_from(rlen).unwrap_or(0);
+                                    }
+                                    prep(fs, r, o);
+                                    pre = Some((front, o, r));
                                 }
-                                prep(fs, r, o);
-                                pre = Some((front, o, r));
                             }
-                        }
-                        let rem = d.saturating_duration_since(now);
+                        }, Instant::now);
                         if inflight == 0 {
                             std::thread::sleep(rem.min(Duration::from_millis(10)));
                             continue;
                         }
-                        wait_cap_ms = (rem.as_millis() as u32).clamp(1, 50);
+                        wait_cap_ms = pace_wait_ms(rem);
+                    } else if !take_credit(&sh.credits) {
+                        if inflight == 0 { std::thread::yield_now(); }
+                        else { waiting_for_pace = true; wait_cap_ms = 1; }
                     } else if let Some((sp, t_done, _)) = ready.pop_front() {
                         let commit_at = Instant::now();
                         let cohort_start = sh.base + Duration::from_nanos(sh.flags.measure_ns.load(Ordering::Acquire));
@@ -1604,6 +1722,7 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
                                 }
                             }
                             Err(code) => {
+                                give_credit(&sh.credits);
                                 if due_cohort { acc.pressure_failures += 1; }
                                 if !rd { claims.abandon(off); }
                                 if sh.request_failed(if rd { "read" } else { "write" }, off, format!("OS error code {code}")) {
@@ -1652,6 +1771,7 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
                     // the first field of the #[repr(C)] Slot, and the boxed slot lives until the worker ends.
                     let s = unsafe { &mut *sp };
                     inflight -= 1;
+                    give_credit(&sh.credits);
                     if let Err(e) = request_outcome(&sh, s) {
                         if arrival_in_window(&sh, s.intended_start) { acc.pressure_failures += 1; }
                         if !s.is_read { claims.abandon(s.off); }
@@ -1680,8 +1800,14 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
                         t_slot = t;
                         prev_end = Some(t);
                         (e_w0, e_w1) = sh.window();
-                        e_measuring = counts_in_window(sh.flags.measure.load(Ordering::Acquire), sh.ns(t), e_w1);
-                        e_bin = if e_measuring { sh.bin_at(t) } else { 0 };
+                        let (in_win, next_bin) = evaluate_post_flush_window(
+                            sh.flags.measure.load(Ordering::Acquire),
+                            sh.ns(t),
+                            e_w1,
+                            sh.bin_at(t),
+                        );
+                        e_measuring = in_win;
+                        e_bin = next_bin;
                         if e_measuring {
                             acc.advance(e_bin, &sh.bins);
                             counted_late = true;
@@ -1745,22 +1871,28 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
                     let due = pacer.peek_due(ready_at);
                     let now = Instant::now();
                     if let Some(d) = due.filter(|&d| now < d) {
-                        // Stamps the front request while the pacer holds it, so its CRC32C lands before its due time, not after it. Not for a
-                        // replay: its next traced request is taken from the trace only when it is sent (the pacer reads its due time
-                        // from the same cursor).
-                        if let Some(&(front, _, _)) = ready.front() {
-                            if replay.is_none() && pre.is_none_or(|(p, _, _)| p != front) {
-                                // SAFETY: a ready slot is idle (see the submit below); its buffer lives until the worker ends.
-                                let fs = unsafe { &mut *front };
-                                let (o, r, rlen, _) = draw(&mut x, &sh, &mut rng_size);
-                                if size_lines.is_some() {
-                                    fs.len = u32::try_from(rlen).unwrap_or(0);
+                        let rem = pace_after_prep(d, || {
+                            // Stamps the front request while the pacer holds it, so its CRC32C lands before its due time, not after it. Not for a
+                            // replay: its next traced request is taken from the trace only when it is sent (the pacer reads its due time
+                            // from the same cursor).
+                            if let Some(&(front, _, _)) = ready.front() {
+                                if replay.is_none() && pre.is_none_or(|(p, _, _)| p != front) {
+                                    // SAFETY: a ready slot is idle (see the submit below); its buffer lives until the worker ends.
+                                    let fs = unsafe { &mut *front };
+                                    let (o, r, rlen, _) = draw(&mut x, &sh, &mut rng_size);
+                                    if size_lines.is_some() {
+                                        fs.len = u32::try_from(rlen).unwrap_or(0);
+                                    }
+                                    prep(fs, r, o);
+                                    pre = Some((front, o, r));
                                 }
-                                prep(fs, r, o);
-                                pre = Some((front, o, r));
                             }
-                        }
-                        next_wait_ms = (d.saturating_duration_since(now).as_millis() as u32).clamp(1, 50);
+                        }, Instant::now);
+                        next_wait_ms = pace_wait_ms(rem);
+                        break;
+                    }
+                    if !take_credit(&sh.credits) {
+                        if inflight == 0 { std::thread::yield_now(); }
                         break;
                     }
                     let (sp, t_done, _) = ready.pop_front().unwrap();
@@ -1809,6 +1941,7 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
                             }
                         }
                         Err(code) => {
+                            give_credit(&sh.credits);
                             if due_cohort { acc.pressure_failures += 1; }
                             if !rd { claims.abandon(off); }
                             if sh.request_failed(if rd { "read" } else { "write" }, off, format!("OS error code {code}")) {
@@ -1867,6 +2000,7 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
                     // the first field of the #[repr(C)] Slot, and the boxed slot lives until the worker ends.
                     let s = unsafe { &mut *sp };
                     inflight -= 1;
+                    give_credit(&sh.credits);
                     if let Err(e) = request_outcome(&sh, s) {
                         if arrival_in_window(&sh, s.intended_start) { acc.pressure_failures += 1; }
                         if !s.is_read { claims.abandon(s.off); }
@@ -1895,8 +2029,14 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
                         t_slot = t;
                         prev_end = Some(t);
                         (e_w0, e_w1) = sh.window();
-                        e_measuring = counts_in_window(sh.flags.measure.load(Ordering::Acquire), sh.ns(t), e_w1);
-                        e_bin = if e_measuring { sh.bin_at(t) } else { 0 };
+                        let (in_win, next_bin) = evaluate_post_flush_window(
+                            sh.flags.measure.load(Ordering::Acquire),
+                            sh.ns(t),
+                            e_w1,
+                            sh.bin_at(t),
+                        );
+                        e_measuring = in_win;
+                        e_bin = next_bin;
                         if e_measuring {
                             acc.advance(e_bin, &sh.bins);
                             counted_late = true;
@@ -1938,6 +2078,8 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
             }
         }
         Io::Sync(f) => {
+            let mut last_flush = Instant::now();
+            let mut dirty_bytes = 0u64;
             let mut slot_ready_at: Option<Instant> = None;
             while !sh.flags.stop.load(Ordering::Relaxed) && quota_left(submitted) {
                 // TRIM in the mix: one draw per turn decides whether this turn is a trim of one block of the active range.
@@ -2023,6 +2165,15 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
                 if s.len == 0 { break; }
                 // SAFETY: blocking call, nothing else uses the buffer meanwhile; it holds `s.len` bytes.
                 let buf = unsafe { std::slice::from_raw_parts_mut(s.buf, s.len as usize) };
+                // Throughput includes the host transform. Device service timing starts after it.
+                let cipher_ns = if let Some(c) = &mut cipher {
+                    let begin = Instant::now();
+                    if rd || c.apply(buf, off).is_err() {
+                        sh.io_error("Encryption benchmark transform failed".into());
+                        break;
+                    }
+                    begin.elapsed().as_nanos() as u64
+                } else { 0 };
                 let t0 = Instant::now();
                 { let (bw0, bw1) = sh.window(); sh.busy.change_worker(&mut busy_n, sh.ns(t0), 1, bw0, bw1); }
                 sh.note_submit(t0, rd, off, bs);
@@ -2060,15 +2211,20 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
                         m.clear(off, rlen);
                     }
                 }
-                if fsync_n > 0 && !rd {
+                if !rd && (fsync_n > 0 || spec.flush_bytes.is_some() || spec.flush_ms.is_some()) {
                     sync_writes += 1;
-                    if sync_writes.is_multiple_of(fsync_n as u64) {
+                    dirty_bytes = dirty_bytes.saturating_add(rlen);
+                    if (fsync_n > 0 && sync_writes.is_multiple_of(fsync_n as u64))
+                        || spec.flush_bytes.is_some_and(|n| dirty_bytes >= n)
+                        || spec.flush_ms.is_some_and(|ms| t1.duration_since(last_flush) >= Duration::from_millis(ms)) {
                         flush_count += 1;
                         if let Err(e) = flush_file_checked_faulted(&sh, f) {
                             sh.io_error(format!("Flushing the file failed: {e}"));
                             break;
                         }
                         t1 = Instant::now();
+                        last_flush = t1;
+                        dirty_bytes = 0;
                     }
                 }
                 { let (bw0, bw1) = sh.window(); sh.busy.change_worker(&mut busy_n, sh.ns(t1), -1, bw0, bw1); }
@@ -2080,6 +2236,7 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
                 }
                 if counts_in_window(sh.flags.measure.load(Ordering::Acquire), sh.ns(t1), sh.flags.stop_ns.load(Ordering::Acquire)) {
                     last_measured_end = Some(t1);
+                    acc.cipher_ns = acc.cipher_ns.saturating_add(cipher_ns);
                     let bin = sh.bin_at(t1);
                     if size_lines.is_some() {
                         acc.size_ops[li] += 1;
@@ -2166,6 +2323,11 @@ pub(super) fn worker(a: WorkerArgs) -> WorkerOut {
     info.migrations = place.migrations;
     info.flushes = flush_count;
     info.last_cpu = place.last;
+    if let Io::Port(p) = &io {
+        if sys::uring_state(p) == Some(false) {
+            sh.ring_fallback.fetch_add(1, Ordering::Relaxed);
+        }
+    }
     sh.workers_done.fetch_add(1, Ordering::Release);
     // Windows passthrough: this worker's IOCTL issue counts go into the run's sum (the runner reads it after the join).
     #[cfg(windows)]
@@ -2216,6 +2378,18 @@ pub(super) fn verify_done(v: Option<&VerifyCtx>, checker: Option<&mut ReadChecke
 /// them in the measurement window would inflate MB/s and IOPS.
 pub(super) fn counts_in_window(measuring: bool, t_ns: u64, stop_ns: u64) -> bool {
     measuring && t_ns <= stop_ns
+}
+
+/// Window decision for a write flush whose completion stamp arrives after the batch completion stamp:
+/// excludes flushed writes finishing after `stop_ns` without disturbing earlier completions in the batch.
+pub(super) fn evaluate_post_flush_window(
+    measure_active: bool,
+    flush_done_ns: u64,
+    stop_ns: u64,
+    flush_bin: usize,
+) -> (bool, usize) {
+    let in_win = counts_in_window(measure_active, flush_done_ns, stop_ns);
+    (in_win, if in_win { flush_bin } else { 0 })
 }
 
 /// Whether a paced arrival belongs to the measured offered-load cohort, based on its scheduled due instant rather than
@@ -2433,6 +2607,33 @@ pub(super) fn split_latencies(start: Instant, issued: Option<Instant>, done: Ins
         }
         None => (done - start, Duration::ZERO),
     }
+}
+
+// Stamping runs inside the pacing budget. Reading the clock first would
+// charge preparation twice and could delay a request that is already due.
+fn pace_after_prep(due: Instant, prepare: impl FnOnce(), clock: impl FnOnce() -> Instant) -> Duration {
+    prepare();
+    due.saturating_duration_since(clock())
+}
+
+// Poll completions without blocking when preparation used the entire budget.
+fn pace_wait_ms(remaining: Duration) -> u32 {
+    if remaining.is_zero() { 0 } else { remaining.as_millis().clamp(1, 50) as u32 }
+}
+
+#[cfg(test)]
+#[test]
+fn paced_wait_counts_preparation_against_the_deadline() {
+    let base = Instant::now();
+    let due = base + Duration::from_millis(10);
+    for (cost, left) in [(0, 10), (2, 8), (10, 0), (12, 0)] {
+        let now = std::cell::Cell::new(base);
+        let remaining = pace_after_prep(due, || now.set(base + Duration::from_millis(cost)), || now.get());
+        assert_eq!(remaining, Duration::from_millis(left));
+        assert_eq!(pace_wait_ms(remaining), left as u32);
+    }
+    assert_eq!(pace_wait_ms(Duration::from_micros(1)), 1);
+    assert_eq!(pace_wait_ms(Duration::from_secs(1)), 50);
 }
 
 /// Latencies of one async completion: `(submit, intended)`. Both are measured to the same completion time: the batch
@@ -2764,16 +2965,47 @@ mod request_buffer_tests {
     }
 
     #[test]
+    fn a_write_that_sends_the_shared_buffer_leaves_its_own_source_alone() {
+        let len = 2 * 4096;
+        let (mut own, mut shared) = (Aligned::new(len), Aligned::new(len));
+        let zptr = shared.slice().as_mut_ptr();
+        let mut rng = Xor(7);
+        for (dedupe_pct, touched) in [(100, false), (0, true)] {
+            own.slice().fill(0);
+            let mut slot = sys::Slot::new(own.slice().as_mut_ptr(), len as u32);
+            let stream = WriteStream { cdm_z: false, unique: true, dedupe_pct, worker: 1, warm: true };
+            stream.prepare(&mut slot, false, 0, Some(zptr), &mut rng, &mut 0);
+            assert_eq!(std::ptr::eq(slot.buf, zptr), dedupe_pct == 100);
+            // The second line of each unit holds no tag, so only the warming changes it.
+            assert_eq!(own.slice()[64..72].iter().any(|&b| b != 0), touched, "dedupe {dedupe_pct}%");
+        }
+    }
+
+    #[test]
     fn a_warmed_write_touches_every_line_of_its_source_and_only_rows_with_depth_warm() {
-        // The default is enabled on Linux and disabled on Windows.
-        assert_eq!(warms_source(true, 32, None, None), cfg!(target_os = "linux"));
+        // The default: every size on Linux; on Windows only writes of 1 MiB and up.
+        const KIB: u64 = 1024;
+        for smallest in [512, 4 * KIB, 64 * KIB, 1024 * KIB, 4096 * KIB] {
+            assert!(warms_by_default(true, smallest), "Linux, {smallest} bytes");
+        }
+        for (smallest, on) in [(512, false), (4 * KIB, false), (128 * KIB, false), (1024 * KIB - 512, false), (1024 * KIB, true), (4096 * KIB, true)] {
+            assert_eq!(warms_by_default(false, smallest), on, "Windows, {smallest} bytes");
+        }
+        assert_eq!(warms_source(true, 32, None, 4 * KIB, None), cfg!(target_os = "linux"));
+        assert!(warms_source(true, 8, None, 1024 * KIB, None));
+        assert!(!warms_source(true, 1, None, 1024 * KIB, None), "QD1 stays off at every size");
+        // A size mix follows its smallest line, so a mix with small writes keeps the default for small writes.
+        let mut spec: TestSpec = serde_json::from_value(serde_json::json!({"name": "mix", "bs": 1048576, "qd": 8, "threads": 1, "seq": false, "read_pct": 0})).unwrap();
+        assert_eq!(smallest_request(&spec), 1024 * KIB);
+        spec.size_mix = serde_json::from_value(serde_json::json!([{"bs": 4096, "pct": 50}, {"bs": 1048576, "pct": 50}])).unwrap();
+        assert_eq!(smallest_request(&spec), 4 * KIB);
         // Turned on: tagged patterns with more than one request in flight and no compress share.
-        assert!(warms_source(true, 32, None, Some(true)) && warms_source(true, 2, Some(0), Some(true)));
-        assert!(!warms_source(true, 1, None, Some(true)), "QD1: the touch would sit on the request's own path");
-        assert!(!warms_source(false, 32, None, Some(true)), "zero, repeat and cdm_z keep their exact bytes");
-        assert!(!warms_source(true, 32, Some(50), Some(true)), "a compress share keeps its exact bytes");
-        // Turned off: never, on either OS.
-        assert!(!warms_source(true, 32, None, Some(false)));
+        assert!(warms_source(true, 32, None, 4 * KIB, Some(true)) && warms_source(true, 2, Some(0), 4 * KIB, Some(true)));
+        assert!(!warms_source(true, 1, None, 4 * KIB, Some(true)), "QD1: the touch would sit on the request's own path");
+        assert!(!warms_source(false, 32, None, 4 * KIB, Some(true)), "zero, repeat and cdm_z keep their exact bytes");
+        assert!(!warms_source(true, 32, Some(50), 4 * KIB, Some(true)), "a compress share keeps its exact bytes");
+        // Turned off: never, on either OS and at any size.
+        assert!(!warms_source(true, 32, None, 4 * KIB, Some(false)) && !warms_source(true, 8, None, 1024 * KIB, Some(false)));
         // Through the production step: every 64-byte line of the sent source differs from the previous send, and no
         // 4 KiB unit repeats.
         let len = 2 * 4096;
@@ -2922,4 +3154,27 @@ fn abandoned_and_cancelled_requests_release_their_claims() {
     }
     assert!(ctx.claim_write(0, 8192));
     ctx.abandon_write(0, 8192);
+}
+
+#[cfg(test)]
+#[test]
+fn mixed_batch_keeps_pre_stop_read_and_excludes_post_stop_flushed_write() {
+    let bins = Bins::new();
+    let mut acc = WorkerAcc::new();
+    let stop_ns = 1_000_000_000u64;
+
+    let read_done_ns = 999_900_000u64;
+    assert!(counts_in_window(true, read_done_ns, stop_ns));
+    acc.record(9, 120.0, None, 120.0, true, 4096, &bins);
+
+    let (post_flush_in_win, post_flush_bin) = evaluate_post_flush_window(true, 1_005_000_000, stop_ns, 10);
+    assert!(!post_flush_in_win);
+    assert_eq!(post_flush_bin, 0);
+
+    assert_eq!(evaluate_post_flush_window(true, stop_ns, stop_ns, 9), (true, 9));
+
+    acc.flush(&bins);
+    assert_eq!(acc.ops(), 1);
+    assert_eq!(acc.bytes(), 4096);
+    assert_eq!(bins.bytes_vec().iter().sum::<u64>(), 4096);
 }

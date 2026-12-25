@@ -54,6 +54,15 @@ export default function TuningControls({ profile, onChange, disabled, selectedNa
   const setTuning = (patch: Partial<NonNullable<Profile["tuning"]>>) =>
     set({ tuning: { ...(profile.tuning ?? {}), ...patch } });
   const affinityId = useId();
+  const activeEngine = selectedNativeEngine ?? ((profile.tuning?.engine as string) === "default" ? "native" : (profile.tuning?.engine ?? "native"));
+  const isLibaio = activeEngine === "libaio";
+  const isPreadv2 = activeEngine === "preadv2";
+  const isIoring = activeEngine === "ioring";
+  const isPassthrough = activeEngine === "passthrough";
+  const supportsRegistered = isIoring;
+  const supportsPoll = !isLibaio && !isPreadv2;
+  const supportsBatching = !isLibaio && !isPreadv2;
+  const supportsSyncQ1 = !isLibaio;
 
   return (
     <div className="be-tuning-controls">
@@ -97,12 +106,16 @@ export default function TuningControls({ profile, onChange, disabled, selectedNa
             }}
           />
         </label>
-        <label className="be-chk" title="Blocking positional I/O at QD1 instead of asynchronous completion. DiskSpd: none (always overlapped I/O); fio: ioengine=psync (sync engine at QD1).">
-          <input type="checkbox" checked={!!profile.sync_q1} onChange={(e) => set({ sync_q1: e.target.checked, sync_q1_auto: undefined })} disabled={disabled} /> Sync Q1
-        </label>
-        <label className="be-chk" title="Stamp each completion entry individually instead of once per batch. DiskSpd: no equivalent; fio: no equivalent (MapIO timing detail).">
-          <input type="checkbox" checked={!!profile.per_entry_stamp} onChange={(e) => set({ per_entry_stamp: e.target.checked })} disabled={disabled} /> Per-entry stamp
-        </label>
+        {supportsSyncQ1 && (
+          <label className="be-chk" title="Blocking positional I/O at QD1 instead of asynchronous completion. DiskSpd: none (always overlapped I/O); fio: ioengine=psync (sync engine at QD1).">
+            <input type="checkbox" checked={!!profile.sync_q1} onChange={(e) => set({ sync_q1: e.target.checked, sync_q1_auto: undefined })} disabled={disabled} /> Sync Q1
+          </label>
+        )}
+        {!isLibaio && (
+          <label className="be-chk" title="Stamp each completion entry individually instead of once per batch. DiskSpd: no equivalent; fio: no equivalent (MapIO timing detail).">
+            <input type="checkbox" checked={!!profile.per_entry_stamp} onChange={(e) => set({ per_entry_stamp: e.target.checked })} disabled={disabled} /> Per-entry stamp
+          </label>
+        )}
       </div>
 
       <div className="be-row" style={{ flexWrap: "wrap", gap: "var(--sp-3)", marginTop: "var(--sp-2)" }}>
@@ -123,12 +136,12 @@ export default function TuningControls({ profile, onChange, disabled, selectedNa
             <option value="preadv2" title="Linux only">preadv2 (Linux only)</option>
           </select>
         </label>}
-        {(profile.tuning?.engine === "libaio" || profile.tuning?.engine === "preadv2") && (
+        {(isLibaio || isPreadv2) && (
           <span style={{ fontSize: "var(--fs-sm)", opacity: 0.8 }} title="Linux only. Mirrors the refusal rules in src-tauri/src/bench/io_knobs.rs.">
-            {profile.tuning?.engine === "libaio" ? ENGINE_LIMITS.libaio : ENGINE_LIMITS.preadv2}
+            {isLibaio ? ENGINE_LIMITS.libaio : ENGINE_LIMITS.preadv2}
           </span>
         )}
-        {profile.tuning?.engine === "preadv2" && (
+        {isPreadv2 && (
           <>
             <label className="be-chk" title="RWF_HIPRI: polled-completion hint to the kernel. DiskSpd: none; fio: pvsync2 hipri=1.">
               <input type="checkbox" checked={!!profile.tuning?.rwf_hipri} onChange={(e) => setTuning({ rwf_hipri: e.target.checked })} disabled={disabled} /> RWF hipri
@@ -142,22 +155,28 @@ export default function TuningControls({ profile, onChange, disabled, selectedNa
             </label>
           </>
         )}
-        <label className="be-chk" title="Register request buffers and file with the engine (io_uring fixed buffers/files, or IoRing registration). Refused on IOCP. DiskSpd: none; fio: fixedbufs=1 and registerfiles=1 (io_uring).">
-          <input type="checkbox" checked={!!profile.tuning?.registered} onChange={(e) => setTuning({ registered: e.target.checked })} disabled={disabled} /> Registered
-        </label>
-        <label title="Completion polling: spin (busy poll, both systems); iopoll and sqpoll are Linux io_uring setups. DiskSpd: none; fio: hipri=1 (IOPOLL), sqthread_poll=1 (SQPOLL), io_uring only; spin has no direct fio equivalent.">
-          Poll
-          <select value={profile.tuning?.poll ?? "none"} onChange={(e) => setTuning({ poll: e.target.value as "none" | "spin" | "iopoll" | "sqpoll" })} disabled={disabled}>
-            <option value="none">None</option>
-            <option value="spin">Spin (both)</option>
-            <option value="iopoll">IOPOLL (Linux)</option>
-            <option value="sqpoll">SQPOLL (Linux)</option>
-          </select>
-        </label>
-        <label title="Requests submitted per call. Empty = no batching. Must not exceed QD. DiskSpd: none; fio: iodepth_batch_submit.">
-          Submit batch
-          <NumField v={profile.tuning?.submit_batch} onChange={(n) => setTuning({ submit_batch: n || undefined })} min={0} w={46} ph="0" disabled={disabled} />
-        </label>
+        {supportsRegistered && (
+          <label className="be-chk" title="Register request buffers and file with the engine (io_uring fixed buffers/files, or IoRing registration). Refused on IOCP. DiskSpd: none; fio: fixedbufs=1 and registerfiles=1 (io_uring).">
+            <input type="checkbox" checked={!!profile.tuning?.registered} onChange={(e) => setTuning({ registered: e.target.checked })} disabled={disabled} /> Registered
+          </label>
+        )}
+        {supportsPoll && (
+          <label title="Completion polling: spin (busy poll, both systems); iopoll and sqpoll are Linux io_uring setups. DiskSpd: none; fio: hipri=1 (IOPOLL), sqthread_poll=1 (SQPOLL), io_uring only; spin has no direct fio equivalent.">
+            Poll
+            <select value={profile.tuning?.poll ?? "none"} onChange={(e) => setTuning({ poll: e.target.value as "none" | "spin" | "iopoll" | "sqpoll" })} disabled={disabled}>
+              <option value="none">None</option>
+              <option value="spin">Spin (both)</option>
+              {!isPassthrough && <option value="iopoll">IOPOLL (Linux)</option>}
+              {!isPassthrough && <option value="sqpoll">SQPOLL (Linux)</option>}
+            </select>
+          </label>
+        )}
+        {supportsBatching && (
+          <label title="Requests submitted per call. Empty = no batching. Must not exceed QD. DiskSpd: none; fio: iodepth_batch_submit.">
+            Submit batch
+            <NumField v={profile.tuning?.submit_batch} onChange={(n) => setTuning({ submit_batch: n || undefined })} min={0} w={46} ph="0" disabled={disabled} />
+          </label>
+        )}
         <label title="Minimum completions returned by one wait. Empty = 1. DiskSpd: none; fio: iodepth_batch_complete_min.">
           Reap min
           <NumField v={profile.tuning?.reap_min} onChange={(n) => setTuning({ reap_min: n || undefined })} min={0} w={46} ph="1" disabled={disabled} />

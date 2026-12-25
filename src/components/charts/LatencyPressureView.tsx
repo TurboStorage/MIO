@@ -198,7 +198,22 @@ export default function LatencyPressureView({ run, comparisonRun, onShowTelemetr
             </article>)}
           </div>
           <div className="lpv-heat-wrap">
-            <div className="cb-head"><h3>Load by latency</h3><ChartExport /></div>
+            <div className="cb-head"><h3>Load by latency</h3><ChartExport
+              title={`Load by latency · ${run.label}`}
+              rows={() => ({
+                headers: ["Test / Point", "Offered (IOPS)", "Achieved (IOPS)", "p50 (µs)", "p99 (µs)", "p99.9 (µs)", "Completed I/Os", "Latency basis"],
+                rows: plotPoints.map((p) => [
+                  p.label,
+                  p.offered ?? "",
+                  p.achieved,
+                  p.p50 > 0 ? p.p50 : "",
+                  p.p99 > 0 ? p.p99 : "",
+                  p.p999 > 0 ? p.p999 : "",
+                  p.completed,
+                  p.latencyBasis ?? "",
+                ]),
+              })}
+            /></div>
             <p>Observed percentile values for each measured load. Color indicates relative latency within this run.</p>
             <div className="lpv-heat" role="table" aria-label="Load by latency percentile heatmap">
               <div className="lpv-heat-row header" role="row"><span role="columnheader">Load</span><span role="columnheader">p50</span><span role="columnheader">p99</span><span role="columnheader">p99.9</span></div>

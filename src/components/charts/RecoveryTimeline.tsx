@@ -168,23 +168,23 @@ export default function RecoveryTimeline({ runId, result }: { runId: number; res
   ];
   const writtenTemperature: ChartSeries[] = [
     { name: "GB written", color: "#fbb024", mean: chart.gbWritten },
-    { name: "°C", color: "#fb7185", mean: chart.temperature, axis: "right" },
+    { name: "°C", color: "#ff895b", mean: chart.temperature, axis: "right" },
   ];
   const latency: ChartSeries[] = [
     { name: "p50 bucket upper bound", color: "#22d3ee", mean: chart.p50 },
-    { name: "p99 bucket upper bound", color: "#fb7185", mean: chart.p99 },
+    { name: "p99 bucket upper bound", color: "#ff895b", mean: chart.p99 },
   ];
   const latencyAvailable = chart.p50.some((n) => n != null) || chart.p99.some((n) => n != null);
   return (
     <div className="lpv-recovery-timeline" aria-label={`Recovery timeline for ${result.name}`}>
       <p className="lpv-recovery-note">{result.name} · elapsed time from this row’s measured start. IOPS and throughput share the saved bin timeline. Bytes written are reconstructed from total bytes and read bytes (or the saved all-read/all-write row definition); mixed rows without a read split remain unavailable. Temperature uses the saved wall-clock start offset and telemetry cadence; bins without a fresh nearby sample stay blank. Per-second p50 and p99 are upper bounds from the saved 8-buckets-per-octave latency histogram.</p>
-      <ChartBox title="IOPS and throughput over time">
+      <ChartBox title="IOPS and throughput over time" rows={() => ({headers:["Time (s)","IOPS","MB/s"],rows:chart.t.map((t,i)=>[t,chart.iops[i],chart.mbps[i]])})}>
         <SeriesChart t_s={chart.t} series={throughput} leftLabel="IOPS" rightLabel="MB/s" range={range} height={230} />
       </ChartBox>
-      <ChartBox title="Latency over time">
+      <ChartBox title="Latency over time" rows={() => ({headers:["Time (s)","p50 upper bound (µs)","p99 upper bound (µs)"],rows:chart.t.map((t,i)=>[t,chart.p50[i],chart.p99[i]])})}>
         {latencyAvailable ? <SeriesChart t_s={chart.t} series={latency} leftLabel="Latency (µs)" range={range} height={200} /> : <p className="lpv-recovery-note">Per-second latency histogram was not recorded.</p>}
       </ChartBox>
-      <ChartBox title="Bytes written and temperature">
+      <ChartBox title="Bytes written and temperature" rows={() => ({headers:["Time (s)","GB written","Temperature (°C)"],rows:chart.t.map((t,i)=>[t,chart.gbWritten[i],chart.temperature[i]])})}>
         <SeriesChart t_s={chart.t} series={writtenTemperature} leftLabel="GB written" rightLabel="°C" range={range} height={230} gapLabel={chart.hasBytes ? undefined : "Written bytes not available in this saved series"} />
       </ChartBox>
       <p className="lpv-recovery-note">Source: MapIO saved row series{telemetryFile ? " and drive telemetry" : "; no drive telemetry file was saved"}. Gaps mean the source did not record a value.</p>

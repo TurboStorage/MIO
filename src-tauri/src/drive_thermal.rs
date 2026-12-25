@@ -258,6 +258,9 @@ static DRIVE_QUERIES: QueryGate = QueryGate::new();
 
 /// Called at the start of each run: a drive that hung in an earlier run is tried again (once).
 pub fn reset_query_gate() {
+    // A new run looks the adapters up again.
+    #[cfg(windows)]
+    crate::drive_query::forget_senders();
     #[cfg(any(windows, target_os = "linux"))]
     DRIVE_QUERIES.reset();
 }
@@ -462,8 +465,13 @@ pub(crate) mod win {
     /// One NVMe protocol-specific query (STORAGE_PROPERTY_QUERY with `property` 49 StorageAdapterProtocolSpecificProperty
     /// or 50 StorageDeviceProtocolSpecificProperty, ProtocolTypeNvme): `data_type` 1 = Identify (`value` = CNS),
     /// 2 = log page (`value` = log ID).
-    fn nvme_query(dev: &Dev, property: u32, data_type: u32, value: u32, len: usize) -> Option<Vec<u8>> {
-        nvme_query_via(&|input, out| dev.ioctl(IOCTL_STORAGE_QUERY_PROPERTY, input, out), property, data_type, value, len)
+    fn nvme_query(n: u32, dev: &Dev, property: u32, data_type: u32, value: u32, len: usize) -> Option<Vec<u8>> {
+        nvme_query_via(&|input, out| query(n, dev, input, out), property, data_type, value, len)
+    }
+
+    /// One property query that can reach the drive. A disk behind a USB adapter is asked under the adapter rule.
+    fn query(n: u32, dev: &Dev, input: &[u8], out: &mut [u8]) -> Option<usize> {
+        crate::drive_query::usb_paced(n, || dev.ioctl(IOCTL_STORAGE_QUERY_PROPERTY, input, out))
     }
 
     /// The query buffer: the property id, then the protocol data at byte 8 (type 3 NVMe, data type, request value,
@@ -529,7 +537,7 @@ pub(crate) mod win {
         // device error; a reply that came back but does not check out has none.
         let os_err = std::cell::RefCell::new(None);
         let io = |input: &[u8], out: &mut [u8]| {
-            let r = dev.ioctl(IOCTL_STORAGE_QUERY_PROPERTY, input, out);
+            let r = query(n, &dev, input, out);
             if r.is_none() {
                 *os_err.borrow_mut() = Some(std::io::Error::last_os_error().to_string());
             }
@@ -545,8 +553,9 @@ pub(crate) mod win {
         if cfg!(test) {
             return None;
         }
-        let dev = Dev::open(&format!(r"\\.\PhysicalDrive{}", disk_number(path)?))?;
-        nvme_query(&dev, 50, 2, 2, 512).as_deref().and_then(parse_smart_thermal)
+        let n = disk_number(path)?;
+        let dev = Dev::open(&format!(r"\\.\PhysicalDrive{n}"))?;
+        nvme_query(n, &dev, 50, 2, 2, 512).as_deref().and_then(parse_smart_thermal)
     }
 
     /// StorageDeviceProperty (PropertyId 0) serial of the disk behind `path`.
@@ -572,8 +581,9 @@ pub(crate) mod win {
         if cfg!(test) {
             return None; // tests make no temperature or log call to a drive (5d safety limit)
         }
-        let dev = Dev::open(&format!(r"\\.\PhysicalDrive{}", disk_number(path)?))?;
-        log02_temp_c(&|input, out| dev.ioctl(IOCTL_STORAGE_QUERY_PROPERTY, input, out))
+        let n = disk_number(path)?;
+        let dev = Dev::open(&format!(r"\\.\PhysicalDrive{n}"))?;
+        log02_temp_c(&|input, out| query(n, &dev, input, out))
     }
 
     pub fn snapshot(path: &std::path::Path) -> Option<ThermalSnapshot> {
@@ -584,12 +594,12 @@ pub(crate) mod win {
         let mut snap = ThermalSnapshot::default();
         let mut nvme = false;
         if let Some(dev) = Dev::open(&format!(r"\\.\PhysicalDrive{n}")) {
-            if let Some(s) = nvme_query(&dev, 50, 2, 2, 512).as_deref().and_then(parse_smart_thermal) {
+            if let Some(s) = nvme_query(n, &dev, 50, 2, 2, 512).as_deref().and_then(parse_smart_thermal) {
                 snap = s;
                 nvme = true;
             }
-            // Identify Controller: adapter scope (49) as in Microsoft's sample, device scope (50) if that is refused.
-            let id = nvme_query(&dev, 49, 1, 1, 4096).or_else(|| nvme_query(&dev, 50, 1, 1, 4096));
+            // Identify Controller over the route found for this drive: some drivers answer Windows' query with another page.
+            let id = crate::drive_query::read(n, drive_routes::Command::IdentifyController).ok().map(|(_, page)| page);
             if let Some((w, c)) = id.as_deref().filter(|d| identify_looks_valid(d)).and_then(parse_identify_thresholds) {
                 snap.warn_temp_k = w;
                 snap.crit_temp_k = c;
@@ -1057,6 +1067,12 @@ mod tests {
         let t = std::time::Instant::now();
         assert_eq!(gate.run(limit, blocking(started.clone(), rx.clone())), None);
         assert!(t.elapsed() < std::time::Duration::from_millis(20), "the second call waited {:?}", t.elapsed());
+        // On a busy PC the first thread may start only after its limit has passed.
+        let wait = std::time::Instant::now();
+        while started.load(std::sync::atomic::Ordering::SeqCst) == 0 && wait.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 1, "no second thread");
         gate.reset();
         assert_eq!(gate.run(std::time::Duration::from_secs(5), || 9), Some(9), "a new run queries again");

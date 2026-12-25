@@ -1,3 +1,4 @@
+import { APP_BUILD, APP_VERSION } from "../buildInfo";
 import { CloseIcon } from "./Icons";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api";
@@ -732,6 +733,19 @@ export function SettingsPanel({
           <AutostartToggle warning={status?.autostart_warning} />
         </section>
         </fieldset>
+
+        <section>
+          <h3 className="dlg-sec">About</h3>
+          <div className="field">
+            <span>Version</span>
+            <b className="mono">MapIO {APP_VERSION}</b>
+          </div>
+          <div className="field">
+            <span>Build</span>
+            <b className="mono">{APP_BUILD || "not recorded"}</b>
+          </div>
+          <p className="muted small">Two builds can have the same version. Give both lines in a problem report.</p>
+        </section>
       </div>
     </div>
   );

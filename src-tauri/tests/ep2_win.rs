@@ -8,23 +8,18 @@
 
 #![cfg(windows)]
 
+mod common;
+
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
-/// `MAPIO_TEST_DIR` (required to be on G:, R: or M:), else `G:\mapio-tests`. Panics rather than falling back to a
-/// working drive. Each test gets its own sub-folder, because other sessions share the test drive.
+/// `MAPIO_TEST_DIR`, which must be on a test drive (`common::require_test_drive`). Panics rather than falling back to
+/// any drive. Each test gets its own sub-folder, because other sessions share the test drive.
 fn scratch(tag: &str) -> PathBuf {
-    let base = match std::env::var_os("MAPIO_TEST_DIR").filter(|d| !d.is_empty()) {
-        Some(d) => PathBuf::from(d),
-        None => {
-            assert!(Path::new("G:\\").exists(), "G: (the test drive) is not mounted and MAPIO_TEST_DIR is not set");
-            PathBuf::from("G:\\mapio-tests")
-        }
-    };
-    let drive = base.to_string_lossy().chars().next().map(|c| c.to_ascii_uppercase());
-    assert!(matches!(drive, Some('G' | 'R' | 'M')), "MAPIO_TEST_DIR {} is not on the test drive (G:, R:, M:)", base.display());
+    let base = std::env::var_os("MAPIO_TEST_DIR").filter(|d| !d.is_empty()).map(PathBuf::from).expect("MAPIO_TEST_DIR is not set");
+    common::require_test_drive(&base);
     let dir = base.join(format!("ep2-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create scratch folder");
@@ -88,7 +83,7 @@ fn ctrl_break_stops_a_run_and_removes_its_folder() {
         let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
         let stderr_path = dir.join(format!("stderr-{n}.txt"));
         let stderr_file = std::fs::File::create(&stderr_path).unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_mapio-bench"))
+        let mut child = common::bench()
             .args(["--config", cfg_path.to_str().unwrap()])
             .stdout(Stdio::null())
             .stderr(Stdio::from(stderr_file))

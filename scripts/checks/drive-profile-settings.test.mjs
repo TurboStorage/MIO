@@ -50,7 +50,7 @@ test("the write-past-capacity and settle fields parse to the settings a run rece
   const ok = parseDpWriteSettings("25", "120");
   assert.equal(ok.error, null);
   assert.deepEqual(ok.settings, { fill_overrun_pct: 25, settle_after_purge_s: 120 });
-  assert.deepEqual(parseDpWriteSettings("0", "0").settings, { fill_overrun_pct: 0, settle_after_purge_s: 0 });
+  assert.deepEqual(parseDpWriteSettings("0", "30").settings, { fill_overrun_pct: 0, settle_after_purge_s: 30 });
   assert.deepEqual(parseDpWriteSettings("100", "3600").settings, { fill_overrun_pct: 100, settle_after_purge_s: 3600 });
   // Fractions of one pass are allowed.
   assert.equal(parseDpWriteSettings("12.5", null).settings.fill_overrun_pct, 12.5);
@@ -62,7 +62,7 @@ test("the write-past-capacity and settle fields parse to the settings a run rece
     assert.ok(r.error, `refused overrun: ${JSON.stringify(bad)}`);
     assert.deepEqual(r.settings, {}, "no settings sent when refused");
   }
-  for (const bad of ["3601", "-5", "2.5", ""]) {
+  for (const bad of ["3601", "29", "0", "-5", "2.5", ""]) {
     assert.ok(parseDpWriteSettings("0", bad).error, `refused settle: ${JSON.stringify(bad)}`);
   }
 });

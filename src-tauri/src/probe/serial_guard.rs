@@ -173,13 +173,31 @@ pub fn linux_disk_ids(sys_block: &std::path::Path) -> Result<Vec<(String, DiskId
 /// boot, system or page-file flag; `identify_serial` is what the Identify read reported for it. Refuses when the target is
 /// absent, when the Identify serial and the listed serial differ (normalized), and on every `refuse` rule.
 pub fn purge_target_decision(disk_number: u32, identify_serial: &str, all: &[DiskId], is_system: bool) -> Result<(), String> {
+    purge_target_decision_by(disk_number, identify_serial, &[], all, is_system)
+}
+
+/// The identifiers an Identify Namespace page gives for the namespace, as hex: NGUID (bytes 119:104) and EUI-64 (bytes 127:120).
+/// An all-zero field is not reported. Windows lists an NVMe disk by one of these when the drive has it, not by its serial number.
+pub fn namespace_ids(ns: &[u8]) -> Vec<String> {
+    [104..120, 120..128]
+        .into_iter()
+        .filter_map(|r| ns.get(r))
+        .filter(|b| b.iter().any(|x| *x != 0))
+        .map(|b| b.iter().map(|x| format!("{x:02X}")).collect())
+        .collect()
+}
+
+/// `purge_target_decision` where the disk list may show the namespace's own identifier instead of the serial number. `ids` come
+/// from the same drive, read together with `identify_serial`.
+pub fn purge_target_decision_by(disk_number: u32, identify_serial: &str, ids: &[String], all: &[DiskId], is_system: bool) -> Result<(), String> {
     let mut target = all
         .iter()
         .find(|d| d.disk_number == disk_number)
         .cloned()
         .ok_or_else(|| format!("Refused: PhysicalDrive{disk_number} is not in the disk list; nothing was sent."))?;
     target.is_system = is_system;
-    if normalize_serial(&target.serial) != normalize_serial(identify_serial) {
+    let listed = normalize_serial(&target.serial);
+    if listed != normalize_serial(identify_serial) && !ids.iter().any(|id| normalize_serial(id) == listed) {
         return Err(format!(
             "Refused: PhysicalDrive{disk_number} reports serial {:?} in the disk list but Identify read {identify_serial:?}; nothing was sent.",
             target.serial
@@ -477,6 +495,24 @@ mod purge_decision_tests {
     fn a_clean_listed_disk_with_a_matching_identify_serial_passes() {
         let all = vec![disk(1, "FIXTURE-A-01", Some("eui.0001"), "NVMe"), disk(2, "FIXTURE-B-02", Some("eui.0002"), "NVMe")];
         assert!(purge_target_decision(1, "fixture-a-01", &all, false).is_ok(), "case and punctuation normalize");
+    }
+
+    #[test]
+    fn a_disk_windows_lists_by_its_namespace_identifier_is_matched_through_the_drive() {
+        let mut ns = vec![0u8; 4096];
+        assert!(namespace_ids(&ns).is_empty() && namespace_ids(&[0; 8]).is_empty());
+        ns[120..128].copy_from_slice(&[0x12, 0x34, 0xAB, 0xCD, 0x30, 0, 0, 8]);
+        let ids = namespace_ids(&ns);
+        assert_eq!(ids, ["1234ABCD30000008"]);
+        let all = vec![disk(1, "1234_ABCD_3000_0008.", None, "NVMe"), disk(2, "FIXTURE-B-02", None, "NVMe")];
+        assert!(purge_target_decision_by(1, "FIXTURE-A-01", &ids, &all, false).is_ok());
+        assert!(purge_target_decision_by(1, "FIXTURE-A-01", &[], &all, false).unwrap_err().contains("Identify read"));
+        assert!(purge_target_decision_by(2, "FIXTURE-A-01", &ids, &all, false).unwrap_err().contains("Identify read"), "another disk's entry");
+        assert!(purge_target_decision_by(1, "FIXTURE-A-01", &ids, &all, true).is_err(), "every other rule still holds");
+        let twin = vec![all[0].clone(), disk(2, "1234ABCD30000008", None, "NVMe")];
+        assert!(purge_target_decision_by(1, "FIXTURE-A-01", &ids, &twin, false).unwrap_err().contains("both report serial"));
+        ns[104..120].copy_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x34, 0xAB, 0xCD, 0xBA, 0x20, 0x14, 0xB4]);
+        assert_eq!(namespace_ids(&ns)[0], normalize_serial("0000_0000_0000_0000_1234_ABCD_BA20_14B4."), "the NGUID form");
     }
 
     #[test]

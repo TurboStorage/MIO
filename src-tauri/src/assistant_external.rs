@@ -374,7 +374,7 @@ fn parse_openai_event(data: &str) -> Result<Vec<StreamEvent>, String> {
             }
         }
         if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
-            if !matches!(reason, "stop" | "tool_calls") { return Err(format!("OpenAI stream ended unexpectedly: {reason}")); }
+            if !matches!(reason, "stop" | "tool_calls" | "length") { return Err(format!("OpenAI stream ended unexpectedly: {reason}")); }
             events.push(StreamEvent::Finished { reason: reason.to_owned() });
         }
     }
@@ -412,7 +412,57 @@ impl OpenAiSseDecoder {
     }
     pub fn finish(&mut self) -> Result<Vec<StreamEvent>, String> {
         if !self.pending.is_empty() || !self.data.is_empty() { return Err("OpenAI stream ended with an incomplete event".into()); }
-        if !self.saw_done || !self.saw_finished { return Err("OpenAI stream ended before completion".into()); }
+        if !self.saw_done && !self.saw_finished { return Err("OpenAI stream ended before completion".into()); }
+        Ok(Vec::new())
+    }
+}
+
+#[derive(Default)]
+pub struct AnthropicSseDecoder { pending: Vec<u8>, data: Vec<String>, data_bytes: usize, saw_stop: bool }
+impl AnthropicSseDecoder {
+    pub fn feed(&mut self, chunk: &[u8]) -> Result<Vec<StreamEvent>, String> {
+        self.pending.extend_from_slice(chunk);
+        let mut events = Vec::new();
+        while let Some(end) = self.pending.iter().position(|byte| *byte == b'\n') {
+            if end > MAX_STREAM_LINE { return Err("Anthropic stream line is too large".into()); }
+            let mut line: Vec<u8> = self.pending.drain(..=end).collect();
+            line.pop();
+            if line.last() == Some(&b'\r') { line.pop(); }
+            if line.is_empty() {
+                if !self.data.is_empty() {
+                    let data = self.data.join("\n");
+                    self.data.clear();
+                    self.data_bytes = 0;
+                    if let Ok(value) = serde_json::from_str::<Value>(&data) {
+                        match value.get("type").and_then(Value::as_str) {
+                            Some("content_block_delta") => {
+                                if let Some(text) = value.pointer("/delta/text").and_then(Value::as_str) {
+                                    if !text.is_empty() { events.push(StreamEvent::Text(text.to_owned())); }
+                                }
+                            }
+                            Some("message_stop") => {
+                                self.saw_stop = true;
+                                events.push(StreamEvent::Finished { reason: "stop".to_owned() });
+                            }
+                            Some("error") => {
+                                let msg = value.pointer("/error/message").and_then(Value::as_str).unwrap_or("Anthropic stream error");
+                                return Err(msg.to_owned());
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            } else if let Some(mut value) = line.strip_prefix(b"data:") {
+                if value.first() == Some(&b' ') { value = &value[1..]; }
+                self.data_bytes = self.data_bytes.saturating_add(value.len());
+                if self.data_bytes > MAX_STREAM_EVENT_BYTES { return Err("Anthropic stream event is too large".into()); }
+                self.data.push(std::str::from_utf8(value).map_err(|_| "Anthropic stream is not UTF-8")?.to_owned());
+            }
+        }
+        Ok(events)
+    }
+    pub fn finish(&mut self) -> Result<Vec<StreamEvent>, String> {
+        if !self.saw_stop { return Err("Anthropic stream ended before message_stop".into()); }
         Ok(Vec::new())
     }
 }

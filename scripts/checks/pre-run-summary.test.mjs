@@ -226,10 +226,10 @@ test("gate (frontend): raw writes need the ERASE lock complete, not a typed seri
   const lines = [
     'r.step_kind === "sprandom"',
     "const rawSerialOk = !rawWrites || confirmEnabled(rawConfirm);",
-    "const canStart = profileValid && !!chosen.length && (rawTarget ? rawSerialOk : !!drive) && !traceBlock && extraProfilesOk;",
+    "const canStart = profileValid && !!chosen.length && (rawTarget ? rawSerialOk && eraseOk : !!drive) && !traceBlock && extraProfilesOk;",
     "if (rawWrites) cfg.confirm_token = confirmToken(rawConfirm) ?? undefined;",
     '<button className="btn primary" onClick={start} disabled={!canStart || startReview.profileRevision',
-    "DESTROYS ALL DATA on PhysicalDrive",
+    "DESTROYS ALL DATA on {diskName(",
     "Type ERASE and slide to the end to unlock writes.",
   ];
   for (const l of lines) assert.ok(runner.includes(l), `BenchRunner.tsx no longer contains: ${l}`);

@@ -1,0 +1,33 @@
+[
+  { "name": "nothing over a limit", "cfg": { "enabled": true, "ramPct": 90, "vramPct": 90, "gpuTempC": 85, "procGrowthMb": 512 },
+    "readings": [{ "t": 100000, "ram_used": 50000000000, "ram_total": 100000000000, "gpus": [{ "luid": "a", "name": "Card", "used": 1000000000, "total": 24000000000, "temp_c": 60 }], "procs": { "a.exe": 1000 } }],
+    "want": [] },
+  { "name": "memory exactly at the limit", "cfg": { "enabled": true, "ramPct": 90, "vramPct": 90, "gpuTempC": 85, "procGrowthMb": 512 },
+    "readings": [{ "t": 100000, "ram_used": 90000000000, "ram_total": 100000000000, "gpus": [], "procs": {} }],
+    "want": [{ "id": "ram", "text": "RAM at 90% (90.0 GB / 100 GB)" }] },
+  { "name": "switched off", "cfg": { "enabled": false, "ramPct": 90, "vramPct": 90, "gpuTempC": 85, "procGrowthMb": 512 },
+    "readings": [{ "t": 100000, "ram_used": 99000000000, "ram_total": 100000000000, "gpus": [], "procs": {} }],
+    "want": [] },
+  { "name": "one limit at 0 is off, the others count", "cfg": { "enabled": true, "ramPct": 0, "vramPct": 90, "gpuTempC": 85, "procGrowthMb": 512 },
+    "readings": [{ "t": 100000, "ram_used": 99000000000, "ram_total": 100000000000, "gpus": [{ "luid": "a", "name": "Card", "used": 23000000000, "total": 24000000000, "temp_c": 85 }], "procs": {} }],
+    "want": [{ "id": "vram:a", "text": "Card VRAM at 96% (23.0 GB / 24.0 GB)" }, { "id": "temp:a", "text": "Card temperature 85°C (limit 85°C)" }] },
+  { "name": "a card without a temperature", "cfg": { "enabled": true, "ramPct": 90, "vramPct": 90, "gpuTempC": 85, "procGrowthMb": 512 },
+    "readings": [{ "t": 100000, "ram_used": 1, "ram_total": 100000000000, "gpus": [{ "luid": "a", "name": "Card", "used": 0, "total": 0, "temp_c": null }], "procs": {} }],
+    "want": [] },
+  { "name": "a program that grew within a minute", "cfg": { "enabled": true, "ramPct": 90, "vramPct": 90, "gpuTempC": 85, "procGrowthMb": 512 },
+    "readings": [
+      { "t": 100000, "ram_used": 1, "ram_total": 100000000000, "gpus": [], "procs": { "a.exe": 100000000, "b.exe": 100000000 } },
+      { "t": 130000, "ram_used": 1, "ram_total": 100000000000, "gpus": [], "procs": { "a.exe": 900000000, "b.exe": 100000000 } },
+      { "t": 160000, "ram_used": 1, "ram_total": 100000000000, "gpus": [], "procs": { "a.exe": 900000000, "b.exe": 1100000000 } }],
+    "want": [{ "id": "growth:b.exe", "text": "b.exe grew +1.0 GB in the last minute" }] },
+  { "name": "no reading a minute old yet", "cfg": { "enabled": true, "ramPct": 90, "vramPct": 90, "gpuTempC": 85, "procGrowthMb": 512 },
+    "readings": [
+      { "t": 100000, "ram_used": 1, "ram_total": 100000000000, "gpus": [], "procs": { "a.exe": 100000000 } },
+      { "t": 159000, "ram_used": 1, "ram_total": 100000000000, "gpus": [], "procs": { "a.exe": 5000000000 } }],
+    "want": [] },
+  { "name": "a program that just started is not growth", "cfg": { "enabled": true, "ramPct": 90, "vramPct": 90, "gpuTempC": 85, "procGrowthMb": 512 },
+    "readings": [
+      { "t": 100000, "ram_used": 1, "ram_total": 100000000000, "gpus": [], "procs": { "a.exe": 100000000 } },
+      { "t": 160000, "ram_used": 1, "ram_total": 100000000000, "gpus": [], "procs": { "a.exe": 100000000, "new.exe": 5000000000 } }],
+    "want": [] }
+]

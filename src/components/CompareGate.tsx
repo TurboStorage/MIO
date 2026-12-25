@@ -34,6 +34,9 @@ export function CompareGateBanner({ gate, acknowledged, onAck, what = "delta" }:
       <div className="cg-title">
         <b>{gate.title}</b>
         {gate.summary && <span> · {gate.summary}</span>}
+        {(gate.blocking.length > 0 || gate.unverified.length > 0) && (
+          <span> · {gate.blocking.length} differing, {gate.unverified.length} unverified setting(s); latency percentiles are never averaged</span>
+        )}
       </div>
       {gate.error && <div className="cg-sub">{gate.error}</div>}
       {gate.blocking.length > 0 && (

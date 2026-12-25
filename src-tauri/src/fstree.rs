@@ -60,7 +60,13 @@ pub fn list_dir(path: &str) -> Result<Vec<FsEntry>, String> {
                 let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
                 // SAFETY: `name` is NUL-terminated and `stats` points to a valid output buffer.
                 if unsafe { libc::statvfs(name.as_ptr(), stats.as_mut_ptr()) } != 0 {
-                    return Err(format!("Cannot read capacity of {mount}: {}", std::io::Error::last_os_error()));
+                    let err = std::io::Error::last_os_error();
+                    // Enumeration only. Omit an inaccessible or vanished entry
+                    // instead of inventing a capacity or dropping every other volume.
+                    if matches!(err.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound) {
+                        continue;
+                    }
+                    return Err(format!("Cannot read capacity of {mount}: {err}"));
                 }
                 // SAFETY: successful statvfs initialized the output buffer.
                 let stats = unsafe { stats.assume_init() };

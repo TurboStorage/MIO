@@ -2,6 +2,9 @@
 //! and the fd identity live next to the code (`bench/sys_unix_tests.rs`, `bin/mapio_bench.rs`), where the private
 //! items can be called; this file keeps the ones that need the built binary or the public API.
 
+#[cfg(unix)]
+mod common;
+
 fn test_root_from(
     value: Option<std::ffi::OsString>,
     tag: &str,
@@ -76,7 +79,7 @@ fn mapio_bench_cleans_up_temp_files_on_sigint() {
     });
     std::fs::write(&cfg_path, cfg.to_string()).unwrap();
 
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_mapio-bench"))
+    let mut child = common::bench()
         .args(["--config", cfg_path.to_str().unwrap()])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

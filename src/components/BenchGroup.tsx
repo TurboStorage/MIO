@@ -1,5 +1,6 @@
 import type { BenchRun, DriveInfo } from "../types";
 import { normDrive } from "../drivePick";
+import { hasResult } from "../benchValidity";
 
 /** Progress of one drive inside a multi-drive run. */
 export interface GroupMember {
@@ -101,7 +102,7 @@ export function GroupSummary({ shown, history, spd }: { shown: BenchRun; history
               <tr key={n}>
                 <td>{n}</td>
                 {cells.map((c, i) => (
-                  <td key={i} className="mono">{c ? `${spd(c.mbps)} · ${Math.round(c.iops).toLocaleString()} IOPS` : "—"}</td>
+                  <td key={i} className="mono">{c ? (hasResult(c.flags) ? `${spd(c.mbps)} · ${Math.round(c.iops).toLocaleString()} IOPS` : "No result") : "—"}</td>
                 ))}
                 {g.parallel && <td className="mono">{`${spd(sumBps)} · ${Math.round(sumIops).toLocaleString()} IOPS`}</td>}
               </tr>

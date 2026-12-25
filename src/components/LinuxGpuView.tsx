@@ -5,6 +5,7 @@ import type { LinuxGpuAdapters, LinuxGpuFrame } from "../types";
 import { appendLinuxGpuSample, linuxGpuActivitySample, linuxGpuSeriesLabel } from "../linuxGpuHistory";
 import { LineChart, cssVar } from "./AxisChart";
 import { ChartExport } from "./ChartExport";
+import { lineSeriesRows } from "../export/chartRows";
 
 const MIB = 1048576;
 const text = (value: number | null, digits: number, unit: string) => value == null ? "Unavailable" : `${value.toFixed(digits)} ${unit}`;
@@ -79,7 +80,17 @@ export default function LinuxGpuView() {
     <p className="muted">Engine time per elapsed second, grouped by device, driver, and engine. This is measured client activity, not a device-wide utilization percentage.</p>
     {seriesKeys.length === 0 ? <p>No engine time counters are available to chart.</p> :
       <div className="dk-grid one"><section className="dk-box">
-        <div className="cb-head"><ChartExport /></div>
+        <div className="cb-head"><ChartExport
+          title="Linux GPU engine activity"
+          rows={() => lineSeriesRows({
+            stepS: 5,
+            unitLabel: "s/s",
+            series: seriesKeys.slice(0, 12).map((k) => ({
+              label: linuxGpuSeriesLabel(k),
+              values: history.map((sample) => sample[k] ?? Number.NaN),
+            })),
+          })}
+        /></div>
         <LineChart title="GPU engine activity" height={190} stepS={5} yfmt={(v) => `${v.toFixed(2)} s/s`} series={seriesKeys.slice(0, 12).map((key, i) => ({
           values: history.map((sample) => sample[key] ?? Number.NaN), color: palette[i % palette.length], label: linuxGpuSeriesLabel(key), noFill: true,
         }))} />

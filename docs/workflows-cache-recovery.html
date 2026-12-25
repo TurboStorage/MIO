@@ -39,7 +39,7 @@ td.n{text-align:right;white-space:nowrap}
 
 <section class="band hero"><div class="wrap">
 <h1>Cache recovery runs on the drive's own numbers: fill everything, rest, write until it slows again</h1>
-<p>Built into Drive profile (commit 3983bff). No step is limited by time: the fill ends when the free space is written, and each burst ends when that drive drops below its own halfway speed, or after one more full pass.</p>
+<p>Built into Drive profile. No step is limited by time: the fill ends when the free space is written, and each burst ends when that drive drops below its own halfway speed, or after one more full pass.</p>
 <div class="nav"><a href="#recovery">Recovery run</a><a href="#burst-rule">How a burst ends</a><a href="#archive">Archive numbers</a><a href="#proposed">Proposed tests</a></div>
 <figure class="route" id="recovery">
 <svg viewBox="0 0 1200 300" role="img" aria-label="Drive profile with cache recovery: plan and confirm, preallocate the file, fill the whole free space, then four rounds of idle gap and burst, then delete, trim and report.">
@@ -111,7 +111,7 @@ document.getElementById('arch').innerHTML=arch.map(r=>`<tr>${r.map(c=>`<td>${esc
 const tests=[
  {t:'Drive profile + cache recovery',s:'built',d:'Fill the free space, then idle and burst four times.',st:['Fill','Idle','Burst to drop','Repeat','Report']},
  {t:'Archive percentile',s:'next',d:'No new I/O: place this drive among the 170 archived drives.',st:['Run result','Load archive','Rank cache, speed, recovery','Report']},
- {t:'Copy with cache full vs empty',s:'next',d:'Your DiskBench 50 GB copy, before and right after a fill.',st:['Fresh copy','Fill','Copy again','Compare']},
+ {t:'Copy with cache full vs empty',s:'next',d:'A 50 GB folder copy, before and right after a fill.',st:['Fresh copy','Fill','Copy again','Compare']},
  {t:'Write MB/s per watt',s:'next',d:'Power log beside the fill: energy per GB in the cache and after it.',st:['Fill + power log','Split at drop','J/GB each side']},
  {t:'Heat vs cache drop',s:'next',d:'A drop with a rising temperature slope is heat; a flat slope is cache.',st:['Fill + temp','Each drop','Slope check','Label cause']},
  {t:'Fullness sweep',s:'next',d:'Pre-fill to 0, 50, 90% used, then run the fill; cache size per level.',st:['Pre-fill X%','Fill rest','Cache size','Next level']},

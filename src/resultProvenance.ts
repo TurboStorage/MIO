@@ -1,13 +1,16 @@
 /**
  * what a result's numbers are made of, in one place, so the results table, the Analysis view, the CSV and
  * the HTML/SVG exports all say the same thing (headline basis, latency source, pass spread, I/O counts, validity).
- * Pure, no React; the only import is erased types plus `benchValidity` (also pure). Old records (no `latency_source`,
+ * Pure, no React; its imports are erased types and other pure modules. Old records (no `latency_source`,
  * no flags, no spread fields) must give sensible text, never "undefined" or "NaN".
  */
+import { engineUsed } from "./engineUsed";
+import { runCondition } from "./runCondition";
+import { idleWaitLines } from "./idleWaits";
 import type { BenchResult, BenchRun, Changepoint, RunDiff, PooledLat } from "./types";
 import { describeDiffs, compareFailed } from "./runDiff";
 import { ptsReportHtml } from "./ptsReport";
-import { flagLines, tailValid, verdict } from "./benchValidity";
+import { flagLines, hasResult, tailValid, verdict } from "./benchValidity";
 
 const mbs = (v: number) => `${(v / 1e6).toFixed(2)} MB/s`;
 const ops = (r: Pick<BenchResult, "ops_r" | "ops_w">) => (r.ops_r ?? 0) + (r.ops_w ?? 0);
@@ -24,6 +27,7 @@ export function headlineBasis(r: Pick<BenchResult, "passes" | "headline_policy" 
 export function latencySource(r: Pick<BenchResult, "latency_source" | "passes">): string {
   if (r.latency_source === "fastest_pass_whole_run") return "whole measurement of the fastest pass";
   if (r.latency_source === "fastest_pass") return (r.passes ?? 1) > 1 ? "fastest pass" : "the one measured pass";
+  if (r.latency_source === "external_tool") return (r.passes ?? 1) > 1 ? "external tool (fastest pass)" : "external tool summary";
   if (r.latency_source) return `unknown latency source "${r.latency_source}" (written by a newer MapIO?)`;
   return (r.passes ?? 1) > 1 ? "fastest pass (older record: not stored, assumed)" : "the one measured pass";
 }
@@ -313,7 +317,7 @@ export function buildPtsHtml(run: BenchRun): string {
   const rows = run.results
     .map((r) => {
       const spread = spreadLine(r);
-      return `<tr><td>${escapeHtml(r.name)}</td><td>${bsLabel(r.bs)}</td><td>Q${r.qd} T${Math.max(1, r.threads)}</td><td>${r.read_pct}%</td><td>${mbs(r.mbps)}</td><td>${escapeHtml(headlineBasis(r))}</td><td>${r.median_mbps != null ? mbs(r.median_mbps) : "–"}</td><td>${r.min_mbps != null && r.max_mbps != null ? `${mbs(r.min_mbps)} to ${mbs(r.max_mbps)}` : "–"}</td><td>${escapeHtml(spread || "–")}</td><td>${Math.round(r.iops)}</td><td>${escapeHtml(ioCountLine(r))}</td><td>${r.lat_avg_us.toFixed(1)} µs</td><td>${tailCell(r, r.p99_us, 0.99)}</td><td>${tailCell(r, r.p9999_us, 0.9999)}</td><td>${tailCell(r, r.p99999_us, 0.99999)}</td><td>${tailCell(r, r.p999999_us, 0.999999)}</td><td>${tailCell(r, r.p9999999_us, 0.9999999)}</td><td>${tailCell(r, r.p99999999_us, 0.99999999)}</td><td>${tailCell(r, r.p999999999_us, 0.999999999)}</td><td>${r.max_us.toFixed(1)} µs</td><td>${escapeHtml(latencySource(r))}</td><td>${r.submit_lat_avg_us != null ? `avg ${r.submit_lat_avg_us.toFixed(1)} µs${r.submit_p99_us != null ? `, p99 ${r.submit_p99_us.toFixed(1)} µs` : ""}` : "–"}</td><td>${escapeHtml(verdict(r.flags, r.steady))}</td><td>${escapeHtml((r.flags ?? []).join(", ") || "–")}</td></tr>`;
+      return `<tr><td>${escapeHtml(r.name)}</td><td>${escapeHtml(r.engine ?? "not recorded")}</td><td>${bsLabel(r.bs)}</td><td>Q${r.qd} T${Math.max(1, r.threads)}</td><td>${r.read_pct}%</td><td>${hasResult(r.flags) ? mbs(r.mbps) : "no result"}</td><td>${escapeHtml(headlineBasis(r))}</td><td>${r.median_mbps != null ? mbs(r.median_mbps) : "–"}</td><td>${r.min_mbps != null && r.max_mbps != null ? `${mbs(r.min_mbps)} to ${mbs(r.max_mbps)}` : "–"}</td><td>${escapeHtml(spread || "–")}</td><td>${hasResult(r.flags) ? Math.round(r.iops) : "–"}</td><td>${escapeHtml(ioCountLine(r))}</td><td>${hasResult(r.flags) ? `${r.lat_avg_us.toFixed(1)} µs` : "–"}</td><td>${tailCell(r, r.p99_us, 0.99)}</td><td>${tailCell(r, r.p9999_us, 0.9999)}</td><td>${tailCell(r, r.p99999_us, 0.99999)}</td><td>${tailCell(r, r.p999999_us, 0.999999)}</td><td>${tailCell(r, r.p9999999_us, 0.9999999)}</td><td>${tailCell(r, r.p99999999_us, 0.99999999)}</td><td>${tailCell(r, r.p999999999_us, 0.999999999)}</td><td>${hasResult(r.flags) ? `${r.max_us.toFixed(1)} µs` : "–"}</td><td>${escapeHtml(latencySource(r))}</td><td>${r.submit_lat_avg_us != null ? `avg ${r.submit_lat_avg_us.toFixed(1)} µs${r.submit_p99_us != null ? `, p99 ${r.submit_p99_us.toFixed(1)} µs` : ""}` : "–"}</td><td>${escapeHtml(verdict(r.flags, r.steady))}</td><td>${escapeHtml((r.flags ?? []).join(", ") || "–")}</td></tr>`;
     })
     .join("");
   // Every pass of every test (the discarded warm-up marked), so the report holds what the run measured, not only headlines.
@@ -334,8 +338,11 @@ ${run.pts ? ptsReportHtml(run.pts, escapeHtml) : ""}
 <p${run.pts ? ' hidden' : ''}><b>Omitted compared with SNIA PTS 2.0.2:</b> purge, 2x-capacity 128 KiB preconditioning, the 25-round steady-state loop (rounds here are single-shot rows), three tracked variables, an active range of 75-100% of the device. Span here: ${escapeHtml(run.size_mb)} MB.</p>
 <p><b>Run:</b> ${escapeHtml(run.label)} · <b>File:</b> ${escapeHtml(run.size_mb)} MiB · <b>Model:</b> ${escapeHtml(run.drive_model ?? "unavailable")} · <b>Rev:</b> ${escapeHtml(run.drive_revision ?? "–")} · <b>Bus:</b> ${escapeHtml(run.drive_bus ?? "–")}</p>
 <p><b>Settings:</b> unbuffered=${String(run.unbuffered ?? true)}, write_through=${String(run.write_through ?? true)}, affinity=${escapeHtml(run.affinity ?? "none")}, buffer NUMA=${escapeHtml(run.numa ?? "none")} (applied: ${escapeHtml(appliedPlacementText(run))}), large pages=${String(!!run.large_pages)}, separated buffers=${escapeHtml(separationText(run))}, pattern=${escapeHtml(run.pattern ?? "random")}, passes per test=${escapeHtml(run.repeat ?? 1)}, os=${escapeHtml(run.os_build ?? "–")}, app=${escapeHtml(run.app_version ?? "–")}</p>
+<p><b>I/O engine used:</b> ${escapeHtml(engineUsed(run))} · <b>Storage driver:</b> ${escapeHtml(runCondition(run, "driver"))} · <b>Version:</b> ${escapeHtml(runCondition(run, "driver_version"))}</p>
+<p><b>Filter drivers and layers:</b> ${escapeHtml(runCondition(run, "filters"))} (virus scanners and many backup filters sit at the file system and are not listed)</p>
+${idleWaitLines(run).map((l) => `<p>${escapeHtml(l)}</p>`).join("")}
 <p>Headline method: ${escapeHtml(run.headline_policy ?? "peak (legacy)")}. The "Headline basis" and "Latency source" columns say which pass or window each row's speed and latency come from; latency is never a pooled median of passes.</p>
-<table><thead><tr><th>Test</th><th>Block</th><th>QD/T</th><th>Read %</th><th>Speed (headline)</th><th>Headline basis</th><th>Median of passes</th><th>Slowest to fastest pass</th><th>Spread</th><th>IOPS</th><th>I/O count</th><th>Avg latency</th><th>p99</th><th>p99.99</th><th>p99.999</th><th>p99.9999</th><th>p99.99999</th><th>p99.999999</th><th>p99.9999999</th><th>Max</th><th>Latency source</th><th>Submit-time view</th><th>Verdict</th><th>Flags</th></tr></thead><tbody>${rows}</tbody></table>${passTable}
+<table><thead><tr><th>Test</th><th>Engine</th><th>Block</th><th>QD/T</th><th>Read %</th><th>Speed (headline)</th><th>Headline basis</th><th>Median of passes</th><th>Slowest to fastest pass</th><th>Spread</th><th>IOPS</th><th>I/O count</th><th>Avg latency</th><th>p99</th><th>p99.99</th><th>p99.999</th><th>p99.9999</th><th>p99.99999</th><th>p99.999999</th><th>p99.9999999</th><th>Max</th><th>Latency source</th><th>Submit-time view</th><th>Verdict</th><th>Flags</th></tr></thead><tbody>${rows}</tbody></table>${passTable}
 <ul>${run.results.flatMap((r) => flagLines(r.flags).map((l) => `<li>${escapeHtml(r.name)}: ${escapeHtml(l)}</li>`)).join("")}</ul>
 </body></html>`;
 }

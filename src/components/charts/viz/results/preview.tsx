@@ -12,7 +12,7 @@ import { QdSweepCurves } from "./QdSweepCurves";
 import { PassDrift, WorkerFairness } from "./WorkerFairness";
 import { runFromHist } from "./skylineData";
 import "../../../../styles.css";
-import { ChartExport } from "../../../ChartExport";
+import { ChartExport, type ChartRows } from "../../../ChartExport";
 
 interface Fixture {
   results: BenchResult[];
@@ -27,10 +27,10 @@ async function load(name: string): Promise<Fixture> {
   return (await r.json()) as Fixture;
 }
 
-function Section({ title, children }: { title: string; children: React.ReactNode }) {
+function Section({ title, rows, children }: { title: string; rows?: () => ChartRows | null; children: React.ReactNode }) {
   return (
     <section style={{ marginBottom: "var(--sp-4)", display: "grid", gap: "var(--sp-2)" }}>
-      <div className="cb-head"><h2 style={{ fontSize: "var(--fs-lg)", margin: "0 0 var(--sp-1)", color: "var(--text)" }}>{title}</h2><ChartExport /></div>
+      <div className="cb-head"><h2 style={{ fontSize: "var(--fs-lg)", margin: "0 0 var(--sp-1)", color: "var(--text)" }}>{title}</h2><ChartExport title={title} rows={rows} /></div>
       {children}
     </section>
   );

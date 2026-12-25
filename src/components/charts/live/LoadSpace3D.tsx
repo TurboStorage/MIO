@@ -13,6 +13,7 @@ import { readLiveTheme, useThemeTick, type LiveTheme } from "./hooks";
 import { liveMode } from "./webglMode";
 import { lineMaterial, threeColor } from "./threeColor";
 import { ChartExport } from "../../ChartExport";
+import { csvCell } from "../../../export/chartRows";
 
 const SPAN = { x: 10, y: 5, z: 8 };
 const WORKLOAD_LABEL: Record<Workload, string> = { seq: "Sequential", rnd: "Random small", mix: "Mixed" };
@@ -163,7 +164,19 @@ export default function LoadSpace3D({ rows, version, height = 420 }: { rows: rea
 
   return (
     <figure className="live-chart" aria-label="Load space, live 3D" style={{ margin: 0 }}>
-      <div className="cb-head"><ChartExport /></div>
+      <div className="cb-head"><ChartExport
+        title="Load space"
+        rows={() => ({
+          headers: ["Time (s)", "Workload", "IOPS", "Queue depth (avg)", "Mean latency (µs)"],
+          rows: data.points.map((p) => [
+            csvCell(p.t),
+            WORKLOAD_LABEL[p.w],
+            csvCell(p.iops),
+            csvCell(p.qd),
+            csvCell(p.latencyUs),
+          ]),
+        })}
+      /></div>
       <div ref={host} className="live-3d-box" style={{ position: "relative", height, width: "100%", overflow: "hidden" }} />
       {noGL && <p className="live-fallback">{(liveMode(false, "Load space") as { text: string }).text}</p>}
       <p className="sr-only">{summary}</p>

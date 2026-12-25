@@ -9,7 +9,7 @@ import "./EraseConfirmLock.css";
 export default function EraseConfirmLock({ id, value, onChange, drive, disabled = false }: { id: string; value: PurgeConfirmState; onChange: (next: PurgeConfirmState) => void; drive: string; disabled?: boolean }) {
   const typed = wordTyped(value);
   const done = slideDone(value);
-  const status = !typed ? `Type ${PURGE_CONFIRM_WORD} to start.` : !done ? "Slide to the end to continue." : "Both steps done. Press the action button to continue.";
+  const status = disabled ? "Locked while a job runs." : !typed ? `Type ${PURGE_CONFIRM_WORD} to start.` : !done ? "Slide to the end to continue." : "Both steps done. Press the action button to continue.";
   return (
     <div className="erase-lock" role="group" aria-label={`Confirm the write to ${drive}`}>
       <label className="erase-lock-step" htmlFor={`${id}-word`}>

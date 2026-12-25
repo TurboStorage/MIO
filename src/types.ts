@@ -423,6 +423,8 @@ export interface DiskFrame {
   health: DiskHealth | null;
   /** Why there is no health reading (Linux: "requires root/nvme admin access", busy, under test). Shown in place of the strip. */
   health_note?: string | null;
+  /** The storage driver that serves the disk and the route its own pages are read through. */
+  driver?: DriveDriver | null;
   /** Linux blk-mq hardware dispatch queues and the per-queue request ceiling (queue/nr_requests). Absent on Windows. */
   hw_queues?: number | null;
   nr_requests?: number | null;
@@ -476,7 +478,20 @@ export interface BenchStartControl {
   wait_limit_s?: number;
 }
 
+export interface WorkloadStream {
+  name: string;
+  bs: number;
+  seq: boolean;
+  read_pct: number;
+  qd: number;
+  threads: number;
+  rate_mbps?: number;
+}
+
+export type CipherSuite = "xts128" | "xts256" | "gcm128" | "gcm256" | "cha_cha20_poly1305";
 export interface BenchTest {
+  cipher?: CipherSuite;
+  streams?: WorkloadStream[];
   name: string;
   bs: number;
   qd: number;
@@ -517,7 +532,7 @@ export interface BenchTest {
   rate_mbps?: number;
   arrival?: string;
   refill_pct?: number;
-  /** spec.rs TestSpec::warm_source. Absent = the OS default (Linux on, Windows off). */
+  /** spec.rs TestSpec::warm_source. Absent = the OS default (Linux on, Windows on from 1 MiB). */
   warm_source?: boolean;
   trim_mix_pct?: number;
   trim_opt_in?: boolean;
@@ -541,6 +556,9 @@ export interface BenchTest {
   trim_pct?: number;
   think_us?: number;
   fsync_every?: number;
+  shared_qd?: number;
+  flush_ms?: number;
+  flush_bytes?: number;
   /** Flush/fsync the test file at the close of each write pass (writes only). */
   fsync_at_close?: boolean;
   /** Number of test files for a multi-file row, 1..64 (created file targets only). */
@@ -633,7 +651,9 @@ export interface MethodInfo {
   file_mb?: number | null;
 }
 
+export type CellRun = { host:number; member:number; launch_ms:number };
 export interface BenchConfig {
+  cell?: CellRun;
   drive: string;
   /** Workload category of the run (consumer, prosumer, enterprise, pts or custom), set at run start from the profile. */
   category?: string;
@@ -658,6 +678,8 @@ export interface BenchConfig {
   start_control?: BenchStartControl;
   target?: BenchTarget;
   confirm_token?: string;
+  /** The secure erase a PTS run on a raw disk starts with; chosen with each confirmation, never saved. */
+  erase?: "format" | "format_crypto" | "sanitize_block" | "sanitize_crypto";
   /** Development runs: do not wait for the quiet gate (recorded, and a PTS departure). */
   dev_skip_quiet_gate?: boolean;
   /** The quiet gate's limits and whether a failed gate refuses (Rust `QuietGateCfg`; default warn). */
@@ -713,6 +735,8 @@ export interface BenchConfig {
   pts?: PtsPlan;
 }
 export interface PtsPlan {
+  strict?: boolean;
+  report_fields?: Record<string, string>;
   test: "iops" | "throughput_128k" | "throughput_1024k" | "latency" | "wsat" | "host_idle_recovery" | "cross_stimulus_recovery" | "composite_block_size" | "dirth";
   class?: "enterprise" | "client";
   qd?: number;
@@ -732,6 +756,7 @@ export interface PtsPlan {
   wipc_cap_secs?: number;
 }
 export interface PtsTimeSample {
+  sys_cpu_pct?: number | null;
   elapsed_s: number;
   iops: number;
   /** Bytes per second (the name says MB/s; the engine writes bytes per second). */
@@ -751,6 +776,7 @@ export interface PtsXsrSegment {
   peak_mb_s: number;
 }
 export interface PtsCellValue {
+  sys_cpu_pct?: number | null;
   name: string;
   read_pct: number;
   bs: number;
@@ -804,6 +830,9 @@ export interface PtsIopsMarker {
   iops: number;
 }
 export interface PtsReport {
+  strict?: boolean;
+  sweep_cache_disabled?: boolean;
+  report_fields?: Record<string, string>;
   standard: string;
   test: string;
   class: string;
@@ -843,7 +872,7 @@ export interface PtsReport {
   xsr_segments?: PtsXsrSegment[];
   /** XSR: seconds from the end of segment two to the peak bandwidth of segment three. */
   bw_recovery_secs?: number | null;
-  purge?: { method: string; identify_serial: string; model: string; firmware: string; lba_format: number; seconds: number; completions: string[] } | null;
+  purge?: { method: string; identify_serial: string; model: string; firmware: string; lba_format: number; seconds: number; completions: string[]; experimental?: string | null } | null;
   write_cache_enabled?: boolean | null;
   health_before?: NvmeHealth | null;
   health_after?: NvmeHealth | null;
@@ -1092,6 +1121,20 @@ export interface TrimRecord {
   bytes_requested: number;
   method: string;
   ranges_processed?: number | null;
+  /** The wait for a quiet drive between this TRIM and the test. */
+  idle_wait?: IdleWait | null;
+}
+/** One look at the drive during a wait (bench/idle_wait.rs Look). */
+export interface IdleLook { t_s: number; p50_us?: number; max_us?: number; empty_pct?: number; temp_c?: number; busy?: string }
+/** The wait after an erase or TRIM until the drive shows no work (bench/idle_wait.rs IdleWait). */
+export interface IdleWait {
+  after: string;
+  outcome: "work_ended" | "none_seen" | "time_limit" | "not_measured" | "stopped";
+  waited_s: number;
+  quiet_s: number;
+  limit_s: number;
+  reason: string;
+  looks: IdleLook[];
 }
 /** bench/trace.rs ReplayReport. */
 export interface ReplayReport {
@@ -1164,6 +1207,9 @@ export interface PassDetail {
   burst_actual?: BurstActual | null;
 }
 export interface BenchResult {
+  cipher_ns?: number | null;
+  stall_totals?: [number,number][][] | null;
+  stream_results?: { name: string; ops_r: number; ops_w: number; bytes_r: number; bytes_w: number; mbps: number; iops: number; lat?: LatDetail | null }[] | null;
   name: string;
   /** Data verification of this row (absent when verify was off). */
   verify?: VerifyReport | null;
@@ -1271,6 +1317,16 @@ export interface BenchResult {
    * passthrough engine records "io_uring_cmd" (Linux) or "scsi_passthrough" (Windows), with "lookaside+" for that loop.
    */
   engine?: string | null;
+  external_passes?: Array<{
+    tool: string; engine: string; version: string | null; requested_seconds: number;
+    secs: number | null; bytes_r: number | null; bytes_w: number | null;
+    ops_r: number | null; ops_w: number | null; bytes_per_s: number | null; iops: number | null;
+    lat_avg_us: number | null; lat_max_us: number | null; pct_us: [number, number][];
+    read_pct_us: [number, number][]; write_pct_us: [number, number][];
+    estimated_ops: boolean; user_cpu_pct: number | null; system_cpu_pct: number | null;
+    depth_pct: [string, number][];
+    read_clat_ns: [number, number][] | null; write_clat_ns: [number, number][] | null;
+  }>;
   delay_s?: number | null;
   flush?: boolean;
   rate_iops?: number;
@@ -1484,6 +1540,8 @@ export interface OfflineNotice {
 export type BenchRunSummary = Pick<BenchRun, "id" | "label" | "drive" | "when" | "size_mb" | "secs" | "status" | "error" | "app_version" | "drive_model" | "drive_serial_hash" | "disk_left_offline" | "disk_hold_format" | "disk_hold_sanitize" | "total_bytes_r" | "total_bytes_w" | "headline_policy" | "repeat" | "write_through"> & { schema_version?: number; legacy_downsampled?: boolean; n_results?: number };
 
 export interface BenchRun {
+  cell?: CellRun;
+  durable_outcome?: "complete" | "failed" | "partial" | string;
   /** Workload category stored at run start; absent on runs saved before categories (the UI falls back to the label). */
   category?: string;
   /** Schema v3: 3 for runs recorded by the per-run store; absent/0 for older runs. */
@@ -1531,6 +1589,8 @@ export interface BenchRun {
   buffers_leaked?: boolean;
   /** A raw target was held offline and could not be brought back online. */
   disk_left_offline?: boolean;
+  /** Every wait for a quiet drive after an erase or a TRIM step, in order. */
+  idle_waits?: IdleWait[];
   /** With disk_left_offline: held after a Format that may have changed the sector size, not verified: never tell the user to set it online. */
   disk_hold_format?: boolean;
   /** With disk_left_offline: the command was a Sanitize (never tell the user to set it online). */
@@ -1545,6 +1605,8 @@ export interface BenchRun {
   /** Settings the profile had that the run did not apply, each with the reason. */
   not_applied?: string[];
   status?: string;
+  /** Storage persistence fault when saving the run failed. */
+  storage_fault?: string | null;
   /** Run-level outcome, separate from fixture provenance and row validity. Older records may omit it. */
   outcome?: "complete" | "partial" | "interrupted" | "failed" | "unknown" | string;
   outcome_reason?: string | null;
@@ -1831,4 +1893,67 @@ export interface Telemetry {
   health_last_hex?: string;
   preview_stride: number;
   preview: TelemetrySample[];
+}
+
+/** A filter driver (Windows) or a layer (Linux, by kind only) on a drive (drive_stack.rs `Layer`). */
+export interface DriveLayer {
+  service: string;
+  description: string;
+  maker: string;
+  version: string;
+  built_in: boolean;
+}
+
+export interface DriveHostMemory {
+  wanted_kib: number | null;
+  least_kib: number | null;
+  on: boolean | null;
+  got_kib: number | null;
+  pieces: number | null;
+  source: "drive" | "system" | null;
+  reason: string | null;
+  experimental?: boolean;
+}
+
+export interface DriveCable {
+  kind: "USB" | "Thunderbolt";
+  name: string;
+  lane_mbps: number | null;
+  lanes: number | null;
+  enclosure: string | null;
+  port: string | null;
+  several: boolean;
+}
+
+/** The details of one drive (drive_stack.rs `DriveStack`). */
+export interface DriveStack {
+  /** Why what is shown is not all new, or not all there. */
+  old_because?: string | null;
+  driver: DriveDriver;
+  system: "Windows" | "Linux";
+  filters: { disk: DriveLayer[]; volumes: DriveLayer[] } | null;
+  host_memory: DriveHostMemory | null;
+  usb: boolean;
+  cable: DriveCable | null;
+  pcie: { speed: number | null; width: number | null; max_speed: number | null; max_width: number | null } | null;
+  pcie_reason: string | null;
+}
+
+/** The storage driver of one disk (drive_query.rs `DriverInfo`). */
+export interface DriveDriver {
+  name: string;
+  /** Two or three words for a list of drives, and the way a read or write takes. */
+  short?: string;
+  path?: string;
+  service: string;
+  version: string;
+  maker?: string;
+  /** The driver on the disk itself. */
+  disk_service?: string;
+  disk_version?: string;
+  disk_maker?: string;
+  route: string | null;
+  experimental: boolean;
+  note: string | null;
+  hides_drive: boolean;
 }

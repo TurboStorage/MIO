@@ -1,5 +1,9 @@
 {
   "bundle": {
+    "publisher": "TurboStorage <turbostorage@users.noreply.github.com>",
+    "homepage": "https://github.com/TurboStorage/MIO",
+    "shortDescription": "Live drive activity and storage benchmark",
+    "longDescription": "MapIO shows which programs read and write on each drive, as it happens, and keeps a history to replay. It also runs file and drive benchmarks with its own engines or with fio and other outside tools, and saves every pass with its latency, validity notes and charts.",
     "targets": ["deb"],
     "resources": ["../LICENSE", "../LICENSE-LGPL-2.1.txt", "../THIRD_PARTY_NOTICES.md", "../DEPENDENCY-LICENSES.txt"],
     "linux": {

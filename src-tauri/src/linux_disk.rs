@@ -24,7 +24,18 @@ pub fn mount_row(entry: crate::fstree::FsEntry) -> MountRow {
 #[cfg(target_os = "linux")]
 #[cfg(any(feature = "gui", unix))]
 pub fn mount_rows() -> Result<Vec<MountRow>, String> {
-    Ok(crate::fstree::list_dir("")?.into_iter().map(mount_row).collect())
+    Ok(crate::fstree::list_dir("")?.into_iter()
+        .filter(|entry| !boot_mount(&entry.path))
+        .map(mount_row)
+        .collect())
+}
+
+// Keep boot partitions out of the volume picker without hiding them
+// from path resolution or making them aliases of their parent volume.
+#[cfg(target_os = "linux")]
+fn boot_mount(path: &str) -> bool {
+    let path = std::path::Path::new(path);
+    path.starts_with("/boot") || path.starts_with("/efi")
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -53,6 +64,10 @@ pub struct DiskHistoryFrame {
     pub serial: String,
     pub bus: String,
     pub protocol: String,
+    /// PCIe link of an NVMe drive ("PCIe 4.0 ×4"); empty for other disks.
+    pub link: String,
+    /// The storage driver that serves the disk.
+    pub driver: Option<crate::drive_query::DriverInfo>,
     pub size: u64,
     pub letters: Vec<String>,
     pub now: crate::disk_types::DiskSec,
@@ -84,7 +99,7 @@ pub struct DiskHistoryFrame {
     pub hist_unmatched: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct LinuxDiskIdentity {
     pub n: u32,
     pub major: u32,
@@ -95,6 +110,22 @@ pub struct LinuxDiskIdentity {
     pub model: String,
     pub serial: String,
     pub size: u64,
+    /// "NVMe", "SATA/SAS", "USB", or empty when sysfs does not say.
+    pub bus: String,
+    pub link: String,
+    pub driver: Option<crate::drive_query::DriverInfo>,
+}
+
+impl LinuxDiskIdentity {
+    fn bus(&self) -> String {
+        if self.bus.is_empty() { "Linux block".into() } else { self.bus.clone() }
+    }
+    fn protocol(&self) -> String {
+        match &self.driver {
+            Some(driver) if !driver.service.is_empty() => format!("{} ({})", self.bus(), driver.service),
+            _ => "block".into(),
+        }
+    }
 }
 
 /// Encode Linux's 12-bit major and 20-bit minor device number into the stable u32 key stored in history.db.
@@ -121,7 +152,8 @@ pub fn disk_identities(root: &std::path::Path) -> Result<Vec<LinuxDiskIdentity>,
         let serial = std::fs::read_to_string(dir.join("device/serial"))
             .or_else(|_| std::fs::read_to_string(dir.join("serial")))
             .unwrap_or_default().trim().to_string();
-        out.push(LinuxDiskIdentity { n, major, minor, name: disk.name, dev: disk.dev, model: disk.model, serial, size: disk.size });
+        let (bus, link, driver) = crate::drive_query::linux_disk(&disk.name);
+        out.push(LinuxDiskIdentity { n, major, minor, name: disk.name, dev: disk.dev, model: disk.model, serial, size: disk.size, bus, link, driver });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
@@ -186,7 +218,8 @@ pub fn history_frames(rows: Vec<crate::history::DiskRow>, ids: &[LinuxDiskIdenti
             dev: id.map(|id| id.dev.clone()).unwrap_or_default(),
             model: id.map(|id| id.model.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("Linux block device {n}")),
             serial: id.map(|id| id.serial.clone()).unwrap_or_default(),
-            bus: "Linux block".into(), protocol: "block".into(), size: id.map(|id| id.size).unwrap_or(0), letters: Vec::new(),
+            bus: id.map(|id| id.bus()).unwrap_or_else(|| "Linux block".into()), protocol: id.map(|id| id.protocol()).unwrap_or_else(|| "block".into()),
+            link: id.map(|id| id.link.clone()).unwrap_or_default(), driver: id.and_then(|id| id.driver.clone()), size: id.map(|id| id.size).unwrap_or(0), letters: Vec::new(),
             qd_now: now.qd_avg, pdh_qd: 0.0, busy: now.busy, split_iops: 0.0,
             hist, lat_r: vec![0; crate::disk_types::LAT_BUCKETS], lat_w: vec![0; crate::disk_types::LAT_BUCKETS],
             sizes: vec![0; crate::disk_types::SIZE_BUCKETS], r_p95: 0.0, w_p95: 0.0,
@@ -238,6 +271,9 @@ pub struct BlockDisk {
     pub link_speed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removable: Option<bool>,
+    /// The storage driver, filled in for the drive list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<crate::drive_query::DriverInfo>,
 }
 
 const SKIPPED_BLOCK_PREFIXES: [&str; 4] = ["loop", "ram", "zram", "dm-"];
@@ -286,7 +322,7 @@ pub fn list_block_disks(root: &std::path::Path) -> Result<Vec<BlockDisk>, String
             "0" => Some(false),
             _ => None,
         });
-        out.push(BlockDisk { dev: format!("/dev/{name}"), name, model, size: sectors * 512, serial, bus, link_speed, removable });
+        out.push(BlockDisk { dev: format!("/dev/{name}"), name, model, size: sectors * 512, serial, bus, link_speed, removable, driver: None });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
@@ -508,8 +544,10 @@ impl LiveTrack {
                 dev: id.dev.clone(),
                 model: id.model.clone(),
                 serial: id.serial.clone(),
-                bus: "Linux block".into(),
-                protocol: "block".into(),
+                bus: id.bus(),
+                protocol: id.protocol(),
+                link: id.link.clone(),
+                driver: id.driver.clone(),
                 size: id.size,
                 letters: Vec::new(),
                 qd_now: r.qd_now,
@@ -585,7 +623,7 @@ mod tests {
         assert_eq!(dev_number(0x1000, 0), None);
         let before = [disk("nvme0n1", 259, 0, 100, 200, 50, 100, 0, 500, 700)];
         let after = [disk("nvme0n1", 259, 0, 112, 456, 57, 228, 2, 550, 820)];
-        let id = LinuxDiskIdentity { n: dev_number(259, 0).unwrap(), major: 259, minor: 0, name: "nvme0n1".into(), dev: "/dev/nvme0n1".into(), model: "E18".into(), serial: "serial-1".into(), size: 2000 };
+        let id = LinuxDiskIdentity { n: dev_number(259, 0).unwrap(), major: 259, minor: 0, name: "nvme0n1".into(), dev: "/dev/nvme0n1".into(), model: "E18".into(), serial: "serial-1".into(), size: 2000, ..Default::default() };
         let rows = history_rows(&before, &after, std::slice::from_ref(&id), 2.0, 1_700_000_000);
         assert_eq!(rows.len(), 1);
         let row = &rows[0];
@@ -604,7 +642,7 @@ mod tests {
     fn history_skips_counter_resets_and_devices_without_whole_disk_identity() {
         let before = [disk("sda", 8, 0, 10, 20, 40, 50, 0, 70, 80)];
         let after = [disk("sda", 8, 0, 8, 24, 44, 58, 1, 75, 88), disk("sda1", 8, 1, 5, 5, 6, 6, 0, 0, 0)];
-        let id = LinuxDiskIdentity { n: 2048, major: 8, minor: 0, name: "sda".into(), dev: "/dev/sda".into(), model: String::new(), serial: String::new(), size: 0 };
+        let id = LinuxDiskIdentity { n: 2048, major: 8, minor: 0, name: "sda".into(), dev: "/dev/sda".into(), model: String::new(), serial: String::new(), size: 0, ..Default::default() };
         assert!(history_rows(&before, &after, &[id], 1.0, 100).is_empty(), "a counter reset invalidates the interval");
         let forward = [disk("sda", 8, 0, 12, 24, 44, 58, 1, 75, 88), after[1].clone()];
         assert_eq!(history_rows(&before, &forward, &[], 1.0, 100).len(), 0, "partition counters without a whole-disk sysfs identity are omitted");
@@ -613,7 +651,7 @@ mod tests {
     #[test]
     #[cfg(any(feature = "gui", unix))]
     fn history_frames_keep_device_identity_and_reconstruct_the_window() {
-        let id = LinuxDiskIdentity { n: 2048, major: 8, minor: 0, name: "sda".into(), dev: "/dev/sda".into(), model: "Example".into(), serial: "S123".into(), size: 1024 };
+        let id = LinuxDiskIdentity { n: 2048, major: 8, minor: 0, name: "sda".into(), dev: "/dev/sda".into(), model: "Example".into(), serial: "S123".into(), size: 1024, ..Default::default() };
         let at = 1_700_000_101;
         let row = crate::history::DiskRow { disk: id.n, s: crate::disk_types::DiskSec { t: at, r_iops: 4.0, ..Default::default() }, lat_r: vec![], lat_w: vec![], sizes: vec![], top: vec![] };
         let frames = history_frames(vec![row], &[id], at);
@@ -695,6 +733,18 @@ mod tests {
         assert_eq!(disks[0].removable, Some(false));
         assert_eq!((disks[1].size, disks[1].model.as_str()), (0, ""));
         assert!(list_block_disks(&root).is_err(), "a missing root is an error, not an empty list");
+    }
+
+    #[test]
+    #[cfg(any(feature = "gui", unix))]
+    #[cfg(target_os = "linux")]
+    fn volume_picker_excludes_boot_mounts_by_path_component() {
+        for path in ["/boot", "/boot/efi", "/boot/EFI", "/efi", "/efi/loader"] {
+            assert!(boot_mount(path), "{path}");
+        }
+        for path in ["/", "/bootleg", "/efibackup", "/mnt/fixture", "/media/boot"] {
+            assert!(!boot_mount(path), "{path}");
+        }
     }
 
     #[test]
@@ -846,7 +896,7 @@ mod live_tests {
     const STAT_17: &str = "      100        0     2048      300       50        0     1024      150        2     1000     4000        0        0        0        0        7        9\n";
 
     fn id() -> LinuxDiskIdentity {
-        LinuxDiskIdentity { n: 2048, major: 8, minor: 0, name: "sda".into(), dev: "/dev/sda".into(), model: "Fixture SSD".into(), serial: "S1".into(), size: 1 << 30 }
+        LinuxDiskIdentity { n: 2048, major: 8, minor: 0, name: "sda".into(), dev: "/dev/sda".into(), model: "Fixture SSD".into(), serial: "S1".into(), size: 1 << 30, ..Default::default() }
     }
 
     fn sample(stat: &str) -> LiveSample {

@@ -18,6 +18,7 @@ import { isCostTrailPair, plotRect, prepSplom, xToDomain, yToDomain, type SplomD
 import { setSelection, useSelection } from "./selection";
 import { withAlpha } from "./color";
 import { ChartExport } from "../../ChartExport";
+import { csvCell } from "../../../export/chartRows";
 
 const CELL_H = 118;
 
@@ -64,7 +65,19 @@ export default function Splom({ rows, frames, version }: { rows: readonly Sample
       <p className="sr-only">{caption}</p>
       <div className="cb-head">
         <figcaption style={{ fontSize: "var(--fs-sm)", marginTop: "var(--sp-2)" }}>{caption}</figcaption>
-        <ChartExport />
+        <ChartExport
+          title="Scatterplot matrix"
+          rows={() => ({
+            headers: [
+              "Time (s)",
+              ...SPLOM_SIGNALS.map((s) => (s.unit ? `${s.label} (${s.unit})` : s.label)),
+            ],
+            rows: rows.map((r, idx) => [
+              csvCell(r.t),
+              ...SPLOM_SIGNALS.map((s) => csvCell(s.get(r, joined[idx]))),
+            ]),
+          })}
+        />
       </div>
       <div aria-hidden="true" style={{ fontSize: "var(--fs-xs)", marginTop: "var(--sp-1)", display: "flex", gap: "var(--sp-3)", alignItems: "center" }}>
         <span>Highlighted: selected seconds. Log axes for IOPS, MB/s, size, queue depth and p99. Ticks show each signal's min and max.</span>

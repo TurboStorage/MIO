@@ -207,7 +207,12 @@ export function iops3DSvg(rep: PtsReport): string {
   if (!/^IOPS\b/.test(rep.test)) return ""; // the engine writes "IOPS"; a longer label such as "IOPS (clause 7.3.6)" is the same test
   const d = iops3DPlot(rep);
   if (d.status === "gap") return "";
-  const cube: IopsCube = d.data;
+  return cubeSvg(d.data, d.takeaway, false);
+}
+
+function cubeSvg(cube: IopsCube, takeaway: string, cpu: boolean): string {
+  const unit = cpu ? "% CPU" : "IOPS";
+  const caption = cpu ? "System CPU utilization by worker count and queue depth" : "IOPS 3D: block size x R/W mix x IOPS (7-5)";
   // The cube is about as tall as it is wide, so the frame is near square and the drawing is centred in it. Axis labels sit
   // on the two front edges (y = nY for block size, x = nX for the mix), outside the bars, never behind them.
   const VW = 640;
@@ -236,7 +241,7 @@ export function iops3DSvg(rep: PtsReport): string {
     .sort((a, b) => a.ix + a.iy - (b.ix + b.iy));
   const b: string[] = [];
   for (const { c, ix, iy } of order) {
-    const label = `${formatBs(c.bs)}, ${c.read_pct}% read`;
+    const label = cpu ? `TC${c.bs}, QD${c.read_pct}` : `${formatBs(c.bs)}, ${c.read_pct}% read`;
     if (c.iops === null) {
       const base = isoBox(ix + 0.1, ix + 0.9, iy + 0.1, iy + 0.9, 0, 0);
       b.push(`<polygon points="${poly(base.top)}" fill="none" stroke="${C.grid}" stroke-dasharray="3 3"><title>${esc(label)}: not measured in the window (gap)</title></polygon>`);
@@ -245,7 +250,7 @@ export function iops3DSvg(rep: PtsReport): string {
     const frac = cube.maxIops > 0 ? c.iops / cube.maxIops : 0;
     const box = isoBox(ix + 0.1, ix + 0.9, iy + 0.1, iy + 0.9, 0, frac * H);
     b.push(
-      `<g><title>${esc(label)}: ${fmtNum(c.iops)} IOPS</title>` +
+      `<g><title>${esc(label)}: ${fmtNum(c.iops)} ${unit}</title>` +
         `<polygon points="${poly(box.sideX)}" fill="${C.band}" fill-opacity="0.35"/>` +
         `<polygon points="${poly(box.sideY)}" fill="${C.band}" fill-opacity="0.6"/>` +
         `<polygon points="${poly(box.top)}" fill="${C.line}" fill-opacity="${(0.35 + 0.65 * frac).toFixed(2)}"/></g>`,
@@ -253,17 +258,17 @@ export function iops3DSvg(rep: PtsReport): string {
   }
   cube.sizes.forEach((sz, ix) => {
     const p = T(isoProject(ix + 0.5, nY + LABEL_OUT, 0));
-    b.push(`<text x="${p.x.toFixed(1)}" y="${(p.y + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="${C.text}">${esc(formatBs(sz))}</text>`);
+    b.push(`<text x="${p.x.toFixed(1)}" y="${(p.y + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="${C.text}">${cpu ? "TC" + Number(sz) : esc(formatBs(sz))}</text>`);
   });
   cube.mixes.forEach((m, iy) => {
     const p = T(isoProject(nX + LABEL_OUT, iy + 0.5, 0));
-    b.push(`<text x="${p.x.toFixed(1)}" y="${(p.y + 4).toFixed(1)}" text-anchor="start" font-size="11" fill="${C.text}">${m}% R</text>`);
+    b.push(`<text x="${p.x.toFixed(1)}" y="${(p.y + 4).toFixed(1)}" text-anchor="start" font-size="11" fill="${C.text}">${cpu ? "QD" + Number(m) : Number(m) + "% R"}</text>`);
   });
-  b.push(`<text x="${VW / 2}" y="16" text-anchor="middle" font-size="11" fill="${C.text}">${esc(d.takeaway)}</text>`);
-  b.push(`<text x="${VW / 2}" y="${VH - 12}" text-anchor="middle" font-size="11" fill="${C.text}">block size (left edge), R/W mix (right edge), IOPS (height, peak ${fmtNum(cube.maxIops)})</text>`);
+  b.push(`<text x="${VW / 2}" y="16" text-anchor="middle" font-size="11" fill="${C.text}">${esc(takeaway)}</text>`);
+  b.push(`<text x="${VW / 2}" y="${VH - 12}" text-anchor="middle" font-size="11" fill="${C.text}">${cpu ? "TC (left), QD (right), system CPU % (height)" : "block size (left edge), R/W mix (right edge), IOPS (height, peak " + fmtNum(cube.maxIops) + ")"}</text>`);
   return (
-    `<figure style="margin:12px 0"><figcaption style="font-size:12px;font-weight:600;margin-bottom:2px">IOPS 3D: block size x R/W mix x IOPS (7-5)</figcaption>` +
-    `<svg viewBox="0 0 ${VW} ${VH}" width="100%" style="max-width:${VW}px;display:block" role="img" aria-label="IOPS 3D plot: block size by read mix, peak ${fmtNum(cube.maxIops)} IOPS">${b.join("")}</svg></figure>`
+    `<figure style="margin:12px 0"><figcaption style="font-size:12px;font-weight:600;margin-bottom:2px">${caption}</figcaption>` +
+    `<svg viewBox="0 0 ${VW} ${VH}" width="100%" style="max-width:${VW}px;display:block" role="img" aria-label="${cpu ? caption : "IOPS 3D plot: block size by read mix"}, peak ${fmtNum(cube.maxIops)} ${unit}">${b.join("")}</svg></figure>`
   );
 }
 
@@ -428,6 +433,62 @@ export function xsrTimelineSvg(rep: PtsReport): string {
   return wrap(`${title}: ${d.takeaway}`, b, [["MB/s per minute", C.line], ...(bwRecovery ? ([["BW recovered", C.fit, true]] as [string, string, boolean][]) : [])], table);
 }
 
+type XY = { x: number; y: number; label?: string };
+function demandLines(title: string, xLabel: string, yLabel: string, groups: [string, XY[]][]): string {
+  const colors = [C.line,C.fit,C.temp,"#16a34a","#e34d4d","#f97316","#64748b"];
+  const points = groups.flatMap(([, data]) => data);
+  if (!points.length) return "";
+  const maxX = points.reduce((v,p) => Math.max(v,p.x),1);
+  const maxY = points.reduce((v,p) => Math.max(v,p.y),1);
+  const f = frame(0,maxX,0,maxY*1.12,xLabel,yLabel,ticks(0,maxX,6));
+  groups.forEach(([,data],i) => {
+    const color = colors[i % colors.length];
+    f.svg.push(`<polyline fill="none" stroke="${color}" stroke-width="1.6" points="${data.map(p=>f.x(p.x)+","+f.y(p.y)).join(" ")}"/>`);
+    for (const p of data) {
+      const x = f.x(p.x), y = f.y(p.y);
+      f.svg.push(`<circle cx="${x}" cy="${y}" r="2.2" fill="${color}"><title>${fmtNum(p.x)}, ${fmtNum(p.y)}</title></circle>`);
+      if (p.label) f.svg.push(`<text x="${x}" y="${y-6}" fill="${C.text}" font-size="10" text-anchor="${p.x > maxX/2 ? "end" : "start"}">${esc(p.label)}</text>`);
+    }
+  });
+  return wrap(title, f.svg, groups.map(([name],i) => [name,colors[i%colors.length]]));
+}
+
+/** The report and the engine keep sweep cells in the same descending TOIO order. */
+export function demandPlots(rep: PtsReport): string[] {
+  const points = rep.pts_oio_curve;
+  if (!points || points.length !== 49) return [];
+  const levels = [1,2,4,6,8,16,32];
+  const groups = levels.map(tc => points.filter(p => p.tc === tc).sort((a,b) => a.qd-b.qd));
+  if (groups.some(g => g.length !== levels.length || g.some((p,i) => p.qd !== levels[i]))) return [gapFigure("Demand sweep","Incomplete TC/QD matrix")];
+  const out: string[] = [];
+  for (const s of rep.series ?? []) {
+    if (!/pre-conditioning|pre-write/i.test(s.name)) continue;
+    out.push(demandLines(s.name,"Elapsed seconds","IOPS",[["IOPS",s.samples.map(p=>({x:p.elapsed_s,y:p.iops}))]]));
+  }
+  const rounds = rep.rounds ?? [];
+  if (rounds.length && rounds.every(r => r.length === 49)) {
+    out.push(demandLines("Demand variation at TC32","Round","IOPS",groups[6].map(p => {
+      const index = points.indexOf(p);
+      return ["QD"+p.qd,rounds.map((r,i) => ({x:i+1,y:r[index].iops}))];
+    })));
+  }
+  out.push(demandLines("Demand variation","Queue depth","IOPS",groups.map((g,i) => ["TC"+levels[i],g.map(p => ({x:p.qd,y:p.iops}))])));
+  out.push(demandLines("Demand intensity","IOPS","Mean ms",groups.map((g,i) => ["TC"+levels[i],g.map(p => ({
+    x:p.iops,y:p.art_us/1000,label:rep.pts_iops_markers?.filter(m => m.toio === p.toio && m.iops === p.iops).map(m=>m.name).join(", ")
+  }))])));
+  const window = rep.measurement_window;
+  if (!window) return [...out,gapFigure("System CPU utilization","No measurement window")];
+  const range = rounds.slice(window[0]-1,window[1]);
+  const cells = points.map((p,i) => {
+    const values = range.map(r => r[i]?.sys_cpu_pct).filter((v): v is number => v != null && Number.isFinite(v));
+    const pct = values.length === 5 && range.length === 5 ? values.reduce((a,b) => a+b,0)/5 : null;
+    return {bs:p.tc, read_pct:p.qd, iops:pct, mb_s:null, avg_latency_us:null, max_latency_us:null, rounds:values.length};
+  });
+  if (cells.every(c => c.iops == null)) out.push(gapFigure("System CPU utilization","No complete five-round CPU series"));
+  else out.push(cubeSvg({cells,window,mixes:levels,sizes:levels,maxIops:100},"Measurement window · SYS_CPU · missing cells outlined",true));
+  return out;
+}
+
 export function ptsChartsHtml(rep: PtsReport): string {
   return [
     ...rep.tracked.map((t) => steadyStateSvg(rep, t)),
@@ -437,6 +498,7 @@ export function ptsChartsHtml(rep: PtsReport): string {
     wsatWrittenSvg(rep, "tgbw"),
     wsatWrittenSvg(rep, "drive_writes"),
     oioCurveSvg(rep),
+    ...demandPlots(rep),
     hirPreconditioningSvg(rep),
     hirCurvesSvg(rep),
     xsrTimelineSvg(rep),

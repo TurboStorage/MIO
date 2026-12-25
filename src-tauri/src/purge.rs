@@ -3,7 +3,7 @@
 //! through IOCTL_STORAGE_PROTOCOL_COMMAND in full Windows and does not
 //! translate SCSI FORMAT UNIT).
 //!
-//! Vendor-P (PCI 1987h) PS5018 controllers accept admin commands wrapped in a vendor-specific security protocol,
+//! The tested controller (PCI 1987h) accepts admin commands wrapped in a vendor-specific security protocol,
 //! which StorNVMe passes as NVMe Security Send/Receive:
 //! - IOCTL_SCSI_PASS_THROUGH on \\.\PhysicalDriveN with SECURITY PROTOCOL OUT (B5h) / IN (A2h), protocol FEh.
 //! - SPSP C0h OUT 64 bytes: a command block (submission-entry layout, vendor opcode D0h/D2h, CRC-16/XMODEM of the
@@ -16,15 +16,22 @@
 //!
 //! Gates, all before anything is sent: the caller has already passed the raw gate (Get-Disk serial
 //! typed by the user, not boot/system/paging, no formatted volume). Here: Identify Controller vendor 1987h, firmware
-//! in TESTED_FIRMWARE, Format and Security Send/Receive supported, not a shared controller, exactly one namespace;
+//! in OFFERED_FIRMWARE, Format and Security Send/Receive supported, not a shared controller, exactly one namespace;
 //! Identify Namespace 1 at an LBA format in TESTED_LBAF with no metadata and no protection information (the sector
 //! size never changes); the vendor info page names the PS5018 and the Identify firmware; optional Identify serial
 //! match. The disk is taken offline (not persistent) for the Format and brought back online after.
 
 use serde::{Deserialize, Serialize};
 
-pub const VENDOR_P_VID: u16 = 0x1987;
-pub const TESTED_FIRMWARE: [&str; 1] = ["EIFM31.2"];
+pub mod sanitize;
+pub use sanitize::SanitizeAction;
+
+pub const TESTED_VID: u16 = 0x1987;
+/// The firmware this route is offered for.
+pub const OFFERED_FIRMWARE: [&str; 2] = ["EIFM31.2", "EIFG31.3"];
+/// The firmware on which this route has erased a real drive that then read back as erased. On any other offered firmware the
+/// erase carries the experimental label.
+const PROVEN_FIRMWARE: [&str; 1] = ["EIFM31.2"];
 pub const TESTED_LBAF: [u8; 2] = [0, 1];
 /// The LBA formats a purge may change TO. Each Format command block sets bytes 56-59 to
 /// 16*MS + 32*PI + 256*PIL + 512*SES + LBAF, and its check is CRC-16/XMODEM (poly 0x1021, init 0, no reflection) over
@@ -146,17 +153,17 @@ pub fn gate(id: &Ident, expect_identify_serial: Option<&str>) -> Result<(), Stri
             return Err(format!("Refused: Identify reports serial '{}', expected '{want}'.", id.serial));
         }
     }
-    if id.vid != VENDOR_P_VID {
-        return Err(format!("Refused: purge by Format is only available for the tested Vendor-P (PCI 1987h) controller; this drive reports {:04x}h.", id.vid));
+    if id.vid != TESTED_VID {
+        return Err(format!("Refused: this secure erase route is only available for the one controller type it was tested with; this drive reports PCI vendor {:04x}h.", id.vid));
     }
-    if !TESTED_FIRMWARE.contains(&id.firmware.as_str()) {
-        return Err(format!("Refused: firmware {} has not been tested with this Format route.", id.firmware));
+    if !OFFERED_FIRMWARE.contains(&id.firmware.as_str()) {
+        return Err(format!("Refused: firmware {} has not been tested with this secure erase route.", id.firmware));
     }
     if id.cmic & 2 != 0 {
-        return Err("Refused: shared controller (CMIC bit 1); Format scope is not established.".into());
+        return Err("Refused: shared controller (CMIC bit 1); the scope of the erase is not established.".into());
     }
     if id.oacs & 2 == 0 || id.oacs & 1 == 0 {
-        return Err("Refused: the drive does not report Format NVM and Security Send/Receive.".into());
+        return Err("Refused: the drive does not report command 80h (secure erase) and Security Send/Receive.".into());
     }
     if id.nn != 1 {
         return Err(format!("Refused: {} namespaces; this route formats namespace 1 only.", id.nn));
@@ -197,7 +204,7 @@ pub fn lba_format_target_in(ns: &[u8], target: u8, allowed: &[u8]) -> Result<u32
         return Err(format!("LBA format {target}: this route has run at LBA formats 0 and 1 only"));
     }
     if !allowed.contains(&target) {
-        return Err(format!("LBA format {target} is not an allowed change target; no Format command was sent"));
+        return Err(format!("LBA format {target} is not an allowed change target; no erase was sent"));
     }
     if ns.len() < 4096 {
         return Err("Identify Namespace page too short".into());
@@ -243,7 +250,7 @@ pub fn readback_outcome(ns: &[u8], before: u8, asked: Option<u8>) -> Result<(u8,
 }
 
 /// The refusal of a purge that has no coordinator hold to check the disk against (the in-send gate could not run). Nothing is sent.
-pub(crate) const NO_HOLD_REFUSAL: &str = "Refused: the purge has no hold on the disk, so its send gate cannot run. No Format was sent.";
+pub(crate) const NO_HOLD_REFUSAL: &str = "Refused: the purge has no hold on the disk, so its send gate cannot run. No erase was sent.";
 
 /// A purge failure and whether a Format (or Sanitize) command may have reached the drive. After one was sent the drive's state is
 /// unknown: the run must keep the disk offline (never restore it online) until someone has checked it.
@@ -311,7 +318,7 @@ pub fn online_decision(want_bytes: u32, serial_matches: bool, reported_bytes: Op
     }
     match reported_bytes {
         Some(b) if b == want_bytes => Ok(()),
-        Some(b) => Err(format!("the rescan reports {b}-byte sectors, not the {want_bytes} the Format set")),
+        Some(b) => Err(format!("the rescan reports {b}-byte sectors, not the {want_bytes} the secure erase set")),
         None => Err("the sector size could not be read after the rescan".into()),
     }
 }
@@ -333,6 +340,23 @@ pub struct PurgeRecord {
     pub seconds: f64,
     /// Every tunnel completion (hex); all zero on success.
     pub completions: Vec<String>,
+    /// The drive's own estimate for this erase, seconds; None when it gives none.
+    #[serde(default)]
+    pub estimate_s: Option<u32>,
+    /// Set while this erase was not yet proven on a real drive on the system it ran on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<String>,
+}
+
+impl PurgeRecord {
+    /// The plain name of the erase, without the command behind it.
+    pub fn plain_name(&self) -> &str {
+        self.method.split(':').next().unwrap_or("NVMe secure erase")
+    }
+    /// What the drive's own estimate leaves after the time the erase took. A drive can report done first and work on after it.
+    pub fn estimate_left_s(&self) -> u32 {
+        self.estimate_s.map_or(0, |e| e.saturating_sub(self.seconds as u32))
+    }
 }
 
 /// Preflight result: the drive identity, the guard verdict, and whether a volatile write cache is present.
@@ -371,12 +395,13 @@ pub fn set_vwc(_disk_number: u32, _on: bool) -> Result<bool, String> {
 
 /// Restores the write cache to what it was when dropped (every exit path of a run).
 pub struct VwcRestore {
+    pub identify_serial: String,
     pub disk_number: u32,
     pub original: bool,
 }
 impl Drop for VwcRestore {
     fn drop(&mut self) {
-        let _ = set_vwc(self.disk_number, self.original);
+        let _ = set_vwc_if_gated(|| identity_gate(self.disk_number, &self.identify_serial), || set_vwc(self.disk_number, self.original));
     }
 }
 
@@ -440,35 +465,37 @@ pub fn decode_health(d: &[u8]) -> Option<HealthLog> {
 }
 
 #[cfg(windows)]
-pub fn health(disk_number: u32) -> Option<HealthLog> {
-    win::health(disk_number)
+pub fn health_read(disk_number: u32) -> Result<HealthLog, String> {
+    win::health_read(disk_number)
 }
 #[cfg(target_os = "linux")]
-pub fn health(disk_number: u32) -> Option<HealthLog> {
-    linux_dev::health(disk_number)
+pub fn health_read(disk_number: u32) -> Result<HealthLog, String> {
+    linux_dev::health_read(disk_number)
 }
 #[cfg(not(any(windows, target_os = "linux")))]
-pub fn health(_disk_number: u32) -> Option<HealthLog> {
-    None
+pub fn health_read(_disk_number: u32) -> Result<HealthLog, String> {
+    Err(NOT_BUILT_MSG.into())
 }
 
-// ---- Purge by NVMe Sanitize (block erase), for NVMe drives other than the tested E18 ----
-// Whether StorNVMe passes Sanitize through IOCTL_STORAGE_PROTOCOL_COMMAND on a
-// given drive is not known until a drive is tried. Microsoft Learn ("StorNVMe command set support") lists Sanitize as
-// allowed through that IOCTL on Windows 11 and Server 2022 and later (this gate accepts build 22000+ only). The purge record names it as untested.
-// Sanitize acts on the whole NVM subsystem (NVMe Base 2.4 8.1.27) and runs in the background: the run waits for the
-// Sanitize Status log (81h) to show it finished before anything is written. Only a refusal that changed nothing lets
-// the run continue unpurged ("Refused:" results); "Unsafe:" and every other outcome stop the run.
+/// `health_read` for a caller that records an unread log as absent.
+pub fn health(disk_number: u32) -> Option<HealthLog> {
+    health_read(disk_number).ok()
+}
 
-/// Windows 11 (build 22000). Microsoft also lists Server 2022 (build 20348) as passing Sanitize through
-/// IOCTL_STORAGE_PROTOCOL_COMMAND; it is not accepted here until a drive has been tried on it.
+// ---- NVMe secure erase by Sanitize (block or crypto erase) ----
+// Full Windows refuses NVMe Sanitize through IOCTL_STORAGE_PROTOCOL_COMMAND (Win32 317), so on Windows it goes out as SCSI
+// SANITIZE, which StorNVMe translates to NVMe Sanitize (see `sanitize`). It acts on the whole NVM subsystem (NVMe Base 2.4
+// 8.1.27), and its end is judged by the Sanitize Status log (81h). A "Refused:" result means nothing was erased; every other
+// failure stops the run and keeps the disk offline.
+
+/// Windows 11 (build 22000): the first client build whose StorNVMe translates SCSI SANITIZE.
 pub const SANITIZE_MIN_BUILD: u32 = 22000;
 
-/// NVMe Sanitize (admin 84h), block erase: CDW10 SANACT = 2, everything else 0. A 64-byte submission entry.
-pub fn sanitize_sqe() -> [u8; 64] {
+/// NVMe Sanitize (admin 84h): CDW10 SANACT, everything else 0. A 64-byte submission entry.
+pub fn sanitize_sqe(action: SanitizeAction) -> [u8; 64] {
     let mut e = [0u8; 64];
     e[0] = 0x84;
-    e[40..44].copy_from_slice(&2u32.to_le_bytes()); // CDW10
+    e[40..44].copy_from_slice(&action.sanact().to_le_bytes()); // CDW10
     e
 }
 
@@ -477,7 +504,7 @@ pub fn sanitize_sqe() -> [u8; 64] {
 pub struct SanitizeReading {
     /// SPROG: progress, n/65536.
     pub sprog: u16,
-    /// SSTAT bits 2:0: 0 never sanitized, 1 completed, 2 in progress, 3 failed, 4 completed by a No-Deallocate sanitize (this command never sets that).
+    /// SSTAT bits 2:0: 0 never sanitized, 1 completed, 2 in progress, 3 failed, 4 a Sanitize that asked for No-Deallocate completed, and the blocks were deallocated anyway. MapIO never asks for that.
     pub sos: u8,
     /// SSTAT bit 8, Global Data Erased: no user data written since the last sanitize or manufacture.
     pub gde: bool,
@@ -485,6 +512,9 @@ pub struct SanitizeReading {
     pub scdw10: u32,
     /// Estimated block-erase time in seconds (bytes 12-15); None when the drive does not report it (FFFFFFFFh).
     pub est_block_secs: Option<u32>,
+    /// Estimated crypto-erase time in seconds (bytes 16-19); None when not reported.
+    #[serde(default)]
+    pub est_crypto_secs: Option<u32>,
 }
 
 pub fn decode_sanitize_log(d: &[u8]) -> Option<SanitizeReading> {
@@ -493,12 +523,14 @@ pub fn decode_sanitize_log(d: &[u8]) -> Option<SanitizeReading> {
     }
     let sstat = u16::from_le_bytes([d[2], d[3]]);
     let est = u32::from_le_bytes(d[12..16].try_into().ok()?);
+    let est_crypto = u32::from_le_bytes(d[16..20].try_into().ok()?);
     Some(SanitizeReading {
         sprog: u16::from_le_bytes([d[0], d[1]]),
         sos: (sstat & 7) as u8,
         gde: sstat & 0x100 != 0,
         scdw10: u32::from_le_bytes(d[4..8].try_into().ok()?),
         est_block_secs: (est != u32::MAX).then_some(est),
+        est_crypto_secs: (est_crypto != u32::MAX).then_some(est_crypto),
     })
 }
 
@@ -529,34 +561,60 @@ pub fn classify_protocol(ioctl_ok: bool, return_status: Option<u32>) -> Protocol
     }
 }
 
-/// Win32 317 (0x8007013D) with no ReturnStatus, or ReturnStatus 0: StorNVMe did not allow the command, so
-/// nothing reached the drive. Any other IOCTL result is treated as a command that may have been sent.
-pub fn sanitize_pre_send(ioctl_ok: bool, return_status: Option<u32>, win32_error: Option<&str>) -> bool {
-    !ioctl_ok && return_status.is_none_or(|v| v == 0) && win32_error.is_some_and(|e| e.to_ascii_lowercase().contains("8007013d"))
-}
+/// Drives whose erase call Windows has not returned yet, by Identify serial. The call can still reset the controller.
+#[cfg(any(windows, test))]
+static PENDING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-/// The Sanitize Status log (81h) must show a completed, successful sanitize (SSTAT 1) before a disk left after a Sanitize may be
-/// brought online: never started, running, failed, and an unreadable log all fail.
-pub fn sanitize_status_verdict(r: Option<&SanitizeReading>) -> Result<(), String> {
-    match r {
-        None => Err("the Sanitize Status log (81h) could not be read".into()),
-        Some(r) if r.sos == 1 => Ok(()),
-        Some(r) => Err(format!("the Sanitize Status log (81h) shows status {} (1 = completed successfully, 2 = in progress, 3 = failed, 0 = never sanitized)", r.sos)),
+/// On from just before the send until the call returns, whoever still waits for it.
+#[cfg(any(windows, test))]
+pub(crate) struct PendingCall(String);
+#[cfg(any(windows, test))]
+impl PendingCall {
+    pub(crate) fn begin(serial: &str) -> Self {
+        let s = crate::probe::serial_guard::normalize_serial(serial);
+        PENDING.lock().unwrap_or_else(|e| e.into_inner()).push(s.clone());
+        PendingCall(s)
+    }
+}
+#[cfg(any(windows, test))]
+impl Drop for PendingCall {
+    fn drop(&mut self) {
+        let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = p.iter().position(|s| *s == self.0) {
+            p.swap_remove(i);
+        }
     }
 }
 
-/// Windows: read log 81h of the disk and require a completed, successful sanitize.
+/// Refuses a drive whose erase call is still open.
+#[cfg(any(windows, test))]
+pub(crate) fn no_pending_call(serial: &str) -> Result<(), String> {
+    let s = crate::probe::serial_guard::normalize_serial(serial);
+    if PENDING.lock().unwrap_or_else(|e| e.into_inner()).contains(&s) {
+        return Err("Windows has not returned the erase call for this drive yet, and it can still reset the drive. Wait for it, or restart Windows.".into());
+    }
+    Ok(())
+}
+
+/// Reads log 81h of a disk left after a Sanitize and says whether it may go online (`sanitize::after_hold`).
 #[cfg(windows)]
-pub fn sanitize_completed(disk_number: u32) -> Result<(), String> {
-    win::sanitize_completed(disk_number)
+pub fn sanitize_after_hold(disk_number: u32, armed: Option<&sanitize::Armed>) -> Result<Option<String>, String> {
+    win::sanitize_after_hold(disk_number, armed)
 }
-#[cfg(target_os = "linux")]
-pub fn sanitize_completed(disk_number: u32) -> Result<(), String> {
-    linux_dev::sanitize_completed(disk_number)
+
+/// `preflight` for the look after an erase, outside the USB adapter rule. Linux reads only NVMe devices, so there the
+/// two are one.
+pub(crate) fn preflight_held(disk_number: u32, expect_identify_serial: Option<&str>) -> Preflight {
+    #[cfg(windows)]
+    return win::preflight_held(disk_number, expect_identify_serial);
+    #[cfg(not(windows))]
+    preflight(disk_number, expect_identify_serial)
 }
-#[cfg(not(any(windows, target_os = "linux")))]
-pub fn sanitize_completed(_disk_number: u32) -> Result<(), String> {
-    Err(NOT_BUILT_MSG.into())
+
+/// `identify_state` for a disk held since an erase, outside the USB adapter rule.
+#[cfg(windows)]
+pub(crate) fn identify_state_held(disk_number: u32) -> Result<(String, u8, u32), String> {
+    win::identify_state_held(disk_number)
 }
 
 /// The drive's own view, read from Identify (works while the disk is offline): its Identify serial and the sector size of its current
@@ -574,11 +632,226 @@ pub fn identify_state(_disk_number: u32) -> Result<(String, u8, u32), String> {
     Err(NOT_BUILT_MSG.into())
 }
 
+/// Windows: the Identify Namespace page of namespace 1, read only.
+#[cfg(windows)]
+pub fn namespace_page(disk_number: u32) -> Result<Vec<u8>, String> {
+    win::namespace_page(disk_number)
+}
+
+/// Windows: the Identify Controller page, read only.
+#[cfg(windows)]
+pub fn controller_page(disk_number: u32) -> Result<Vec<u8>, String> {
+    win::controller_page(disk_number)
+}
+
 /// The command a purge will send, decided once by one look at the drive before anything is sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
     Format,
-    Sanitize,
+    FormatCrypto,
+    Sanitize(SanitizeAction),
+}
+
+impl Method {
+    pub fn is_sanitize(self) -> bool {
+        matches!(self, Method::Sanitize(_))
+    }
+}
+
+/// The erase the user chose. There is no fallback from one to another: a refused command ends the run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EraseChoice {
+    /// Format NVM with a user-data erase (SES 1).
+    #[default]
+    Format,
+    /// Format NVM with a cryptographic erase (SES 2).
+    FormatCrypto,
+    SanitizeBlock,
+    SanitizeCrypto,
+}
+
+impl EraseChoice {
+    pub fn sanitize(self) -> Option<SanitizeAction> {
+        match self {
+            EraseChoice::Format | EraseChoice::FormatCrypto => None,
+            EraseChoice::SanitizeBlock => Some(SanitizeAction::Block),
+            EraseChoice::SanitizeCrypto => Some(SanitizeAction::Crypto),
+        }
+    }
+    pub fn id(self) -> &'static str {
+        match self {
+            EraseChoice::Format => "format",
+            EraseChoice::FormatCrypto => "format_crypto",
+            EraseChoice::SanitizeBlock => "sanitize_block",
+            EraseChoice::SanitizeCrypto => "sanitize_crypto",
+        }
+    }
+    /// The plain name shown to the user.
+    pub fn label(self) -> &'static str {
+        match self {
+            EraseChoice::Format => "NVMe secure erase (user data)",
+            EraseChoice::FormatCrypto => "NVMe secure erase (crypto)",
+            EraseChoice::SanitizeBlock => SanitizeAction::Block.label(),
+            EraseChoice::SanitizeCrypto => SanitizeAction::Crypto.label(),
+        }
+    }
+    /// The command's own name, for technical details.
+    pub fn command(self) -> &'static str {
+        match self {
+            EraseChoice::Format => "NVMe command 80h, user data erase (SES 1)",
+            EraseChoice::FormatCrypto => "NVMe command 80h, cryptographic erase (SES 2)",
+            EraseChoice::SanitizeBlock => SanitizeAction::Block.command(),
+            EraseChoice::SanitizeCrypto => SanitizeAction::Crypto.command(),
+        }
+    }
+    /// The label an erase carries until it has completed and read back as erased on a real drive on this system.
+    /// `route` is how command 80h goes out; a Sanitize has one route per system. The vendor route is also judged by firmware.
+    pub fn experimental(self, route: Option<FormatRoute>, firmware: &str) -> Option<&'static str> {
+        let proven = if cfg!(windows) { PROVEN_ON_WINDOWS } else { PROVEN_ON_LINUX };
+        if !proven.contains(&(self, route)) {
+            return Some(EXPERIMENTAL);
+        }
+        (route == Some(FormatRoute::Vendor) && !PROVEN_FIRMWARE.contains(&firmware)).then_some(EXPERIMENTAL_FIRMWARE)
+    }
+}
+
+pub const EXPERIMENTAL: &str = "Experimental: not yet proven on a real drive";
+pub const EXPERIMENTAL_FIRMWARE: &str = "Experimental: not yet proven on a drive with this firmware";
+/// The erases that completed and read back as erased on a real drive, per system and route.
+const PROVEN_ON_WINDOWS: &[(EraseChoice, Option<FormatRoute>)] = &[(EraseChoice::Format, Some(FormatRoute::Vendor)), (EraseChoice::Format, Some(FormatRoute::Standard))];
+const PROVEN_ON_LINUX: &[(EraseChoice, Option<FormatRoute>)] = &[(EraseChoice::SanitizeBlock, None), (EraseChoice::Format, Some(FormatRoute::Standard))];
+
+/// How the NVMe Format NVM command (80h) reaches the drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormatRoute {
+    /// Through the vendor security-protocol tunnel.
+    Vendor,
+    /// The standard command. Linux sends it as an admin command. Windows sends SCSI SANITIZE, which StorNVMe turns into command
+    /// 80h (SES 1 or 2, the LBA format in use) on a drive without that Sanitize action.
+    Standard,
+}
+
+impl FormatRoute {
+    pub fn sent_as(self) -> &'static str {
+        match self {
+            FormatRoute::Vendor => "sent through the vendor tunnel",
+            FormatRoute::Standard => SanitizeAction::sent_as(),
+        }
+    }
+}
+
+/// The NVMe Format NVM fields: CDW10 with the LBA format in use and the erase (SES 1 user data, 2 crypto).
+pub fn format_cdw10(lbaf: u8, crypto: bool) -> u32 {
+    u32::from(lbaf & 0xf) | (if crypto { 2 } else { 1 } << 9)
+}
+
+/// The route for an erase by Format NVM, or why this drive cannot run it here. Reads only what Identify said.
+pub fn format_route(id: &Ident, ctrl: &[u8], crypto: bool, expect_identify_serial: Option<&str>, windows: bool) -> Result<FormatRoute, String> {
+    if !crypto && gate(id, expect_identify_serial).is_ok() {
+        return Ok(FormatRoute::Vendor);
+    }
+    gate_serial(id, expect_identify_serial)?;
+    if id.oacs & 2 == 0 {
+        return Err("Refused: the drive does not report support for this command.".into());
+    }
+    if crypto && ctrl.get(524).is_none_or(|fna| fna & 4 == 0) {
+        return Err("Refused: the drive does not report support for the crypto erase.".into());
+    }
+    if id.cmic & 2 != 0 {
+        return Err("Refused: the controller is shared (CMIC bit 1), so another host may use this drive.".into());
+    }
+    if id.nn != 1 {
+        return Err(format!("Refused: the controller reports {} namespaces; MapIO erases single-namespace drives only.", id.nn));
+    }
+    if id.flbas & 0x60 != 0 || id.metadata_bytes != 0 || id.dps & 7 != 0 {
+        return Err("Refused: the LBA format in use carries metadata or protection information, which this erase would drop.".into());
+    }
+    let action = if crypto { SanitizeAction::Crypto } else { SanitizeAction::Block };
+    if windows && sanicap(ctrl) & action.sanicap_bit() != 0 {
+        return Err(format!("Refused: Windows sends {} on this drive instead. Use that, or Linux.", action.label()));
+    }
+    Ok(FormatRoute::Standard)
+}
+
+impl From<SanitizeAction> for EraseChoice {
+    fn from(a: SanitizeAction) -> Self {
+        match a {
+            SanitizeAction::Block => EraseChoice::SanitizeBlock,
+            SanitizeAction::Crypto => EraseChoice::SanitizeCrypto,
+        }
+    }
+}
+
+/// One erase this drive can run here.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct EraseOption {
+    pub id: EraseChoice,
+    pub label: &'static str,
+    pub command: String,
+    /// The drive's own estimate, seconds.
+    pub estimate_s: Option<u32>,
+    /// Set until this erase has been proven on a real drive on this system.
+    pub experimental: Option<&'static str>,
+}
+
+/// What the drive offers, read without changing anything.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct EraseOptions {
+    pub model: String,
+    pub serial: String,
+    pub firmware: String,
+    pub options: Vec<EraseOption>,
+    /// Why an erase is not offered, one line each.
+    pub not_offered: Vec<String>,
+}
+
+/// The offer from what was read: `format` holds the routes of the user data and the crypto erase, `sanitize` each action's gate.
+pub fn erase_offer(id: &Ident, format: [Result<FormatRoute, String>; 2], sanitize: [(SanitizeAction, Result<(), String>); 2], log: Option<&SanitizeReading>) -> EraseOptions {
+    let mut out = EraseOptions { model: id.model.clone(), serial: id.serial.clone(), firmware: id.firmware.clone(), options: Vec::new(), not_offered: Vec::new() };
+    let why = |e: String| e.trim_start_matches("Refused: ").trim_start_matches("Unsafe: ").to_string();
+    for (a, verdict) in sanitize {
+        let choice = EraseChoice::from(a);
+        match verdict {
+            Ok(()) => out.options.push(EraseOption { id: choice, label: a.label(), command: format!("{}, {}", a.command(), SanitizeAction::sent_as()), estimate_s: log.and_then(|l| a.estimate(l)), experimental: choice.experimental(None, &id.firmware) }),
+            Err(e) => out.not_offered.push(format!("{}: {}", a.label(), why(e))),
+        }
+    }
+    for (choice, route) in [EraseChoice::Format, EraseChoice::FormatCrypto].into_iter().zip(format) {
+        match route {
+            Ok(r) => out.options.push(EraseOption { id: choice, label: choice.label(), command: format!("{}, {}", choice.command(), r.sent_as()), estimate_s: None, experimental: choice.experimental(Some(r), &id.firmware) }),
+            Err(e) => out.not_offered.push(format!("{}: {}", choice.label(), why(e))),
+        }
+    }
+    out
+}
+
+/// Windows: the erases this drive offers. Read only (Identify and the Sanitize Status log).
+#[cfg(all(windows, feature = "gui"))]
+pub fn erase_options(disk_number: u32) -> Result<EraseOptions, String> {
+    let bus = nvme_bus_check(disk_number);
+    win::erase_options(disk_number, bus)
+}
+#[cfg(target_os = "linux")]
+pub fn erase_options(disk_number: u32) -> Result<EraseOptions, String> {
+    linux_dev::erase_options(disk_number)
+}
+#[cfg(not(any(all(windows, feature = "gui"), target_os = "linux")))]
+pub fn erase_options(disk_number: u32) -> Result<EraseOptions, String> {
+    let (id, _, _) = preflight(disk_number, None)?;
+    let no = || Err::<(), String>("not built for this platform".into());
+    let none = || Err::<FormatRoute, String>("not built for this platform".into());
+    Ok(erase_offer(&id, [none(), none()], [(SanitizeAction::Block, no()), (SanitizeAction::Crypto, no())], None))
+}
+
+/// The Sanitize route is for a drive on the NVMe bus: a USB bridge or a RAID driver gives SCSI SANITIZE another meaning.
+#[cfg(all(windows, feature = "gui"))]
+fn nvme_bus_check(disk_number: u32) -> Result<(), String> {
+    match listed_disks().into_iter().find(|d| d.0 == disk_number) {
+        Some((_, _, bus)) if bus == "NVMe" => Ok(()),
+        Some((_, _, bus)) => Err(format!("Refused: Windows reports this disk on the {bus} bus, not NVMe.")),
+        None => Err("Refused: Windows does not list this disk.".into()),
+    }
 }
 
 /// What the purge will do: which command, and (for an LBA format change) the format it must produce, recorded with the hold.
@@ -586,6 +859,8 @@ pub enum Method {
 pub struct Plan {
     pub method: Method,
     pub want: Option<crate::bench::offline::Want>,
+    /// For a Sanitize: what tells it from an older one, recorded with the hold.
+    pub armed: Option<sanitize::Armed>,
 }
 
 impl Plan {
@@ -603,16 +878,21 @@ pub fn same_format_refusal(current: u8, target: u8) -> Option<String> {
     (current == target).then(|| format!("The drive is already at LBA format {target}; nothing was sent. Choose the other sector size."))
 }
 
+/// One read-only look: the route for an erase by command 80h, or this drive's refusal. The outer error is an unreadable drive.
+#[cfg(all(windows, feature = "gui"))]
+fn format_plan(disk_number: u32, expect: Option<&str>, crypto: bool) -> Result<Result<FormatRoute, String>, String> {
+    win::format_plan(disk_number, expect, crypto, nvme_bus_check(disk_number))
+}
+#[cfg(all(windows, not(feature = "gui")))]
+fn format_plan(disk_number: u32, expect: Option<&str>, _crypto: bool) -> Result<Result<FormatRoute, String>, String> {
+    preflight(disk_number, expect).map(|(_, verdict, _)| verdict.map(|()| FormatRoute::Vendor))
+}
+
 /// One look at the drive (read only): the command a purge will use (Format only by default; an unreadable drive
 /// is an error, not a verdict) and, for an LBA format request, the format and byte size it must produce. Refuses a target equal to the
 /// current format. The purge takes this plan; it does not look again.
 #[cfg(windows)]
-pub fn plan_purge(disk_number: u32, expect_identify_serial: Option<&str>, target_lbaf: Option<u8>) -> Result<Plan, PurgeError> {
-    plan_windows_purge(disk_number, expect_identify_serial, target_lbaf, false)
-}
-
-#[cfg(windows)]
-pub(crate) fn plan_windows_purge(disk_number: u32, expect_identify_serial: Option<&str>, target_lbaf: Option<u8>, allow_sanitize: bool) -> Result<Plan, PurgeError> {
+pub fn plan_purge(disk_number: u32, expect_identify_serial: Option<&str>, target_lbaf: Option<u8>, choice: EraseChoice) -> Result<Plan, PurgeError> {
     let expect = expect_identify_serial.filter(|s| !s.trim().is_empty());
     if expect.is_none() {
         return Err(match target_lbaf {
@@ -620,25 +900,31 @@ pub(crate) fn plan_windows_purge(disk_number: u32, expect_identify_serial: Optio
             None => "The drive's Identify serial could not be read, so the purge cannot be bound to it.".into(),
         });
     }
-    match target_lbaf {
-        Some(t) => {
+    match (target_lbaf, choice.sanitize()) {
+        (Some(_), _) if choice != EraseChoice::Format => Err("Refused: a sector-size change needs NVMe secure erase (user data); the chosen erase cannot change it. Nothing was sent.".into()),
+        (Some(t), _) => {
             check_requested_target(t)?;
             win::plan_target(disk_number, expect, t)
         }
-        None => match preflight(disk_number, expect) {
-            Ok((_, Ok(()), _)) => Ok(Plan { method: Method::Format, want: None }),
-            Ok((_, Err(_), _)) if allow_sanitize => Ok(Plan { method: Method::Sanitize, want: None }),
-            Ok((_, Err(why), _)) => Err(format!("Format refused: {why}. Whole-subsystem Sanitize was not authorized.").into()),
+        (None, Some(action)) => match sanitize_preflight(disk_number, expect, action, true) {
+            Ok((_, Some(log), Ok(()))) => Ok(Plan { method: Method::Sanitize(action), want: None, armed: Some(sanitize::Armed::planned(action, log)) }),
+            Ok((_, None, Ok(()))) => Err("The Sanitize Status log could not be read before the erase. Nothing was sent.".into()),
+            Ok((_, _, Err(why))) => Err(why.into()),
+            Err(e) => Err(format!("The drive could not be read before the erase: {e}").into()),
+        },
+        (None, None) => match format_plan(disk_number, expect, choice == EraseChoice::FormatCrypto) {
+            Ok(Ok(_)) => Ok(Plan { method: if choice == EraseChoice::FormatCrypto { Method::FormatCrypto } else { Method::Format }, want: None, armed: None }),
+            Ok(Err(why)) => Err(format!("{why} Choose an erase this drive supports.").into()),
             Err(e) => Err(format!("The drive could not be read before the purge: {e}").into()),
         },
     }
 }
 #[cfg(target_os = "linux")]
-pub fn plan_purge(disk_number: u32, expect_identify_serial: Option<&str>, target_lbaf: Option<u8>) -> Result<Plan, PurgeError> {
-    linux_dev::plan_purge(disk_number, expect_identify_serial, target_lbaf)
+pub fn plan_purge(disk_number: u32, expect_identify_serial: Option<&str>, target_lbaf: Option<u8>, choice: EraseChoice) -> Result<Plan, PurgeError> {
+    linux_dev::plan_purge(disk_number, expect_identify_serial, target_lbaf, choice)
 }
 #[cfg(not(any(windows, target_os = "linux")))]
-pub fn plan_purge(_disk_number: u32, _expect_identify_serial: Option<&str>, _target_lbaf: Option<u8>) -> Result<Plan, PurgeError> {
+pub fn plan_purge(_disk_number: u32, _expect_identify_serial: Option<&str>, _target_lbaf: Option<u8>, _choice: EraseChoice) -> Result<Plan, PurgeError> {
     Err(NOT_BUILT_MSG.into())
 }
 
@@ -647,13 +933,18 @@ pub fn sanicap(ctrl: &[u8]) -> u32 {
     ctrl.get(328..332).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()))
 }
 
-/// The Windows build gate for Sanitize through IOCTL_STORAGE_PROTOCOL_COMMAND (StorNVMe). Linux has no such gate: its Sanitize goes
-/// through the admin passthrough, so `build` is not read there.
+/// Whether a whole Identify Controller page says the drive has no Sanitize. A short or empty page says nothing, so false.
+pub fn reports_no_sanitize(ctrl: &[u8]) -> bool {
+    ctrl.len() >= 4096 && ctrl[24..64].iter().any(|b| !matches!(b, 0 | b' ')) && sanicap(ctrl) & 7 == 0
+}
+
+/// The Windows build gate for Sanitize through StorNVMe's SCSI translation. Linux has no such gate: its Sanitize goes through the
+/// admin passthrough, so `build` is not read there.
 #[cfg(windows)]
 fn check_build(build: Option<u32>) -> Result<(), String> {
     match build {
         Some(b) if b >= SANITIZE_MIN_BUILD => Ok(()),
-        Some(b) => Err(format!("Refused: Windows build {b}; Sanitize through IOCTL_STORAGE_PROTOCOL_COMMAND needs build {SANITIZE_MIN_BUILD} or later.")),
+        Some(b) => Err(format!("Refused: Windows build {b}; NVMe Sanitize needs Windows 11 (build {SANITIZE_MIN_BUILD}) or later.")),
         None => Err("The Windows build could not be read.".into()),
     }
 }
@@ -663,17 +954,17 @@ fn check_build(_build: Option<u32>) -> Result<(), String> {
 }
 
 /// Every refusal before a Sanitize is sent. Requires exactly one namespace.
-pub fn sanitize_gate(id: &Ident, sanicap: u32, build: Option<u32>, before: Option<&SanitizeReading>, expect_identify_serial: Option<&str>) -> Result<(), String> {
+pub fn sanitize_gate(id: &Ident, sanicap: u32, action: SanitizeAction, build: Option<u32>, before: Option<&SanitizeReading>, expect_identify_serial: Option<&str>) -> Result<(), String> {
     gate_serial(id, expect_identify_serial)?;
     check_build(build)?;
-    gate_device(id, sanicap, before)
+    gate_device(id, sanicap, action, before)
 }
 
 /// The Sanitize gate for the Linux admin route: the same checks as `sanitize_gate` without the Windows build check.
 #[cfg(any(test, target_os = "linux"))]
-pub fn sanitize_gate_admin(id: &Ident, sanicap: u32, before: Option<&SanitizeReading>, expect_identify_serial: Option<&str>) -> Result<(), String> {
+pub fn sanitize_gate_admin(id: &Ident, sanicap: u32, action: SanitizeAction, before: Option<&SanitizeReading>, expect_identify_serial: Option<&str>) -> Result<(), String> {
     gate_serial(id, expect_identify_serial)?;
-    gate_device(id, sanicap, before)
+    gate_device(id, sanicap, action, before)
 }
 
 /// A serial that normalises to nothing never matches: refused when the Identify serial is empty, or when an expected serial is
@@ -702,9 +993,9 @@ fn gate_serial(id: &Ident, expect_identify_serial: Option<&str>) -> Result<(), S
     Ok(())
 }
 
-fn gate_device(id: &Ident, sanicap: u32, before: Option<&SanitizeReading>) -> Result<(), String> {
-    if sanicap & 0x2 == 0 {
-        return Err(format!("Refused: {} does not report Sanitize Block Erase (SANICAP {sanicap:08x}h).", id.model));
+fn gate_device(id: &Ident, sanicap: u32, action: SanitizeAction, before: Option<&SanitizeReading>) -> Result<(), String> {
+    if sanicap & action.sanicap_bit() == 0 {
+        return Err(format!("Refused: {} does not report support for {} (SANICAP {sanicap:08x}h).", id.model, action.command()));
     }
     if id.cmic & 0x2 != 0 {
         return Err("Refused: the controller is shared (CMIC bit 1); a Sanitize would reach other hosts' data.".into());
@@ -721,21 +1012,21 @@ fn gate_device(id: &Ident, sanicap: u32, before: Option<&SanitizeReading>) -> Re
     Ok(())
 }
 
-/// Read only: SANICAP, the Sanitize Status log (only with `read_log`: on Windows the log read's RAE bit is not
-/// settable, so it could clear a pending sanitize event) and the Sanitize gate's verdict. Sends no command.
+/// Read only: SANICAP, the Sanitize Status log (only with `read_log`) and the Sanitize gate's verdict. Sends no command that
+/// changes the drive.
 #[cfg(windows)]
 #[allow(clippy::type_complexity)] // the nested type is the stored shape; an alias would only move it
-pub fn sanitize_preflight(disk_number: u32, expect_identify_serial: Option<&str>, read_log: bool) -> Result<(u32, Option<SanitizeReading>, Result<(), String>), String> {
-    win::sanitize_preflight(disk_number, expect_identify_serial, read_log)
+pub fn sanitize_preflight(disk_number: u32, expect_identify_serial: Option<&str>, action: SanitizeAction, read_log: bool) -> Result<(u32, Option<SanitizeReading>, Result<(), String>), String> {
+    win::sanitize_preflight(disk_number, expect_identify_serial, action, read_log)
 }
 #[cfg(target_os = "linux")]
 #[allow(clippy::type_complexity)] // the nested type is the stored shape; an alias would only move it
-pub fn sanitize_preflight(disk_number: u32, expect_identify_serial: Option<&str>, read_log: bool) -> Result<(u32, Option<SanitizeReading>, Result<(), String>), String> {
-    linux_dev::sanitize_preflight(disk_number, expect_identify_serial, read_log)
+pub fn sanitize_preflight(disk_number: u32, expect_identify_serial: Option<&str>, action: SanitizeAction, read_log: bool) -> Result<(u32, Option<SanitizeReading>, Result<(), String>), String> {
+    linux_dev::sanitize_preflight(disk_number, expect_identify_serial, action, read_log)
 }
 #[cfg(not(any(windows, target_os = "linux")))]
 #[allow(clippy::type_complexity)] // the nested result is the stored shape; an alias would only move it
-pub fn sanitize_preflight(_disk_number: u32, _expect_identify_serial: Option<&str>, _read_log: bool) -> Result<(u32, Option<SanitizeReading>, Result<(), String>), String> {
+pub fn sanitize_preflight(_disk_number: u32, _expect_identify_serial: Option<&str>, _action: SanitizeAction, _read_log: bool) -> Result<(u32, Option<SanitizeReading>, Result<(), String>), String> {
     Err("not built for this platform yet".into())
 }
 
@@ -820,7 +1111,12 @@ pub fn all_disk_ids() -> Result<Vec<crate::probe::serial_guard::DiskId>, String>
 fn purge_identity_gate(disk_number: u32, identify_serial: &str) -> Result<(), String> {
     let all = all_disk_ids()?;
     let info = crate::bench::purge_physical_info(disk_number)?;
-    crate::probe::serial_guard::purge_target_decision(disk_number, identify_serial, &all, info.is_boot_system_paging)
+    // Read only. The identifiers count only when the drive behind this disk number reports the serial the purge is bound to.
+    // Asked directly, outside the USB adapter rule: this is a safety gate, and it runs only when a user starts a change.
+    let (serial, ns) = win::serial_and_namespace(disk_number)?;
+    let norm = crate::probe::serial_guard::normalize_serial;
+    let ids = if norm(&serial) == norm(identify_serial) { crate::probe::serial_guard::namespace_ids(&ns) } else { Vec::new() };
+    crate::probe::serial_guard::purge_target_decision_by(disk_number, identify_serial, &ids, &all, info.is_boot_system_paging)
 }
 
 /// The identity gate on its own, for a caller that must decide before it touches the drive's write cache (see `set_vwc_if_gated`).
@@ -875,12 +1171,12 @@ mod cluster {
         }
     }
 
-    fn wide(s: &str) -> Vec<u16> {
+    pub(super) fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
     /// Opens HKLM\path read only. Ok(None) when the key does not exist; Err when it exists but cannot be opened.
-    fn open(path: &str) -> Result<Option<HKEY>, ()> {
+    pub(super) fn open(path: &str) -> Result<Option<HKEY>, ()> {
         let w = wide(path);
         let mut h = HKEY::default();
         // SAFETY: `w` is a NUL-terminated UTF-16 path alive for the call; `h` is a valid out pointer.
@@ -892,7 +1188,7 @@ mod cluster {
         }
     }
 
-    fn close(h: HKEY) {
+    pub(super) fn close(h: HKEY) {
         // SAFETY: `h` came from a successful RegOpenKeyExW and is closed once.
         unsafe {
             let _ = RegCloseKey(h);
@@ -968,8 +1264,8 @@ mod cluster {
     }
 }
 
-/// The purge: the tested E18 Format or an explicitly authorized Sanitize, optionally formatting to LBA format `target_lbaf` (the data size
-/// changes). Only the tested Format route can do that, with no Sanitize fallback. `run_holds_disk`: the run's OfflineGuard
+/// The purge: the tested E18 Format or the Sanitize the user chose, optionally formatting to LBA format `target_lbaf` (the data size
+/// changes). Only the tested Format route can do that. `run_holds_disk`: the run's OfflineGuard
 /// holds the disk offline, so the purge toggles nothing. The error says whether a command may have reached the drive.
 #[cfg(all(windows, feature = "gui"))]
 pub fn purge_user_data_at(disk_number: u32, expect_identify_serial: Option<&str>, target_lbaf: Option<u8>, run_holds_disk: bool, _bound: Option<&str>, plan: &Plan, send_gate: &crate::bench::format_hold::SendGate<'_>) -> Result<PurgeRecord, PurgeError> {
@@ -992,7 +1288,7 @@ pub fn purge_user_data_at(disk_number: u32, expect_identify_serial: Option<&str>
             return Err("The purge plan does not match the requested LBA format; nothing was sent.".into());
         }
         // Decided on the one handle that sends the Format (gate, serial, target check); a refusal there refuses the run.
-        return win::format_user_data(disk_number, expect_identify_serial, target_lbaf, run_holds_disk, send_gate);
+        return win::format_user_data(disk_number, expect_identify_serial, target_lbaf, false, run_holds_disk, send_gate);
     }
     // The Identify serial binds every purge to this drive; without it nothing is sent.
     if expect_identify_serial.is_none() {
@@ -1001,18 +1297,22 @@ pub fn purge_user_data_at(disk_number: u32, expect_identify_serial: Option<&str>
     }
     // The command was decided once, by `plan_purge`; this does not look again.
     match plan.method {
-        Method::Format => win::format_user_data(disk_number, expect_identify_serial, None, run_holds_disk, send_gate),
-        Method::Sanitize => win::sanitize_user_data(disk_number, expect_identify_serial, run_holds_disk, send_gate),
+        Method::Format | Method::FormatCrypto => {
+            let crypto = plan.method == Method::FormatCrypto;
+            // Decided again right before the send: a standard erase needs the NVMe bus and the classic driver.
+            win::format_plan_held(disk_number, expect_identify_serial, crypto, nvme_bus_check(disk_number))??;
+            win::format_user_data(disk_number, expect_identify_serial, None, crypto, run_holds_disk, send_gate)
+        }
+        Method::Sanitize(action) => {
+            nvme_bus_check(disk_number)?;
+            win::sanitize_user_data(disk_number, expect_identify_serial, action, send_gate)
+        }
     }
 }
 /// Linux: the same order as the Windows entry (identity gate, LBA-format checks, then the planned command). The namespace is held
 /// exclusively for the send, so a mounted namespace is refused before anything is sent.
 #[cfg(target_os = "linux")]
 pub fn purge_user_data_at(disk_number: u32, expect_identify_serial: Option<&str>, target_lbaf: Option<u8>, run_holds_disk: bool, bound: Option<&str>, plan: &Plan, send_gate: &crate::bench::format_hold::SendGate<'_>) -> Result<PurgeRecord, PurgeError> {
-    // A Sanitize acts on the whole controller and never runs on this path. Refused before any device is read.
-    if plan.method == Method::Sanitize {
-        return Err(PurgeError::from(crate::bench::format_hold::SANITIZE_REFUSAL));
-    }
     let expect_identify_serial = expect_identify_serial.filter(|s| !s.trim().is_empty());
     if let Some(s) = expect_identify_serial {
         linux_dev::identity_gate(disk_number, s).map_err(PurgeError::from)?;
@@ -1028,14 +1328,14 @@ pub fn purge_user_data_at(disk_number: u32, expect_identify_serial: Option<&str>
         if plan.method != Method::Format || plan.want.as_ref().map(|w| w.lbaf) != Some(t) {
             return Err("The purge plan does not match the requested LBA format; nothing was sent.".into());
         }
-        return linux_dev::format_user_data(disk_number, expect_identify_serial, target_lbaf, run_holds_disk, bound, send_gate);
+        return linux_dev::format_user_data(disk_number, expect_identify_serial, target_lbaf, false, run_holds_disk, bound, send_gate);
     }
     if expect_identify_serial.is_none() {
         return Err("The drive's Identify serial could not be read, so the purge cannot be bound to it.".into());
     }
     match plan.method {
-        Method::Format => linux_dev::format_user_data(disk_number, expect_identify_serial, None, run_holds_disk, bound, send_gate),
-        Method::Sanitize => Err(PurgeError::from(crate::bench::format_hold::SANITIZE_REFUSAL)),
+        Method::Format | Method::FormatCrypto => linux_dev::format_user_data(disk_number, expect_identify_serial, None, plan.method == Method::FormatCrypto, run_holds_disk, bound, send_gate),
+        Method::Sanitize(action) => linux_dev::sanitize_user_data(disk_number, expect_identify_serial, action, run_holds_disk, bound, send_gate),
     }
 }
 #[cfg(not(any(all(windows, feature = "gui"), target_os = "linux")))]
@@ -1060,20 +1360,27 @@ pub fn rescan_and_verify(_disk_number: u32, _expect_identify_serial: &str, _want
 #[cfg(windows)]
 mod win {
     use super::*;
+    use crate::drive_query::Look;
+    #[cfg(not(test))]
     use std::ffi::c_void;
+    #[cfg(not(test))]
     use windows::core::HSTRING;
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    #[cfg(not(test))]
     use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    #[cfg(not(test))]
     use windows::Win32::System::IO::DeviceIoControl;
 
     const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+    const IOCTL_DISK_UPDATE_PROPERTIES: u32 = 0x0007_0140;
     const IOCTL_SCSI_PASS_THROUGH: u32 = 0x0004_D004;
     const IOCTL_DISK_SET_DISK_ATTRIBUTES: u32 = 0x0007_C0F4;
     // SCSI_PASS_THROUGH on x64: 56 bytes (DataBufferOffset is a ULONG_PTR at 24, Cdb[16] at 36).
     const SPT_SIZE: usize = 56;
     const SENSE_LEN: usize = 32;
 
-    struct Handle(HANDLE);
+    /// An opened disk, and the adapter turn its questions go out in (`Look::direct` for every handle that sends).
+    struct Handle(HANDLE, Look);
     impl Drop for Handle {
         fn drop(&mut self) {
             unsafe { let _ = CloseHandle(self.0); }
@@ -1081,13 +1388,66 @@ mod win {
     }
 
     fn open(disk_number: u32) -> Result<Handle, String> {
+        create(disk_number, 0x8000_0000 | 0x4000_0000)
+    }
+
+    #[cfg(not(test))]
+    fn create(disk_number: u32, access: u32) -> Result<Handle, String> {
         let name = HSTRING::from(format!("\\\\.\\PhysicalDrive{disk_number}"));
-        unsafe { CreateFileW(&name, 0x8000_0000 | 0x4000_0000, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }
-            .map(Handle)
+        unsafe { CreateFileW(&name, access, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }
+            .map(|h| Handle(h, Look::direct()))
             .map_err(|e| format!("Could not open PhysicalDrive{disk_number}: {e}"))
     }
 
+    /// Unit tests open no disk: there is only the made-up one a test sets up.
+    #[cfg(test)]
+    fn create(disk_number: u32, _access: u32) -> Result<Handle, String> {
+        fake::adapter().map(|_| Handle(HANDLE::default(), Look::direct())).ok_or_else(|| format!("Could not open PhysicalDrive{disk_number}: unit tests open no disk"))
+    }
+
+    /// The USB adapter of a disk, as `drive_query::usb_sender`, and whether it is still the one looked at.
+    #[cfg(not(test))]
+    fn adapter_of(disk_number: u32) -> Result<Option<drive_routes::Driver>, String> {
+        crate::drive_query::usb_sender(disk_number)
+    }
+    #[cfg(not(test))]
+    fn still_there(driver: &drive_routes::Driver) -> bool {
+        drive_routes::still_plugged(driver)
+    }
+    #[cfg(test)]
+    fn adapter_of(_disk_number: u32) -> Result<Option<drive_routes::Driver>, String> {
+        fake::adapter().unwrap_or_else(|| Err("no made-up disk is set up".into()))
+    }
+    #[cfg(test)]
+    fn still_there(_driver: &drive_routes::Driver) -> bool {
+        true
+    }
+
+    /// Opens a disk for a read-only look under the rule every read of a USB adapter follows. Nothing is sent to an
+    /// adapter that is left alone, or to a disk that cannot be looked at; the error is the reason.
+    fn look_at(disk_number: u32, open: fn(u32) -> Result<Handle, String>) -> Result<Handle, String> {
+        let usb = adapter_of(disk_number).map_err(|why| format!("PhysicalDrive{disk_number}: {why}"))?;
+        let look = Look::begin(usb.as_ref(), still_there)?;
+        let mut h = open(disk_number)?;
+        h.1 = look;
+        Ok(h)
+    }
+
+    fn open_look(disk_number: u32) -> Result<Handle, String> {
+        look_at(disk_number, open_read)
+    }
+
     fn ioctl(h: &Handle, code: u32, buf: &mut [u8], in_len: usize) -> Result<usize, String> {
+        h.1.send(|| device_io(h, code, buf, in_len))
+    }
+
+    #[cfg(test)]
+    fn device_io(_h: &Handle, code: u32, buf: &mut [u8], _in_len: usize) -> Result<usize, String> {
+        fake::answer(code, buf)
+    }
+
+    #[cfg(not(test))]
+    fn device_io(h: &Handle, code: u32, buf: &mut [u8], in_len: usize) -> Result<usize, String> {
         let mut ret = 0u32;
         let p = buf.as_mut_ptr() as *mut c_void;
         unsafe { DeviceIoControl(h.0, code, Some(p as *const c_void), in_len as u32, Some(p), buf.len() as u32, Some(&mut ret), None) }.map_err(|e| e.to_string())?;
@@ -1144,8 +1504,9 @@ mod win {
         None
     }
 
-    pub fn health(disk_number: u32) -> Option<HealthLog> {
-        let h = open_read(disk_number).ok()?;
+    pub fn health_read(disk_number: u32) -> Result<HealthLog, String> {
+        let h = open_look(disk_number)?;
+        let mut last = String::new();
         for prop in [50u32, 49] {
             let mut q = vec![0u8; 8 + 40 + 512];
             q[0..4].copy_from_slice(&prop.to_le_bytes());
@@ -1153,19 +1514,23 @@ mod win {
             w(&mut q, 0, 3); // ProtocolTypeNvme
             w(&mut q, 4, 2); // NVMeDataTypeLogPage
             w(&mut q, 8, 2); // log 02h
-            w(&mut q, 12, 0xffff_ffff); // controller-wide
+            w(&mut q, 12, 0); // For a log this is the lower half of the byte offset, not a namespace.
             w(&mut q, 16, 40);
             w(&mut q, 20, 512);
             w(&mut q, 36, 1); // SubValue4 bit 0 RetainAsynEvent: the read clears no asynchronous event
             let n = q.len();
-            if ioctl(&h, IOCTL_STORAGE_QUERY_PROPERTY, &mut q, n).is_ok() {
-                let off = u32::from_le_bytes(q[8 + 16..8 + 20].try_into().unwrap()) as usize;
-                if 8 + off + 512 <= q.len() {
-                    return decode_health(&q[8 + off..8 + off + 512]);
+            match ioctl(&h, IOCTL_STORAGE_QUERY_PROPERTY, &mut q, n) {
+                Ok(_) => {
+                    let off = u32::from_le_bytes(q[8 + 16..8 + 20].try_into().unwrap()) as usize;
+                    if 8 + off + 512 <= q.len() {
+                        return decode_health(&q[8 + off..8 + off + 512]).ok_or_else(|| "the health log reply is too short".into());
+                    }
+                    last = "short health log reply".into();
                 }
+                Err(e) => last = e,
             }
         }
-        None
+        Err(format!("the health log (02h) was not read: {last}"))
     }
 
     pub fn set_vwc(disk_number: u32, on: bool) -> Result<bool, String> {
@@ -1190,17 +1555,24 @@ mod win {
     }
 
     pub fn preflight(disk_number: u32, expect_identify_serial: Option<&str>) -> crate::purge::Preflight {
-        let h = open_read(disk_number)?;
-        let id = decode_ident(&identify(&h, 1, 0)?, &identify(&h, 0, 1)?).ok_or("Identify pages too short")?;
-        let verdict = gate(&id, expect_identify_serial);
-        Ok((id, verdict, vwc(&h)))
+        preflight_on(&open_look(disk_number)?, expect_identify_serial)
     }
 
+    /// The same look after an erase. It is asked directly: the run goes by its answer, and the adapter rule could hold
+    /// it back.
+    pub fn preflight_held(disk_number: u32, expect_identify_serial: Option<&str>) -> crate::purge::Preflight {
+        preflight_on(&open_read(disk_number)?, expect_identify_serial)
+    }
+
+    fn preflight_on(h: &Handle, expect_identify_serial: Option<&str>) -> crate::purge::Preflight {
+        let id = decode_ident(&identify(h, 1, 0)?, &identify(h, 0, 1)?).ok_or("Identify pages too short")?;
+        let verdict = gate(&id, expect_identify_serial);
+        Ok((id, verdict, vwc(h)))
+    }
+
+    /// A handle for reads that are part of an erase under way or of an identity gate. A look takes `open_look`.
     fn open_read(disk_number: u32) -> Result<Handle, String> {
-        let name = HSTRING::from(format!("\\\\.\\PhysicalDrive{disk_number}"));
-        unsafe { CreateFileW(&name, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }
-            .map(Handle)
-            .map_err(|e| format!("Could not open PhysicalDrive{disk_number}: {e}"))
+        create(disk_number, 0)
     }
 
     /// One SCSI pass-through. `data_in`: read `in_len` bytes; otherwise write `out`.
@@ -1262,7 +1634,7 @@ mod win {
 
     /// One read-only look for an LBA format request: the gate, the same-format refusal, the size the new format gives, the Identify serial.
     pub fn plan_target(disk_number: u32, expect_identify_serial: Option<&str>, t: u8) -> Result<Plan, PurgeError> {
-        let h = open(disk_number)?;
+        let h = look_at(disk_number, open)?;
         let ctrl = identify(&h, 1, 0)?;
         let ns = identify(&h, 0, 1)?;
         let id = decode_ident(&ctrl, &ns).ok_or("Identify pages too short")?;
@@ -1271,7 +1643,191 @@ mod win {
             return Err(m.into());
         }
         let bytes = lba_format_target(&ns, t)?;
-        Ok(Plan { method: Method::Format, want: Some(crate::bench::offline::Want { lbaf: t, bytes, ident: id.serial }) })
+        Ok(Plan { method: Method::Format, want: Some(crate::bench::offline::Want { lbaf: t, bytes, ident: id.serial }), armed: None })
+    }
+
+    /// The made-up disk of a unit test, one per test thread: its adapter, and every question put to it. No disk is
+    /// opened while it stands in.
+    #[cfg(test)]
+    mod fake {
+        use std::cell::RefCell;
+
+        #[derive(Default)]
+        pub struct Disk {
+            pub usb: Option<drive_routes::Driver>,
+            /// (data type, value) of each property query: Identify 1 with its CNS, log 2, feature 3.
+            pub asked: Vec<(u32, u32)>,
+            /// The first answer takes as long as a slow adapter's.
+            pub slow: bool,
+            /// How the disk is attached cannot be read.
+            pub unknown: bool,
+        }
+
+        thread_local! {
+            pub static DISK: RefCell<Option<Disk>> = const { RefCell::new(None) };
+        }
+
+        /// None while no disk is set up.
+        pub fn adapter() -> Option<Result<Option<drive_routes::Driver>, String>> {
+            DISK.with(|d| d.borrow().as_ref().map(|d| if d.unknown { Err(drive_routes::Refusal::UnknownAttachment.to_string()) } else { Ok(d.usb.clone()) }))
+        }
+
+        pub fn answer(code: u32, buf: &mut [u8]) -> Result<usize, String> {
+            if code == super::IOCTL_DISK_UPDATE_PROPERTIES {
+                DISK.with(|d| d.borrow_mut().as_mut().expect("a test sets the disk up first").asked.push((0, code)));
+                return Ok(0);
+            }
+            assert_eq!(code, super::IOCTL_STORAGE_QUERY_PROPERTY, "a look only queries");
+            let word = |buf: &[u8], at: usize| u32::from_le_bytes(buf[at..at + 4].try_into().unwrap());
+            let (kind, value) = (word(buf, 12), word(buf, 16));
+            if kind == 2 {
+                assert_eq!((word(buf, 20), word(buf, 36)), (0, 0), "log {value:02X}h is read from its first byte");
+                assert_eq!(word(buf, 44), 1, "reading log {value:02X}h clears no event");
+            }
+            let slow = DISK.with(|d| {
+                let mut d = d.borrow_mut();
+                let d = d.as_mut().expect("a test sets the disk up first");
+                d.asked.push((kind, value));
+                std::mem::take(&mut d.slow)
+            });
+            if slow {
+                std::thread::sleep(drive_routes::bridge::SLOW);
+            }
+            match kind {
+                1 => {
+                    buf[24..28].copy_from_slice(&40u32.to_le_bytes());
+                    let page = &mut buf[48..48 + 4096];
+                    if value == 1 {
+                        page[0..2].copy_from_slice(&0x1987u16.to_le_bytes());
+                        page[4..24].copy_from_slice(b"S4X1NX0ZTEST00001   ");
+                        page[24..64].copy_from_slice(format!("{:<40}", "MODEL X").as_bytes());
+                        page[64..72].copy_from_slice(b"EIFM31.2");
+                        page[256..258].copy_from_slice(&3u16.to_le_bytes());
+                        page[328..332].copy_from_slice(&2u32.to_le_bytes()); // SANICAP: block erase
+                        page[516..520].copy_from_slice(&1u32.to_le_bytes());
+                    } else {
+                        page[25] = 1;
+                        page[128 + 2] = 9;
+                        page[132 + 2] = 12;
+                    }
+                }
+                2 => buf[24..28].copy_from_slice(&40u32.to_le_bytes()),
+                _ => buf[32..36].copy_from_slice(&1u32.to_le_bytes()),
+            }
+            Ok(buf.len())
+        }
+    }
+
+    #[cfg(test)]
+    mod look_tests {
+        use super::*;
+        use drive_routes::{bridge, Driver, Refusal};
+
+        const CTRL: (u32, u32) = (1, 1);
+        const NS: (u32, u32) = (1, 0);
+        const VWC: (u32, u32) = (3, 6);
+        const HEALTH: (u32, u32) = (2, 2);
+        const SANITIZE_LOG: (u32, u32) = (2, 0x81);
+        const RESCAN: (u32, u32) = (0, IOCTL_DISK_UPDATE_PROPERTIES);
+        const SERIAL: &str = "S4X1NX0ZTEST00001";
+
+        fn set_up(usb: Option<Driver>, slow: bool) {
+            fake::DISK.with(|d| *d.borrow_mut() = Some(fake::Disk { usb, slow, ..Default::default() }));
+        }
+        fn asked() -> Vec<(u32, u32)> {
+            fake::DISK.with(|d| std::mem::take(&mut d.borrow_mut().as_mut().unwrap().asked))
+        }
+        fn adapter(name: &str) -> Driver {
+            Driver { usb: Some((0x0BDA, 0x9210)), plugged: format!("made-up adapter {name}"), ..Default::default() }
+        }
+
+        #[test]
+        fn a_usb_disk_left_alone_is_asked_nothing_and_the_reason_is_given() {
+            let usb = adapter("left alone");
+            assert!(bridge::paced(&usb, || { std::thread::sleep(bridge::SLOW); Ok(()) }).is_ok());
+            set_up(Some(usb), false);
+            let why = Refusal::AdapterSilent.to_string();
+            assert_eq!(preflight(0, None).err(), Some(why.clone()));
+            assert_eq!(identify_state(0).err(), Some(why.clone()));
+            assert_eq!(namespace_page(0).err(), Some(why.clone()));
+            assert_eq!(controller_page(0).err(), Some(why.clone()));
+            assert_eq!(health_read(0).err(), Some(why.clone()));
+            #[cfg(feature = "gui")]
+            assert_eq!(erase_options(0, Ok(())).err(), Some(why.clone()));
+            assert_eq!(format_plan(0, None, false, Ok(())).err(), Some(why.clone()));
+            assert_eq!(plan_target(0, None, 1).err().map(|e| e.msg), Some(why.clone()));
+            assert_eq!(sanitize_preflight(0, None, SanitizeAction::Block, true).err(), Some(why));
+            assert!(asked().is_empty());
+        }
+
+        #[test]
+        fn a_disk_without_a_usb_adapter_is_asked_as_before() {
+            set_up(None, false);
+            assert!(preflight(0, None).is_ok());
+            assert_eq!(asked(), [CTRL, NS, VWC]);
+            assert!(identify_state(0).is_ok());
+            assert_eq!(asked(), [NS, CTRL]);
+            assert!(namespace_page(0).is_ok());
+            assert!(controller_page(0).is_ok());
+            assert_eq!(asked(), [NS, CTRL]);
+            assert!(health_read(0).is_ok());
+            assert_eq!(asked(), [HEALTH]);
+            #[cfg(feature = "gui")]
+            {
+                assert!(erase_options(0, Ok(())).is_ok());
+                assert_eq!(asked(), [CTRL, NS, SANITIZE_LOG]);
+            }
+            assert!(format_plan(0, None, false, Ok(())).is_ok());
+            assert_eq!(asked(), [CTRL, NS]);
+            let _ = plan_target(0, None, 1);
+            assert_eq!(asked(), [CTRL, NS]);
+            assert!(sanitize_preflight(0, None, SanitizeAction::Block, true).is_ok());
+            assert_eq!(asked(), [CTRL, NS, SANITIZE_LOG]);
+        }
+
+        #[test]
+        fn nothing_follows_a_slow_answer_from_a_usb_adapter() {
+            set_up(Some(adapter("slow once")), true);
+            let why = preflight(0, None).err().expect("the second question is not sent");
+            assert!(why.contains(&Refusal::AdapterSilent.to_string()), "{why}");
+            assert_eq!(asked(), [CTRL]);
+        }
+
+        #[test]
+        fn the_reads_of_an_erase_under_way_do_not_wait_for_the_adapter_rule() {
+            let usb = adapter("held disk");
+            assert!(bridge::paced(&usb, || { std::thread::sleep(bridge::SLOW); Ok(()) }).is_ok());
+            set_up(Some(usb), false);
+            held_reads_go_out();
+        }
+
+        fn held_reads_go_out() {
+            assert!(preflight_held(0, None).is_ok());
+            assert!(identify_state_held(0).is_ok());
+            assert_eq!(asked(), [CTRL, NS, VWC, NS, CTRL]);
+            assert!(format_plan_held(0, Some(SERIAL), false, Ok(())).is_ok());
+            assert_eq!(asked(), [CTRL, NS]);
+            // The made-up log is all zero, so only what was asked is checked.
+            let _ = sanitize_after_hold(0, None);
+            assert_eq!(asked(), [CTRL, NS, SANITIZE_LOG]);
+            assert!(rescan_and_verify(0, SERIAL, 512).is_ok());
+            assert_eq!(asked(), [CTRL, NS, RESCAN, CTRL, NS]);
+        }
+
+        #[test]
+        fn a_disk_whose_attachment_is_not_known_is_looked_at_by_nothing_but_the_held_reads() {
+            fake::DISK.with(|d| *d.borrow_mut() = Some(fake::Disk { unknown: true, ..Default::default() }));
+            let unknown = |why: Option<String>| assert!(why.as_deref().is_some_and(|why| why.contains(&Refusal::UnknownAttachment.to_string())), "{why:?}");
+            unknown(preflight(0, None).err());
+            unknown(identify_state(0).err());
+            unknown(namespace_page(0).err());
+            unknown(health_read(0).err());
+            unknown(format_plan(0, None, false, Ok(())).err());
+            unknown(plan_target(0, None, 1).err().map(|e| e.msg));
+            unknown(sanitize_preflight(0, None, SanitizeAction::Block, true).err());
+            assert!(asked().is_empty());
+            held_reads_go_out();
+        }
     }
 
     /// The NVMe calls the Format path makes, behind a trait so `format_on` runs its body on a fake in tests. `Handle` is the
@@ -1280,6 +1836,8 @@ mod win {
         fn identify_page(&self, cns: u32, nsid: u32) -> Result<Vec<u8>, String>;
         fn pass_cdb(&self, cdb: &[u8; 12], data_in: bool, out: &[u8], in_len: usize, timeout_s: u32) -> Result<Vec<u8>, String>;
         fn set_disk_offline(&self, offline: bool) -> Result<(), String>;
+        /// The standard erase: a SCSI SANITIZE that StorNVMe sends as command 80h. Blocks until the drive is done.
+        fn standard_erase(&self, action: SanitizeAction) -> sanitize::SendResult;
     }
     impl WinIo for Handle {
         fn identify_page(&self, cns: u32, nsid: u32) -> Result<Vec<u8>, String> {
@@ -1291,11 +1849,47 @@ mod win {
         fn set_disk_offline(&self, offline: bool) -> Result<(), String> {
             set_offline(self, offline)
         }
+        fn standard_erase(&self, action: SanitizeAction) -> sanitize::SendResult {
+            send_no_data(self, &action.cdb(), STANDARD_ERASE_TIMEOUT_S)
+        }
+    }
+
+    /// Seconds Windows waits for a standard erase before it gives the call back.
+    const STANDARD_ERASE_TIMEOUT_S: u32 = 1800;
+
+    /// The route on this drive. `bus` is the verdict on the bus Windows reports. The standard route also needs a Windows build
+    /// whose driver translates SCSI SANITIZE, and no driver setting that changes what it becomes.
+    pub fn format_plan(disk_number: u32, expect: Option<&str>, crypto: bool, bus: Result<(), String>) -> Result<Result<FormatRoute, String>, String> {
+        format_plan_on(&open_look(disk_number)?, expect, crypto, bus)
+    }
+
+    /// The same look again right before the send, with the disk held. It asks directly: whether the adapter can be looked
+    /// up must not decide there.
+    pub fn format_plan_held(disk_number: u32, expect: Option<&str>, crypto: bool, bus: Result<(), String>) -> Result<Result<FormatRoute, String>, String> {
+        format_plan_on(&open_read(disk_number)?, expect, crypto, bus)
+    }
+
+    fn format_plan_on(h: &Handle, expect: Option<&str>, crypto: bool, bus: Result<(), String>) -> Result<Result<FormatRoute, String>, String> {
+        let ctrl = identify(h, 1, 0)?;
+        let id = decode_ident(&ctrl, &identify(h, 0, 1)?).ok_or("Identify pages too short")?;
+        Ok(checked_route(&id, &ctrl, crypto, expect, &bus))
+    }
+
+    fn checked_route(id: &Ident, ctrl: &[u8], crypto: bool, expect: Option<&str>, bus: &Result<(), String>) -> Result<FormatRoute, String> {
+        let route = format_route(id, ctrl, crypto, expect, true)?;
+        if route == FormatRoute::Standard {
+            bus.clone()?;
+            check_build(os_build())?;
+            // Only the driver in use matters: ForceCryptoEraseToUseFormatNVM turns a crypto Sanitize into command 80h, which is
+            // the command asked for here.
+            driver_check(id.vid, SanitizeAction::Block)?;
+        }
+        Ok(route)
     }
 
     /// `send_gate` runs after the identify, check and info rounds and right before the first Format byte: a refusal there
     /// sends no Format and is reported with `format_sent: false`.
-    pub fn format_user_data(disk_number: u32, expect_identify_serial: Option<&str>, target_lbaf: Option<u8>, run_holds_disk: bool, send_gate: &crate::bench::format_hold::SendGate<'_>) -> Result<PurgeRecord, PurgeError> {
+    pub fn format_user_data(disk_number: u32, expect_identify_serial: Option<&str>, target_lbaf: Option<u8>, crypto: bool, run_holds_disk: bool, send_gate: &crate::bench::format_hold::SendGate<'_>) -> Result<PurgeRecord, PurgeError> {
         if let Some(t) = target_lbaf {
             check_requested_target(t)?;
         }
@@ -1305,18 +1899,24 @@ mod win {
             note.replace(Some(crate::handles::check_disk_holders(h.0, disk_number)?));
             send_gate()
         };
-        let mut rec = format_on(&h, disk_number, expect_identify_serial, target_lbaf, run_holds_disk, &gate)?;
+        let mut rec = format_on(&h, disk_number, expect_identify_serial, target_lbaf, crypto, run_holds_disk, &gate)?;
         if let Some(line) = note.into_inner() { rec.completions.push(line); }
         Ok(rec)
     }
 
     /// The Format body on an open drive: identity gate, LBA-format checks, check and info rounds, offline, the in-send gate,
     /// then the Format and its read back.
-    fn format_on(h: &dyn WinIo, disk_number: u32, expect_identify_serial: Option<&str>, target_lbaf: Option<u8>, run_holds_disk: bool, send_gate: &crate::bench::format_hold::SendGate<'_>) -> Result<PurgeRecord, PurgeError> {
+    fn format_on(h: &dyn WinIo, disk_number: u32, expect_identify_serial: Option<&str>, target_lbaf: Option<u8>, crypto: bool, run_holds_disk: bool, send_gate: &crate::bench::format_hold::SendGate<'_>) -> Result<PurgeRecord, PurgeError> {
         let ctrl = h.identify_page(1, 0)?;
         let ns = h.identify_page(0, 1)?;
         let id = decode_ident(&ctrl, &ns).ok_or("Identify pages too short")?;
-        gate(&id, expect_identify_serial)?;
+        let route = if target_lbaf.is_some() {
+            gate(&id, expect_identify_serial)?;
+            FormatRoute::Vendor
+        } else {
+            format_route(&id, &ctrl, crypto, expect_identify_serial, true)?
+        };
+        let choice = if crypto { EraseChoice::FormatCrypto } else { EraseChoice::Format };
         // A requested LBA format is checked against what the namespace lists before anything is sent; the disk is taken offline
         // for the Format below unless the run already holds it offline.
         if let Some(m) = target_lbaf.and_then(|t| same_format_refusal(id.lbaf, t)) {
@@ -1326,15 +1926,20 @@ mod win {
             Some(t) => (t, Some(lba_format_target(&ns, t)?)),
             None => (id.lbaf, None),
         };
-        let fmt = format_block(fmt_lbaf)?;
         let how = match new_bytes {
             Some(b) => format!("LBA format {} -> {} (data size {} -> {} bytes)", id.lbaf, fmt_lbaf, 1u32 << ns[128 + 4 * usize::from(id.lbaf) + 2], b),
             None => format!("LBA format {} (unchanged)", id.lbaf),
         };
-        let mut rec = PurgeRecord { method: format!("NVMe Format NVM, user data erase (SES 1), namespace 1, {how}, through the Vendor-P security-protocol tunnel"), identify_serial: id.serial.clone(), model: id.model.clone(), firmware: id.firmware.clone(), lba_format: fmt_lbaf, lba_format_before: new_bytes.map(|_| id.lbaf), sector_bytes_after: new_bytes.unwrap_or(0), ..Default::default() };
-        round(h, "check", &check_block(), false, 2, &mut rec.completions)?;
-        let info = round(h, "info", &info_block(), true, 30, &mut rec.completions)?;
-        check_info_page(&info, &id.firmware)?;
+        let mut rec = PurgeRecord { method: format!("{}: {}, namespace 1, {how}, {}", choice.label(), choice.command(), route.sent_as()), experimental: if new_bytes.is_some() { Some(EXPERIMENTAL.into()) } else { choice.experimental(Some(route), &id.firmware).map(Into::into) }, identify_serial: id.serial.clone(), model: id.model.clone(), firmware: id.firmware.clone(), lba_format: fmt_lbaf, lba_format_before: new_bytes.map(|_| id.lbaf), sector_bytes_after: new_bytes.unwrap_or(0), ..Default::default() };
+        let vendor_block = if route == FormatRoute::Vendor {
+            let block = format_block(fmt_lbaf)?;
+            round(h, "check", &check_block(), false, 2, &mut rec.completions)?;
+            let info = round(h, "info", &info_block(), true, 30, &mut rec.completions)?;
+            check_info_page(&info, &id.firmware)?;
+            Some(block)
+        } else {
+            None
+        };
         let (take_offline, bring_online) = offline_plan(run_holds_disk);
         if take_offline {
             h.set_disk_offline(true).map_err(|e| format!("Could not take PhysicalDrive{disk_number} offline: {e}"))?;
@@ -1342,7 +1947,9 @@ mod win {
         let sent = std::cell::Cell::new(false);
         let refusal = std::cell::RefCell::new(None::<String>);
         let res = (|| {
-            round(h, "check", &check_block(), false, 2, &mut rec.completions)?;
+            if vendor_block.is_some() {
+                round(h, "check", &check_block(), false, 2, &mut rec.completions)?;
+            }
             // The in-send gate: the hold's identity and holder checks, run after the rounds above and right before the first Format byte.
             if let Err(why) = send_gate() {
                 *refusal.borrow_mut() = Some(why.clone());
@@ -1350,7 +1957,18 @@ mod win {
             }
             let t0 = std::time::Instant::now();
             sent.set(true); // from here on a Format may have reached the drive
-            round(h, "format", &fmt, false, 600, &mut rec.completions)?;
+            match &vendor_block {
+                Some(block) => {
+                    round(h, "erase", block, false, 600, &mut rec.completions)?;
+                }
+                None => {
+                    let r = h.standard_erase(if crypto { SanitizeAction::Crypto } else { SanitizeAction::Block });
+                    rec.completions.push(r.text.clone());
+                    if !r.ok {
+                        return Err(r.text);
+                    }
+                }
+            }
             rec.seconds = t0.elapsed().as_secs_f64();
             Ok::<(), String>(())
         })();
@@ -1360,8 +1978,8 @@ mod win {
                     let _ = h.set_disk_offline(false);
                 }
                 let msg = match refusal.into_inner() {
-                    Some(why) => format!("{why} No Format was sent."),
-                    None => format!("The check round before the Format failed: {e}. No Format was sent."),
+                    Some(why) => format!("{why} No erase was sent."),
+                    None => format!("The check round before the secure erase failed: {e}. No erase was sent."),
                 };
                 return Err(PurgeError { msg, format_sent: false, sanitize: false });
             }
@@ -1369,7 +1987,7 @@ mod win {
             let state = match (h.identify_page(0, 1), h.identify_page(1, 0)) {
                 (Ok(ns2), Ok(c2)) => {
                     if decode_ident(&c2, &ns2).map(|i| i.serial) != Some(id.serial.clone()) {
-                        "the Identify serial read now does not match the drive that was formatted".to_string()
+                        "the Identify serial read now does not match the drive that was erased".to_string()
                     } else {
                         match readback_outcome(&ns2, id.lbaf, Some(fmt_lbaf)) {
                             Ok((l, b)) => format!("Identify reports LBA format {l} ({b}-byte sectors)"),
@@ -1379,10 +1997,10 @@ mod win {
                 }
                 (Err(r), _) | (_, Err(r)) => format!("Identify could not be read: {r}"),
             };
-            return Err(PurgeError { msg: format!("The Format round failed: {e}. A Format may have been sent: drive state unknown, not verified ({state}). PhysicalDrive{disk_number} is kept offline."), format_sent: true, sanitize: false });
+            return Err(PurgeError { msg: format!("The secure erase step failed: {e}. A secure erase may have been sent: drive state unknown, not verified ({state}). PhysicalDrive{disk_number} is kept offline."), format_sent: true, sanitize: false });
         }
         // Read back on the same handle: what the drive now says is what gets recorded, not what was asked.
-        let sent_err = |m: String| PurgeError { msg: format!("A Format may have been sent, and {m} Drive state unknown, not verified. PhysicalDrive{disk_number} is kept offline."), format_sent: true, sanitize: false };
+        let sent_err = |m: String| PurgeError { msg: format!("A secure erase may have been sent, and {m} Drive state unknown, not verified. PhysicalDrive{disk_number} is kept offline."), format_sent: true, sanitize: false };
         let ns_after = h.identify_page(0, 1).map_err(|e| sent_err(format!("Identify Namespace could not be read back ({e}).")))?;
         let ctrl_after = h.identify_page(1, 0).map_err(|e| sent_err(format!("Identify Controller could not be read back ({e}).")))?;
         if decode_ident(&ctrl_after, &ns_after).map(|i| i.serial) != Some(id.serial.clone()) {
@@ -1400,11 +2018,11 @@ mod win {
 
 
     /// Rescan (IOCTL_DISK_UPDATE_PROPERTIES re-reads the partition layout), then read Identify again: serial and sector size.
+    /// Part of an erase under way, so it asks directly: the adapter rule could skip the check the disk is waiting for.
     pub fn rescan_and_verify(disk_number: u32, expect_identify_serial: &str, want_bytes: u32) -> Result<Vec<String>, String> {
         if expect_identify_serial.trim().is_empty() {
             return Err("no expected Identify serial: the rescan is refused (nothing was sent)".into());
         }
-        const IOCTL_DISK_UPDATE_PROPERTIES: u32 = 0x0007_0140;
         let mut log = Vec::new();
         let h = open(disk_number)?;
         let norm = crate::probe::serial_guard::normalize_serial;
@@ -1430,16 +2048,43 @@ mod win {
 
     /// Sanitize Status log (81h), read only.
     pub fn identify_state(disk_number: u32) -> Result<(String, u8, u32), String> {
-        let h = open_read(disk_number)?;
-        let ns = identify(&h, 0, 1)?;
-        let id = decode_ident(&identify(&h, 1, 0)?, &ns).ok_or("Identify pages too short")?;
+        identify_state_on(&open_look(disk_number)?)
+    }
+
+    /// The same for a disk held since an erase. It is asked directly: the disk stays offline until this answers.
+    pub fn identify_state_held(disk_number: u32) -> Result<(String, u8, u32), String> {
+        identify_state_on(&open_read(disk_number)?)
+    }
+
+    fn identify_state_on(h: &Handle) -> Result<(String, u8, u32), String> {
+        let ns = identify(h, 0, 1)?;
+        let id = decode_ident(&identify(h, 1, 0)?, &ns).ok_or("Identify pages too short")?;
         let (lbaf, bytes) = readback_outcome(&ns, id.lbaf, None)?;
         Ok((id.serial, lbaf, bytes))
     }
 
-    pub fn sanitize_completed(disk_number: u32) -> Result<(), String> {
+    pub fn namespace_page(disk_number: u32) -> Result<Vec<u8>, String> {
+        identify(&open_look(disk_number)?, 0, 1)
+    }
+
+    pub fn controller_page(disk_number: u32) -> Result<Vec<u8>, String> {
+        identify(&open_look(disk_number)?, 1, 0)
+    }
+
+    /// The Identify serial and the Identify Namespace page, read on one handle.
+    #[cfg(feature = "gui")]
+    pub fn serial_and_namespace(disk_number: u32) -> Result<(String, Vec<u8>), String> {
         let h = open_read(disk_number)?;
-        sanitize_status_verdict(sanitize_log(&h).as_ref())
+        let ns = identify(&h, 0, 1)?;
+        let id = decode_ident(&identify(&h, 1, 0)?, &ns).ok_or("Identify pages too short")?;
+        Ok((id.serial, ns))
+    }
+
+    /// Judges a disk held since an erase, so it asks directly: the disk stays offline until this answers.
+    pub fn sanitize_after_hold(disk_number: u32, armed: Option<&sanitize::Armed>) -> Result<Option<String>, String> {
+        let h = open_read(disk_number)?;
+        no_pending_call(&decode_ident(&identify(&h, 1, 0)?, &identify(&h, 0, 1)?).ok_or("Identify pages too short")?.serial)?;
+        sanitize::after_hold(armed, sanitize_log(&h).as_ref())
     }
 
     fn sanitize_log(h: &Handle) -> Option<SanitizeReading> {
@@ -1476,26 +2121,95 @@ mod win {
         (unsafe { RtlGetVersion(&mut v) } == 0).then_some(v.dwBuildNumber)
     }
 
-    /// IOCTL_STORAGE_PROTOCOL_COMMAND, NVMe admin, no data. Returns (IOCTL ok, ReturnStatus, Win32 error).
-    /// STORAGE_PROTOCOL_COMMAND is 84 bytes with Command at offset 80.
-    fn protocol_no_data(h: &Handle, sqe: &[u8; 64], timeout_s: u32) -> (bool, Option<u32>, Option<String>) {
-        const IOCTL_STORAGE_PROTOCOL_COMMAND: u32 = 0x002D_D3C0;
-        let mut b = protocol_command_buffer(sqe, timeout_s);
+    /// SCSI_PASS_THROUGH for a command with no data (x64: 56 bytes, then 32 bytes of sense). DataIn 2 is
+    /// SCSI_IOCTL_DATA_UNSPECIFIED.
+    pub(super) fn no_data_buffer(cdb: &[u8; 10], timeout_s: u32) -> [u8; SPT_SIZE + SENSE_LEN] {
+        let mut b = [0u8; SPT_SIZE + SENSE_LEN];
+        b[0..2].copy_from_slice(&(SPT_SIZE as u16).to_le_bytes());
+        b[6] = cdb.len() as u8;
+        b[7] = SENSE_LEN as u8;
+        b[8] = 2;
+        b[16..20].copy_from_slice(&timeout_s.to_le_bytes());
+        b[32..36].copy_from_slice(&(SPT_SIZE as u32).to_le_bytes());
+        b[36..46].copy_from_slice(cdb);
+        b
+    }
+
+    /// Sends one no-data command and blocks until Windows returns it.
+    fn send_no_data(h: &Handle, cdb: &[u8; 10], timeout_s: u32) -> sanitize::SendResult {
+        let mut b = no_data_buffer(cdb, timeout_s);
         let n = b.len();
-        match ioctl(h, IOCTL_STORAGE_PROTOCOL_COMMAND, &mut b, n) {
-            Ok(_) => (true, Some(u32::from_le_bytes(b[16..20].try_into().unwrap())), None),
-            Err(e) => (false, Some(u32::from_le_bytes(b[16..20].try_into().unwrap())).filter(|&s| s != 0), Some(e)),
+        match ioctl(h, IOCTL_SCSI_PASS_THROUGH, &mut b, n) {
+            Ok(_) => sanitize::SendResult::scsi(None, b[2], sanitize::decode_sense(&b[SPT_SIZE..])),
+            Err(e) => sanitize::SendResult::scsi(Some(e), 0, None),
         }
     }
 
+    /// A registry value's raw bytes. Ok(None) when the key or the value does not exist; Err when it cannot be read.
+    fn reg_value(path: &str, name: &str) -> Result<Option<Vec<u8>>, ()> {
+        use windows::Win32::System::Registry::RegQueryValueExW;
+        let Some(k) = cluster::open(path)? else { return Ok(None) };
+        let w = cluster::wide(name);
+        let mut buf = vec![0u8; 65_536];
+        let mut cb = buf.len() as u32;
+        // SAFETY: `w` is NUL-terminated and `buf` holds `cb` bytes; both live for the call.
+        let rc = unsafe { RegQueryValueExW(k, windows::core::PCWSTR(w.as_ptr()), None, None, Some(buf.as_mut_ptr()), Some(&mut cb)) };
+        cluster::close(k);
+        match rc.0 {
+            0 => {
+                buf.truncate(cb as usize);
+                Ok(Some(buf))
+            }
+            2 => Ok(None),
+            _ => Err(()),
+        }
+    }
+
+    /// The Windows settings that change what a SCSI SANITIZE becomes: the native NVMe driver refuses it, and a listed controller
+    /// gets its crypto erase as Format NVM, which the Sanitize Status log can never confirm.
+    fn driver_check(vid: u16, action: SanitizeAction) -> Result<(), String> {
+        let count = reg_value(r"SYSTEM\CurrentControlSet\Services\nvmedisk\Enum", "Count").map_err(|()| "Refused: the Windows NVMe driver in use could not be read.".to_string())?;
+        if count.is_some_and(|b| b.iter().any(|v| *v != 0)) {
+            return Err("Refused: Windows runs its native NVMe driver (nvmedisk) on this PC, which does not take this erase.".into());
+        }
+        if action == SanitizeAction::Crypto {
+            let list = reg_value(r"SYSTEM\CurrentControlSet\Services\stornvme\Parameters\Device", "ForceCryptoEraseToUseFormatNVM").map_err(|()| "Refused: the Windows setting ForceCryptoEraseToUseFormatNVM could not be read.".to_string())?;
+            let units: Vec<u16> = list.unwrap_or_default().chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let entries: Vec<String> = units.split(|u| *u == 0).filter(|e| !e.is_empty()).map(String::from_utf16_lossy).collect();
+            if sanitize::crypto_goes_out_as_format(&entries, vid) {
+                return Err("Refused: the Windows setting ForceCryptoEraseToUseFormatNVM lists this controller's vendor, so Windows would send another command. Use the user data erase.".into());
+            }
+        }
+        Ok(())
+    }
+
     #[allow(clippy::type_complexity)] // the nested type is the stored shape; an alias would only move it
-    pub fn sanitize_preflight(disk_number: u32, expect_identify_serial: Option<&str>, read_log: bool) -> Result<(u32, Option<SanitizeReading>, Result<(), String>), String> {
-        let h = open_read(disk_number)?;
+    pub fn sanitize_preflight(disk_number: u32, expect_identify_serial: Option<&str>, action: SanitizeAction, read_log: bool) -> Result<(u32, Option<SanitizeReading>, Result<(), String>), String> {
+        let h = open_look(disk_number)?;
         let ctrl = identify(&h, 1, 0)?;
         let id = decode_ident(&ctrl, &identify(&h, 0, 1)?).ok_or("Identify pages too short")?;
-        let log = if read_log { sanitize_log(&h) } else { None };
         let cap = sanicap(&ctrl);
-        Ok((cap, log, sanitize_gate(&id, cap, os_build(), log.as_ref(), expect_identify_serial)))
+        // A drive without Sanitize has no such log, and refusing it adds an entry to its error log.
+        let log = if read_log && cap & 7 != 0 { sanitize_log(&h) } else { None };
+        let verdict = sanitize_gate(&id, cap, action, os_build(), log.as_ref(), expect_identify_serial).and_then(|()| driver_check(id.vid, action));
+        Ok((cap, log, verdict))
+    }
+
+    /// The erases this drive offers. `bus` is the verdict on the bus Windows reports.
+    #[cfg(feature = "gui")]
+    pub fn erase_options(disk_number: u32, bus: Result<(), String>) -> Result<EraseOptions, String> {
+        let h = open_look(disk_number)?;
+        let ctrl = identify(&h, 1, 0)?;
+        let id = decode_ident(&ctrl, &identify(&h, 0, 1)?).ok_or("Identify pages too short")?;
+        let cap = sanicap(&ctrl);
+        let log = if cap & 7 != 0 { sanitize_log(&h) } else { None };
+        let verdict = |a: SanitizeAction| {
+            bus.clone()?;
+            sanitize_gate(&id, cap, a, os_build(), log.as_ref(), None)?;
+            driver_check(id.vid, a)
+        };
+        let format = [false, true].map(|crypto| checked_route(&id, &ctrl, crypto, None, &bus));
+        Ok(erase_offer(&id, format, [SanitizeAction::Block, SanitizeAction::Crypto].map(|a| (a, verdict(a))), log.as_ref()))
     }
 
     fn guarded_sanitize<T>(gate: &crate::bench::format_hold::SendGate<'_>, send: impl FnOnce() -> T) -> Result<T, PurgeError> {
@@ -1510,28 +2224,93 @@ mod win {
         assert_eq!(guarded_sanitize(&|| Ok(()), || 42).unwrap(), 42);
     }
 
-    pub fn sanitize_user_data(disk_number: u32, expect_identify_serial: Option<&str>, run_holds_disk: bool, send_gate: &crate::bench::format_hold::SendGate<'_>) -> Result<PurgeRecord, PurgeError> {
+    #[test]
+    fn the_no_data_pass_through_matches_the_sdk_struct() {
+        use std::mem::{offset_of, size_of};
+        use windows::Win32::Storage::IscsiDisc::SCSI_PASS_THROUGH as Spt;
+        assert_eq!(size_of::<Spt>(), SPT_SIZE);
+        let cdb = SanitizeAction::Crypto.cdb();
+        let b = no_data_buffer(&cdb, 0x0102_0304);
+        let d = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+        assert_eq!(u16::from_le_bytes([b[0], b[1]]) as usize, SPT_SIZE);
+        assert_eq!((b[offset_of!(Spt, CdbLength)], b[offset_of!(Spt, SenseInfoLength)], b[offset_of!(Spt, DataIn)]), (10, 32, 2));
+        assert_eq!((d(offset_of!(Spt, DataTransferLength)), d(offset_of!(Spt, TimeOutValue)), d(offset_of!(Spt, SenseInfoOffset))), (0, 0x0102_0304, SPT_SIZE as u32));
+        assert_eq!(&b[offset_of!(Spt, Cdb)..offset_of!(Spt, Cdb) + 10], &cdb);
+        assert_eq!(offset_of!(Spt, ScsiStatus), 2, "the status byte send_no_data reads");
+        assert_eq!(b.iter().filter(|v| **v != 0).count(), 1 + 1 + 1 + 1 + 4 + 1 + 2, "every other byte is zero");
+    }
+
+    /// The device handle on its way to the thread that blocks in the call. A HANDLE is only a number; one thread uses it at a time.
+    struct SendHandle(Handle);
+    // SAFETY: the handle is moved, never shared, and Windows handles are valid on every thread of the process.
+    unsafe impl Send for SendHandle {}
+
+    /// The call's result and the log readings, each from its own thread, so a call that blocks for the whole erase never hides
+    /// the drive's progress.
+    struct Threads {
+        rx: std::sync::mpsc::Receiver<sanitize::Msg>,
+        t0: std::time::Instant,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl sanitize::Source for Threads {
+        fn next(&mut self) -> Option<sanitize::Msg> {
+            use std::sync::mpsc::RecvTimeoutError;
+            match self.rx.recv_timeout(std::time::Duration::from_secs(1)) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    None
+                }
+            }
+        }
+        fn elapsed(&self) -> f64 {
+            self.t0.elapsed().as_secs_f64()
+        }
+    }
+    impl Drop for Threads {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// Writes one 4 KiB block at 1 MiB through the erase handle and flushes it, so the drive clears Global Data Erased. Only used
+    /// on a drive whose log says nothing was written since its last Sanitize.
+    fn write_arming_block(h: &Handle) -> Result<(), String> {
+        use std::os::windows::{fs::FileExt, io::FromRawHandle};
+        // SAFETY: the handle stays owned by `h`; ManuallyDrop keeps this File from closing it.
+        let f = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_handle(h.0 .0) });
+        let block = [0x4d_u8; 4096];
+        let n = f.seek_write(&block, 1 << 20).map_err(|e| e.to_string())?;
+        if n != block.len() {
+            return Err(format!("only {n} of {} bytes were written", block.len()));
+        }
+        f.sync_all().map_err(|e| e.to_string())
+    }
+
+    /// NVMe Sanitize as SCSI SANITIZE, on a disk the run holds offline. `send_gate` is the hold's own check.
+    pub fn sanitize_user_data(disk_number: u32, expect_identify_serial: Option<&str>, action: SanitizeAction, send_gate: &crate::bench::format_hold::SendGate<'_>) -> Result<PurgeRecord, PurgeError> {
+        use sanitize::{End, Limits, Msg};
+        use std::sync::atomic::{AtomicBool, Ordering};
         let h = open(disk_number)?;
         let ctrl = identify(&h, 1, 0)?;
         let ns = identify(&h, 0, 1)?;
         let id = decode_ident(&ctrl, &ns).ok_or("Identify pages too short")?;
         let before = sanitize_log(&h);
-        sanitize_gate(&id, sanicap(&ctrl), os_build(), before.as_ref(), expect_identify_serial)?;
-        let before = before.expect("gate checked the log");
-        let limit = sanitize_time_limit_secs(&before);
+        sanitize_gate(&id, sanicap(&ctrl), action, os_build(), before.as_ref(), expect_identify_serial)?;
+        driver_check(id.vid, action)?;
+        no_pending_call(&id.serial)?;
+        let mut armed = before.expect("gate checked the log");
         let mut rec = PurgeRecord {
-            method: format!("NVMe Sanitize, block erase (SANACT 2), whole NVM subsystem, through IOCTL_STORAGE_PROTOCOL_COMMAND (untested route: first use on this drive), LBA format {} (unchanged)", id.lbaf),
+            method: format!("{}: {}, sent as SCSI SANITIZE, whole drive, LBA format {} (unchanged)", action.label(), action.command(), id.lbaf),
             identify_serial: id.serial.clone(),
             model: id.model.clone(),
             firmware: id.firmware.clone(),
             lba_format: id.lbaf,
+            estimate_s: action.estimate(&armed),
+            experimental: EraseChoice::from(action).experimental(None, &id.firmware).map(Into::into),
             ..Default::default()
         };
-        let (take_offline, bring_online) = offline_plan(run_holds_disk);
-        if take_offline {
-            set_offline(&h, true).map_err(|e| format!("Could not take PhysicalDrive{disk_number} offline: {e}"))?;
-        }
-        let t0 = std::time::Instant::now();
         let note = std::cell::RefCell::new(None);
         let gate = || {
             let line = crate::handles::check_disk_holders(h.0, disk_number)?;
@@ -1539,60 +2318,84 @@ mod win {
             note.replace(Some(line));
             Ok(())
         };
-        let (ok, rs, werr) = guarded_sanitize(&gate, || protocol_no_data(&h, &sanitize_sqe(), 60))?;
-        if let Some(line) = note.into_inner() { rec.completions.push(line); }
-        // Win32 317 (0x8007013D) with no ReturnStatus: StorNVMe did not allow the command; nothing reached the drive.
-        let blocked = sanitize_pre_send(ok, rs, werr.as_deref());
-        let form = if blocked { ProtocolForm::Rejected } else { classify_protocol(ok, rs) };
-        rec.completions.push(format!("sanitize: ioctl {}, ReturnStatus {}, {:?}{}", if ok { "ok" } else { "failed" }, rs.map_or("none".into(), |v| format!("{v}")), form, werr.map_or(String::new(), |e| format!(", {e}"))));
-        // Did the drive start (or already finish) this sanitize? SOS 2 in progress, or SCDW10 now shows SANACT 2 with a
-        // changed status, or GDE flipped on.
-        let started = |r: &SanitizeReading| r.sos == 2 || ((r.scdw10 & 7) == 2 && (r.sos != before.sos || r.scdw10 != before.scdw10 || r.gde != before.gde)) || (r.gde && !before.gde);
-        let first = { std::thread::sleep(std::time::Duration::from_secs(1)); sanitize_log(&h) };
-        if let Some(r) = first {
-            rec.completions.push(format!("log after 1 s: SOS {} SPROG {} GDE {} SCDW10 {:08x}", r.sos, r.sprog, r.gde, r.scdw10));
-        }
-        let res: Result<(), String> = match (form, first) {
-            // Only the H10 case (Win32 317, nothing reached the adapter) with an unchanged log is a refusal; every other result after the
-            // IOCTL counts as sent.
-            (ProtocolForm::Rejected, Some(r)) if blocked && r == before => {
-                if bring_online {
-                    let _ = set_offline(&h, false);
-                }
-                return Err(format!("Refused: Windows did not pass Sanitize to the drive (ReturnStatus {}); the Sanitize log is unchanged, nothing was erased.", rs.unwrap_or(0)).into());
+        if sanitize::needs_arming(&armed, action) {
+            guarded_sanitize(&gate, || write_arming_block(&h))?.map_err(|e| format!("The block that makes this erase provable could not be written ({e}). No Sanitize was sent."))?;
+            armed = sanitize_log(&h).ok_or("Unsafe: the Sanitize Status log could not be read after a write; no Sanitize was sent.")?;
+            if armed.sos == 2 || armed.gde {
+                return Err("Refused: the drive was erased this way before and its Sanitize Status log does not change after a write, so a new erase could not be proven. No Sanitize was sent. Write to the drive first, or choose the other erase.".into());
             }
-            (_, None) => Err("the Sanitize log could not be read after the command; the drive's state is unknown. Leave the drive alone and check it before any write.".into()),
-            (_, Some(r)) if !started(&r) && form != ProtocolForm::Success => Err(format!("Sanitize outcome unknown ({form:?}) and the log does not show it starting; the drive's state is unknown.")),
-            (_, Some(mut r)) => loop {
-                match r.sos {
-                    2 => {}
-                    1 | 4 if started(&r) => break Ok(()),
-                    3 => break Err("the drive reports the sanitize failed (SOS 3). Data may be partly erased; the drive needs a new sanitize before use.".into()),
-                    s => break Err(format!("the Sanitize log shows status {s} and no sign this sanitize started (command result {form:?}); the drive's state is unknown. A success code alone is not proof.")),
+            rec.completions.push("the drive was still blank from an earlier Sanitize: one 4 KiB block was written first, so the log can show this one".into());
+        }
+        let limits = Limits::of(action, &armed);
+        let timeout = sanitize::send_timeout_secs(limits.total_s);
+        rec.completions.push(format!("log before: SOS {} SPROG {} GDE {} SCDW10 {:08x}", armed.sos, armed.sprog, armed.gde, armed.scdw10));
+        // The last look at this handle's drive: still the same serial, right before the send.
+        guarded_sanitize(&gate, || ())?;
+        let now = decode_ident(&identify(&h, 1, 0)?, &ns).ok_or("Identify pages too short")?;
+        gate_serial(&now, Some(&id.serial))?;
+        let last = sanitize_log(&h).ok_or("The Sanitize Status log could not be read right before the send. No Sanitize was sent.")?;
+        if last.sos != armed.sos || last.scdw10 != armed.scdw10 || (last.gde && !armed.gde) {
+            return Err("Refused: another Sanitize ran or is running on this drive since it was checked. No Sanitize was sent.".into());
+        }
+        armed = last;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let t0 = std::time::Instant::now();
+        let (send_tx, send_h, cdb) = (tx.clone(), SendHandle(h), action.cdb());
+        let returned = std::sync::Arc::new(AtomicBool::new(false));
+        let (send_returned, pending) = (returned.clone(), PendingCall::begin(&id.serial));
+        std::thread::Builder::new()
+            .name("mapio-sanitize-send".into())
+            .spawn(move || {
+                let h = send_h;
+                let r = send_no_data(&h.0, &cdb, timeout);
+                drop(pending);
+                let _ = send_tx.send(Msg::Sent(r));
+                send_returned.store(true, Ordering::SeqCst);
+            })
+            .map_err(|e| format!("The erase thread could not be started ({e}). No Sanitize was sent."))?;
+        if let Some(line) = note.into_inner() {
+            rec.completions.push(line);
+        }
+        let (poll_stop, poll_serial) = (stop.clone(), id.serial.clone());
+        // Without this thread the monitor gets no readings and ends as "could not be read"; the erase itself is not affected.
+        let _ = std::thread::Builder::new().name("mapio-sanitize-log".into()).spawn(move || {
+            let mut h = None;
+            while !poll_stop.load(Ordering::SeqCst) {
+                if h.is_none() {
+                    // The disk number is only a way to the drive: a handle on another drive gives no readings.
+                    h = open_read(disk_number).ok().filter(|h| identify(h, 1, 0).ok().zip(identify(h, 0, 1).ok()).and_then(|(c, n)| decode_ident(&c, &n)).is_some_and(|i| gate_serial(&i, Some(&poll_serial)).is_ok()));
                 }
-                if t0.elapsed().as_secs() > limit {
-                    break Err(format!("the sanitize is still running after {limit} s; leave the drive powered and wait for it to finish."));
+                if tx.send(Msg::Log(h.as_ref().and_then(sanitize_log))).is_err() {
+                    return;
                 }
-                std::thread::sleep(std::time::Duration::from_secs(5));
-                match sanitize_log(&h) {
-                    Some(n) => r = n,
-                    None => break Err("the Sanitize log stopped answering while the sanitize ran; the drive's state is unknown.".into()),
+                let back = returned.load(Ordering::SeqCst);
+                let gap = if back { sanitize::AFTER_CALL_GAP_S } else { sanitize::poll_gap_secs(t0.elapsed().as_secs_f64()) };
+                let until = std::time::Instant::now() + std::time::Duration::from_secs_f64(gap);
+                while std::time::Instant::now() < until && !poll_stop.load(Ordering::SeqCst) && returned.load(Ordering::SeqCst) == back {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
                 }
-            },
-        };
+            }
+        });
+        let mut src = Threads { rx, t0, stop };
+        let mut said = None::<String>;
+        let end = sanitize::monitor(&mut src, action, &armed, limits, &mut |p| {
+            let text = sanitize::progress_text(action, p, &limits);
+            if said.as_ref() != Some(&text) {
+                crate::bench::run_status::say(&text);
+                said = Some(text);
+            }
+        });
         rec.seconds = t0.elapsed().as_secs_f64();
-        // Online again only when the sanitize ended cleanly; otherwise the disk stays offline until a reboot or the user.
-        if res.is_ok() {
-            if let Some(r) = sanitize_log(&h) {
+        match end {
+            End::Completed(r) => {
                 rec.completions.push(format!("log at the end: SOS {} GDE {} SCDW10 {:08x}", r.sos, r.gde, r.scdw10));
+                Ok(rec)
             }
+            End::Refused(msg) => Err(PurgeError { msg, format_sent: false, sanitize: true }),
+            End::Failed(msg) => Err(PurgeError { msg, format_sent: true, sanitize: true }),
         }
-        // The command was sent: from here every failure says so.
-        res.map_err(|msg| PurgeError { msg, format_sent: true, sanitize: true })?;
-        if bring_online {
-            set_offline(&h, false).map_err(|e| PurgeError { msg: format!("Sanitize completed, but PhysicalDrive{disk_number} could not be brought back online: {e}"), format_sent: true, sanitize: true })?;
-        }
-        Ok(rec)
     }
 
     #[cfg(test)]
@@ -1602,7 +2405,7 @@ mod win {
 
         const SERIAL: &str = "S4X1NX0ZTEST00001";
 
-        /// A fake drive for `format_on`: canned Identify pages (the values admin_tests uses), the Vendor-P tunnel answered as a
+        /// A fake drive for `format_on`: canned Identify pages (the values admin_tests uses), the vendor tunnel answered as a
         /// drive does, and one shared log of what was sent and toggled, in order.
         struct Fake<'a> {
             ctrl: Vec<u8>,
@@ -1646,6 +2449,10 @@ mod win {
                 self.log.borrow_mut().push(format!("send {spsp:02x}{}", if format_block { " format-block" } else { "" }));
                 Ok(Vec::new())
             }
+            fn standard_erase(&self, action: SanitizeAction) -> sanitize::SendResult {
+                self.log.borrow_mut().push(format!("standard {:02x?}", action.cdb()));
+                sanitize::SendResult::scsi(None, 0, None)
+            }
             fn set_disk_offline(&self, offline: bool) -> Result<(), String> {
                 self.log.borrow_mut().push(format!("offline {offline}"));
                 Ok(())
@@ -1664,15 +2471,32 @@ mod win {
                 log.borrow_mut().push("gate".into());
                 Err::<(), String>("The hold refused the send.".into())
             };
-            let err = format_on(&drive, 0, Some(SERIAL), None, false, &gate).unwrap_err();
-            assert!(!err.format_sent, "a refusal before the first Format byte is not a sent Format");
-            assert_eq!(err.msg, "The hold refused the send. No Format was sent.");
+            let err = format_on(&drive, 0, Some(SERIAL), None, false, false, &gate).unwrap_err();
+            assert!(!err.format_sent, "a refusal before the first secure erase byte is not a sent secure erase");
+            assert_eq!(err.msg, "The hold refused the send. No erase was sent.");
             let entries = log.borrow();
-            assert!(!entries.iter().any(|e| e.contains("format-block")), "a Format block was sent: {entries:?}");
+            assert!(!entries.iter().any(|e| e.contains("format-block")), "a secure erase block was sent: {entries:?}");
             let gate_at = position(&entries, "gate");
             assert_eq!(entries[..gate_at].iter().filter(|e| *e == "send c1").count(), 2, "both check rounds send their data block before the gate: {entries:?}");
             assert!(position(&entries, "offline true") < gate_at, "the disk is taken offline before the gate: {entries:?}");
             assert_eq!(entries.last().map(String::as_str), Some("offline false"), "the disk is brought back online: {entries:?}");
+        }
+
+        #[test]
+        fn a_drive_without_the_vendor_route_gets_one_scsi_sanitize_right_after_the_gate() {
+            for (crypto, action) in [(false, 2), (true, 3)] {
+                let log = RefCell::new(Vec::new());
+                let mut drive = fake(&log);
+                drive.ctrl[0..2].copy_from_slice(&0x144du16.to_le_bytes());
+                drive.ctrl[524] = 4;
+                let gate = || {
+                    log.borrow_mut().push("gate".into());
+                    Ok::<(), String>(())
+                };
+                let rec = format_on(&drive, 0, Some(SERIAL), None, crypto, true, &gate).unwrap();
+                assert_eq!(*log.borrow(), ["gate".to_string(), format!("standard [48, 0{action}, 00, 00, 00, 00, 00, 00, 00, 00]")]);
+                assert!(rec.method.contains("sent as SCSI SANITIZE") && rec.lba_format == 0, "{}", rec.method);
+            }
         }
 
         #[test]
@@ -1683,14 +2507,14 @@ mod win {
                 log.borrow_mut().push("gate".into());
                 Ok::<(), String>(())
             };
-            let rec = format_on(&drive, 0, Some(SERIAL), None, false, &gate).expect("the Format goes through a passing gate");
-            assert_eq!(rec.lba_format, 0, "the fake namespace is in LBA format 0 and the Format keeps it there");
+            let rec = format_on(&drive, 0, Some(SERIAL), None, false, false, &gate).expect("the secure erase goes through a passing gate");
+            assert_eq!(rec.lba_format, 0, "the fake namespace is in LBA format 0 and the secure erase keeps it there");
             let entries = log.borrow();
             let formats: Vec<usize> = entries.iter().enumerate().filter(|(_, e)| e.contains("format-block")).map(|(i, _)| i).collect();
-            assert_eq!(formats.len(), 1, "exactly one Format block: {entries:?}");
-            assert!(position(&entries, "gate") < formats[0], "the gate runs before the Format byte: {entries:?}");
-            assert_eq!(entries[formats[0] - 1], "gate", "nothing is sent between the gate and the Format block: {entries:?}");
-            assert_eq!(entries[formats[0] + 1], "send c1", "the Format block is followed by its data block: {entries:?}");
+            assert_eq!(formats.len(), 1, "exactly one secure erase block: {entries:?}");
+            assert!(position(&entries, "gate") < formats[0], "the gate runs before the secure erase byte: {entries:?}");
+            assert_eq!(entries[formats[0] - 1], "gate", "nothing is sent between the gate and the secure erase block: {entries:?}");
+            assert_eq!(entries[formats[0] + 1], "send c1", "the secure erase block is followed by its data block: {entries:?}");
         }
     }
 }
@@ -1752,6 +2576,7 @@ mod tests {
     #[test]
     fn gate_refuses_everything_untested() {
         assert!(gate(&ident(), Some("TEST SERI AL00 0000 0002")).is_ok());
+        assert!(gate(&Ident { firmware: "EIFG31.3".into(), lbaf: 0, flbas: 0, ..ident() }, None).is_ok());
         assert!(gate(&ident(), Some("OTHER")).is_err());
         assert!(gate(&Ident { vid: 0x144d, ..ident() }, None).is_err());
         assert!(gate(&Ident { firmware: "EIFM31.3".into(), ..ident() }, None).is_err());
@@ -1789,7 +2614,8 @@ mod tests {
     }
     #[test]
     fn sanitize_command_and_log() {
-        let e = sanitize_sqe();
+        assert_eq!(sanitize_sqe(SanitizeAction::Crypto)[40], 4);
+        let e = sanitize_sqe(SanitizeAction::Block);
         assert_eq!(e[0], 0x84);
         assert_eq!(u32::from_le_bytes(e[40..44].try_into().unwrap()), 2, "CDW10 SANACT 2 block erase");
         assert!(e.iter().enumerate().all(|(i, &b)| b == 0 || i == 0 || i == 40));
@@ -1808,7 +2634,7 @@ mod tests {
 
     #[test]
     fn protocol_command_layout() {
-        let b = protocol_command_buffer(&sanitize_sqe(), 60);
+        let b = protocol_command_buffer(&sanitize_sqe(SanitizeAction::Block), 60);
         let d = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         assert_eq!((d(0), d(4), d(8), d(12)), (1, 84, 3, 0x8000_0000));
         assert_eq!((d(24), d(28), d(40), d(44), d(56)), (64, 64, 60, 144, 1));
@@ -1832,23 +2658,23 @@ mod tests {
         id.nn = 1;
         id.cmic = 0;
         let idle = SanitizeReading { sos: 1, ..Default::default() };
-        assert!(sanitize_gate(&id, 0x2, Some(26300), Some(&idle), None).is_ok());
+        assert!(sanitize_gate(&id, 0x2, SanitizeAction::Block, Some(26300), Some(&idle), None).is_ok());
         let refuse = |r: Result<(), String>| assert!(r.unwrap_err().starts_with("Refused:"));
         // The Windows build check (StorNVMe Sanitize support) only applies on Windows.
         #[cfg(windows)]
-        refuse(sanitize_gate(&id, 0x2, Some(19045), Some(&idle), None));
+        refuse(sanitize_gate(&id, 0x2, SanitizeAction::Block, Some(19045), Some(&idle), None));
         #[cfg(windows)]
         {
-            let host = sanitize_gate(&id, 0x2, None, Some(&idle), None).unwrap_err();
+            let host = sanitize_gate(&id, 0x2, SanitizeAction::Block, None, Some(&idle), None).unwrap_err();
             assert!(!host.starts_with("Refused:") && !purge_failure_continues(&PurgeError::from(host.as_str())), "a host read failure is not a gate verdict: {host}");
         }
-        refuse(sanitize_gate(&id, 0x1, Some(26300), Some(&idle), None));
+        refuse(sanitize_gate(&id, 0x1, SanitizeAction::Block, Some(26300), Some(&idle), None));
         let unsafe_ = |r: Result<(), String>| assert!(r.unwrap_err().starts_with("Unsafe:"), "state unknown or a sanitize running must stop the run");
-        unsafe_(sanitize_gate(&id, 0x2, Some(26300), None, None));
-        unsafe_(sanitize_gate(&id, 0x2, Some(26300), Some(&SanitizeReading { sos: 2, ..Default::default() }), None));
-        refuse(sanitize_gate(&id, 0x2, Some(26300), Some(&idle), Some("OTHER")));
-        refuse(sanitize_gate(&Ident { cmic: 2, ..id.clone() }, 0x2, Some(26300), Some(&idle), None));
-        refuse(sanitize_gate(&Ident { nn: 2, ..id.clone() }, 0x2, Some(26300), Some(&idle), None));
+        unsafe_(sanitize_gate(&id, 0x2, SanitizeAction::Block, Some(26300), None, None));
+        unsafe_(sanitize_gate(&id, 0x2, SanitizeAction::Block, Some(26300), Some(&SanitizeReading { sos: 2, ..Default::default() }), None));
+        refuse(sanitize_gate(&id, 0x2, SanitizeAction::Block, Some(26300), Some(&idle), Some("OTHER")));
+        refuse(sanitize_gate(&Ident { cmic: 2, ..id.clone() }, 0x2, SanitizeAction::Block, Some(26300), Some(&idle), None));
+        refuse(sanitize_gate(&Ident { nn: 2, ..id.clone() }, 0x2, SanitizeAction::Block, Some(26300), Some(&idle), None));
         let mut ctrl = vec![0u8; 4096];
         ctrl[328] = 0x7;
         assert_eq!(sanicap(&ctrl), 7);
@@ -1920,7 +2746,7 @@ mod lbaf_tests {
 
     #[test]
     fn readback_must_match_the_requested_change() {
-        let mut plan = Plan { method: Method::Format, want: None };
+        let mut plan = Plan { method: Method::Format, want: None, armed: None };
         let mut record = PurgeRecord::default();
         assert!(plan.check_record(&record).is_ok());
         record.sector_bytes_after = 4096;
@@ -1936,23 +2762,23 @@ mod lbaf_tests {
     #[test]
     fn a_purge_with_no_hold_is_refused_before_any_send_and_says_so() {
         #[cfg(all(windows, feature = "gui"))]
-        for method in [Method::Format, Method::Sanitize] {
-            let plan = Plan { method, want: None };
+        for method in [Method::Format, Method::Sanitize(SanitizeAction::Block), Method::Sanitize(SanitizeAction::Crypto)] {
+            let plan = Plan { method, want: None, armed: None };
             let e = purge_user_data_at(u32::MAX, None, None, false, None, &plan, &|| panic!("no hold")).unwrap_err();
             assert_eq!(e.msg, NO_HOLD_REFUSAL);
         }
         let e = PurgeError::from(NO_HOLD_REFUSAL);
         assert!(!e.format_sent, "no hold means no send");
-        assert!(e.msg.starts_with("Refused:") && e.msg.ends_with("No Format was sent."), "{}", e.msg);
+        assert!(e.msg.starts_with("Refused:") && e.msg.ends_with("No erase was sent."), "{}", e.msg);
     }
 
     #[test]
     fn a_note_on_a_purge_error_keeps_its_sent_flag_and_its_text() {
         use crate::bench::format_hold::HoldNote;
-        let pre = PurgeError { msg: "The check round before the Format failed. No Format was sent.".into(), format_sent: false, sanitize: false };
+        let pre = PurgeError { msg: "The check round before the secure erase failed. No erase was sent.".into(), format_sent: false, sanitize: false };
         let noted = pre.with_note("The marker remains.");
-        assert!(!noted.format_sent && noted.msg.ends_with("No Format was sent. The marker remains."), "{}", noted.msg);
-        let sent = PurgeError { msg: "A Format may have been sent.".into(), format_sent: true, sanitize: true }.with_note("x");
+        assert!(!noted.format_sent && noted.msg.ends_with("No erase was sent. The marker remains."), "{}", noted.msg);
+        let sent = PurgeError { msg: "A secure erase may have been sent.".into(), format_sent: true, sanitize: true }.with_note("x");
         assert!(sent.format_sent && sent.sanitize);
     }
 
@@ -1968,7 +2794,7 @@ mod lbaf_tests {
         assert!(purge_failure_continues(&PurgeError::from("Refused: untested firmware")));
         assert!(!purge_failure_continues(&PurgeError { msg: "Refused: x".into(), format_sent: true, sanitize: false }));
         assert!(!purge_failure_continues(&PurgeError::from(NOT_BUILT_MSG)), "a platform with no purge fails the run");
-        assert!(!purge_failure_continues(&PurgeError::from("The Format round failed")));
+        assert!(!purge_failure_continues(&PurgeError::from("The secure erase step failed")));
     }
 
     #[test]
@@ -1983,12 +2809,12 @@ mod lbaf_tests {
     fn a_read_failure_before_the_purge_is_not_a_refusal_and_does_not_continue() {
         let io = PurgeError::from(format!("The drive could not be read before the purge: {}", "Identify pages too short"));
         assert!(!purge_failure_continues(&io), "an I/O failure fails the run");
-        assert!(purge_failure_continues(&PurgeError::from("Refused: firmware EIFM31.3 has not been tested with this Format route.")));
+        assert!(purge_failure_continues(&PurgeError::from("Refused: firmware EIFM31.3 has not been tested with this secure erase route.")));
     }
 
     #[cfg(windows)]
     fn plan_for_refusal_tests() -> Plan {
-        Plan { method: Method::Format, want: None }
+        Plan { method: Method::Format, want: None, armed: None }
     }
 
     #[test]
@@ -2010,17 +2836,70 @@ mod lbaf_tests {
         assert!(purge_user_data_at(u32::MAX, Some("X"), Some(0), false, None, &plan_for_refusal_tests(), &no_send_gate).is_err());
         assert!(purge_user_data_at(u32::MAX, None, Some(0), true, None, &plan_for_refusal_tests(), &no_send_gate).is_err());
         // and the planner refuses a missing serial before it opens anything
-        assert!(plan_purge(u32::MAX, None, Some(0)).is_err() && plan_purge(u32::MAX, Some("  "), None).is_err());
+        assert!(plan_purge(u32::MAX, Some("S"), Some(0), EraseChoice::FormatCrypto).unwrap_err().msg.contains("sector-size"), "a crypto erase never turns into a user data erase");
+        assert!(plan_purge(u32::MAX, None, Some(0), EraseChoice::Format).is_err() && plan_purge(u32::MAX, Some("  "), None, EraseChoice::SanitizeBlock).is_err());
     }
 
     #[test]
-    fn only_the_h10_blocked_result_counts_as_not_sent() {
-        let w = Some("DeviceIoControl failed: 0x8007013D (317)");
-        assert!(sanitize_pre_send(false, None, w));
-        assert!(sanitize_pre_send(false, Some(0), w));
-        assert!(!sanitize_pre_send(false, Some(3), w), "a ReturnStatus other than 0 may have reached the drive");
-        assert!(!sanitize_pre_send(true, Some(3), None) && !sanitize_pre_send(true, None, None));
-        assert!(!sanitize_pre_send(false, None, Some("other error")) && !sanitize_pre_send(false, None, None));
+    fn the_offer_lists_only_what_the_drive_supports_and_says_why_not() {
+        let id = Ident { model: "M".into(), serial: "S".into(), firmware: "EIFM31.2".into(), ..Default::default() };
+        let no = |t: &str| Err::<(), String>(format!("Refused: {t}."));
+        let log = SanitizeReading { est_block_secs: Some(30), ..Default::default() };
+        let block_only = erase_offer(&id, [no("not the tested drive").map(|()| FormatRoute::Vendor), no("no crypto 80h").map(|()| FormatRoute::Vendor)], [(SanitizeAction::Block, Ok(())), (SanitizeAction::Crypto, no("no crypto"))], Some(&log));
+        assert_eq!(block_only.options.iter().map(|o| (o.id, o.estimate_s)).collect::<Vec<_>>(), vec![(EraseChoice::SanitizeBlock, Some(30))]);
+        assert_eq!(block_only.not_offered, vec!["Sanitize (crypto): no crypto.", "NVMe secure erase (user data): not the tested drive.", "NVMe secure erase (crypto): no crypto 80h."]);
+        let format_only = erase_offer(&id, [Ok(FormatRoute::Standard), Err("Refused: x.".into())], [(SanitizeAction::Block, no("no block")), (SanitizeAction::Crypto, no("no crypto"))], None);
+        let vendor = erase_offer(&id, [Ok(FormatRoute::Vendor), Err("x".into())], [(SanitizeAction::Block, no("a")), (SanitizeAction::Crypto, no("b"))], None);
+        assert_eq!(vendor.options[0].experimental.is_none(), cfg!(windows), "the label follows the route and the system");
+        // The vendor route stays offered on the other firmware, and says that it is not proven there.
+        let other = Ident { firmware: "EIFG31.3".into(), ..id.clone() };
+        let unproven = erase_offer(&other, [Ok(FormatRoute::Vendor), Err("x".into())], [(SanitizeAction::Block, no("a")), (SanitizeAction::Crypto, no("b"))], None);
+        assert_eq!(unproven.options[0].id, EraseChoice::Format);
+        assert_eq!(unproven.options[0].experimental, Some(if cfg!(windows) { EXPERIMENTAL_FIRMWARE } else { EXPERIMENTAL }));
+        assert_eq!(EraseChoice::Format.experimental(Some(FormatRoute::Standard), "EIFG31.3"), None, "the standard route is not judged by firmware");
+        assert_eq!(EraseChoice::SanitizeCrypto.experimental(None, ""), Some(EXPERIMENTAL));
+        assert_eq!(format_only.options.len(), 1);
+        assert_eq!(format_only.options[0].id, EraseChoice::Format);
+        assert!(erase_offer(&id, [Err("x".into()), Err("y".into())], [(SanitizeAction::Block, no("a")), (SanitizeAction::Crypto, no("b"))], None).options.is_empty());
+        assert_eq!(serde_json::to_string(&EraseChoice::SanitizeCrypto).unwrap(), "\"sanitize_crypto\"");
+        let labels = [EraseChoice::SanitizeBlock, EraseChoice::SanitizeCrypto, EraseChoice::Format, EraseChoice::FormatCrypto].map(EraseChoice::label);
+        assert_eq!(labels, ["Sanitize (block)", "Sanitize (crypto)", "NVMe secure erase (user data)", "NVMe secure erase (crypto)"]);
+        for o in block_only.options.iter().chain(&format_only.options) {
+            assert!(!o.command.contains("ormat"), "{}", o.command);
+        }
+    }
+
+    #[test]
+    fn the_route_of_command_80h_follows_the_drive_and_the_system() {
+        let id = Ident { vid: 0x144d, serial: "S".into(), oacs: 2, nn: 1, ..Default::default() };
+        let page = |sanicap: u8, fna: u8| {
+            let mut c = vec![0u8; 4096];
+            c[328] = sanicap;
+            c[524] = fna;
+            c
+        };
+        for windows in [false, true] {
+            assert_eq!(format_route(&id, &page(0, 0), false, Some("S"), windows), Ok(FormatRoute::Standard));
+            assert_eq!(format_route(&id, &page(0, 4), true, Some("S"), windows), Ok(FormatRoute::Standard));
+            assert!(format_route(&id, &page(0, 0), true, None, windows).unwrap_err().contains("crypto"));
+            assert!(format_route(&id, &page(0, 0), false, Some("OTHER"), windows).is_err(), "another drive");
+            for bad in [Ident { oacs: 0, ..id.clone() }, Ident { cmic: 2, ..id.clone() }, Ident { nn: 2, ..id.clone() }, Ident { metadata_bytes: 8, ..id.clone() }, Ident { dps: 1, ..id.clone() }, Ident { flbas: 0x20, ..id.clone() }] {
+                assert!(format_route(&bad, &page(0, 0), false, None, windows).is_err(), "{bad:?}");
+            }
+        }
+        // Windows turns its only command for this into a Sanitize on a drive that has that action.
+        assert!(format_route(&id, &page(2, 0), false, None, true).unwrap_err().contains("Windows sends Sanitize (block)"));
+        assert_eq!(format_route(&id, &page(2, 4), true, None, true), Ok(FormatRoute::Standard));
+        assert_eq!(format_route(&id, &page(3, 4), false, None, false), Ok(FormatRoute::Standard), "Linux sends it itself");
+        assert_eq!((format_cdw10(1, false), format_cdw10(0, true)), (0x201, 0x400));
+    }
+
+    #[test]
+    fn crypto_needs_its_own_capability_bit() {
+        let id = Ident { serial: "S".into(), nn: 1, ..Default::default() };
+        let idle = SanitizeReading { sos: 1, ..Default::default() };
+        assert!(sanitize_gate(&id, 0x2, SanitizeAction::Crypto, Some(26300), Some(&idle), None).is_err());
+        assert!(sanitize_gate(&id, 0x1, SanitizeAction::Crypto, Some(26300), Some(&idle), None).is_ok());
     }
 
     #[test]
@@ -2037,7 +2916,7 @@ mod lbaf_tests {
     #[test]
     fn a_format_outside_the_allowed_set_is_refused_with_the_reason() {
         let e = lba_format_target_in(&e18_ns(), 1, &[0]).unwrap_err();
-        assert!(e.contains("not an allowed change target") && e.contains("no Format command was sent"), "{e}");
+        assert!(e.contains("not an allowed change target") && e.contains("no erase was sent"), "{e}");
     }
 
     #[test]
@@ -2081,13 +2960,12 @@ mod lbaf_tests {
     }
 
     #[test]
-    fn only_a_completed_successful_sanitize_passes_the_status_check() {
-        let r = |sos: u8| SanitizeReading { sos, ..Default::default() };
-        assert!(sanitize_status_verdict(Some(&r(1))).is_ok());
-        for sos in [0u8, 2, 3, 4, 7] {
-            assert!(sanitize_status_verdict(Some(&r(sos))).is_err(), "sos {sos}");
-        }
-        assert!(sanitize_status_verdict(None).is_err());
+    fn a_pending_erase_call_is_known_until_it_returns() {
+        let p = PendingCall::begin(" fixture_PENDING_1 ");
+        assert!(no_pending_call("FIXTURE_PENDING_1").unwrap_err().contains("restart Windows"));
+        assert!(no_pending_call("FIXTURE_OTHER").is_ok());
+        std::thread::spawn(move || drop(p)).join().unwrap();
+        assert!(no_pending_call("FIXTURE_PENDING_1").is_ok());
     }
 }
 
@@ -2127,7 +3005,7 @@ mod vwc_order_tests {
 #[cfg(any(test, target_os = "linux"))]
 pub mod admin {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     /// `struct nvme_admin_cmd`: 72 bytes, host byte order.
     #[repr(C)]
@@ -2168,12 +3046,40 @@ pub mod admin {
     pub const OPC_SECURITY_RECV: u8 = 0x82;
     /// Retain Asynchronous Events (CDW10 bit 15): a log read must not clear a pending event.
     pub const RAE: u32 = 1 << 15;
-    /// Security Protocol FEh, the Vendor-P tunnel (SCSI SECURITY PROTOCOL protocol FEh on Windows).
+    /// Security Protocol FEh, the vendor tunnel (SCSI SECURITY PROTOCOL protocol FEh on Windows).
     pub const SECP_TUNNEL: u32 = 0xfe;
     /// Feature 06h, Volatile Write Cache.
     pub const FID_VWC: u32 = 6;
     pub const ADMIN_TIMEOUT_MS: u32 = 30_000;
     pub const SANITIZE_TIMEOUT_MS: u32 = 60_000;
+    pub const OPC_FORMAT_NVM: u8 = 0x80;
+    /// The command blocks until the drive is done.
+    pub const FORMAT_TIMEOUT_MS: u32 = 1_800_000;
+
+    /// _IOWR('N', 0x43, struct nvme_passthru_cmd): one I/O command on a namespace. The struct is `nvme_admin_cmd`.
+    pub const NVME_IOCTL_IO_CMD: u64 = (3u64 << 30) | ((std::mem::size_of::<NvmeAdminCmd>() as u64) << 16) | ((b'N' as u64) << 8) | 0x43;
+    pub const OPC_FLUSH: u8 = 0x00;
+    pub const OPC_WRITE: u8 = 0x01;
+
+    /// The two I/O commands of the arming write: NVMe Write of `len` bytes at byte 1 MiB of namespace 1, then Flush.
+    pub fn arming_commands(block_bytes: u32, addr: u64, len: u32) -> Result<[NvmeAdminCmd; 2], String> {
+        if block_bytes < 512 || !block_bytes.is_power_of_two() || len == 0 || !len.is_multiple_of(block_bytes) {
+            return Err(format!("{len} bytes are not a whole number of {block_bytes}-byte blocks"));
+        }
+        let slba = (1u64 << 20) / u64::from(block_bytes);
+        let write = NvmeAdminCmd {
+            opcode: OPC_WRITE,
+            nsid: 1,
+            addr,
+            data_len: len,
+            cdw10: slba as u32,
+            cdw11: (slba >> 32) as u32,
+            cdw12: len / block_bytes - 1, // number of blocks, 0-based
+            timeout_ms: ADMIN_TIMEOUT_MS,
+            ..Default::default()
+        };
+        Ok([write, NvmeAdminCmd { opcode: OPC_FLUSH, nsid: 1, timeout_ms: ADMIN_TIMEOUT_MS, ..Default::default() }])
+    }
 
     /// One admin command with its data. `out` is sent to the controller; otherwise `in_len` bytes come back.
     #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -2289,7 +3195,7 @@ pub mod admin {
         b.iter().map(|x| format!("{x:02x}")).collect()
     }
 
-    /// One Vendor-P tunnel round (the Windows `round`): the command block, then the read phase or a zero-data phase, then the
+    /// One vendor tunnel round (the Windows `round`): the command block, then the read phase or a zero-data phase, then the
     /// 16-byte completion, which must be all zero.
     pub fn tunnel_round(a: &mut dyn Admin, name: &str, block: &[u8; 64], read: bool, timeout_ms: u32, completions: &mut Vec<String>) -> Result<Vec<u8>, String> {
         let fail = |e: Fail| format!("{name}: {}", e.msg);
@@ -2371,19 +3277,27 @@ pub mod admin {
         Ok((id.serial, lbaf, bytes))
     }
 
-    pub fn sanitize_completed(a: &mut dyn Admin) -> Result<(), String> {
-        sanitize_status_verdict(sanitize_log(a).as_ref())
-    }
 
     /// Read only: SANICAP, the Sanitize log (only with `read_log`), and the Sanitize gate's verdict. Sends no command.
     #[allow(clippy::type_complexity)] // the nested type is the stored shape; an alias would only move it
-    pub fn sanitize_preflight(a: &mut dyn Admin, expect: Option<&str>, read_log: bool) -> Result<(u32, Option<SanitizeReading>, Result<(), String>), String> {
+    pub fn sanitize_preflight(a: &mut dyn Admin, expect: Option<&str>, action: SanitizeAction, read_log: bool) -> Result<(u32, Option<SanitizeReading>, Result<(), String>), String> {
         let ctrl = identify(a, 1, 0)?;
         let ns = identify(a, 0, 1)?;
         let id = decode_ident(&ctrl, &ns).ok_or("Identify pages too short")?;
-        let log = if read_log { sanitize_log(a) } else { None };
         let cap = sanicap(&ctrl);
-        Ok((cap, log, sanitize_gate_admin(&id, cap, log.as_ref(), expect)))
+        let log = if read_log && cap & 7 != 0 { sanitize_log(a) } else { None };
+        Ok((cap, log, sanitize_gate_admin(&id, cap, action, log.as_ref(), expect)))
+    }
+
+    /// The erases this drive offers. Read only (Identify and the Sanitize Status log).
+    pub fn erase_options(a: &mut dyn Admin) -> Result<EraseOptions, String> {
+        let ctrl = identify(a, 1, 0)?;
+        let id = decode_ident(&ctrl, &identify(a, 0, 1)?).ok_or("Identify pages too short")?;
+        let cap = sanicap(&ctrl);
+        let log = if cap & 7 != 0 { sanitize_log(a) } else { None };
+        let verdict = |x: SanitizeAction| (x, sanitize_gate_admin(&id, cap, x, log.as_ref(), None));
+        let format = [false, true].map(|crypto| format_route(&id, &ctrl, crypto, None, false));
+        Ok(erase_offer(&id, format, [verdict(SanitizeAction::Block), verdict(SanitizeAction::Crypto)], log.as_ref()))
     }
 
     /// One read-only look for an LBA format request (the Windows `plan_target`).
@@ -2396,11 +3310,23 @@ pub mod admin {
             return Err(m.into());
         }
         let bytes = lba_format_target(&ns, t)?;
-        Ok(Plan { method: Method::Format, want: Some(crate::bench::offline::Want { lbaf: t, bytes, ident: id.serial }) })
+        Ok(Plan { method: Method::Format, want: Some(crate::bench::offline::Want { lbaf: t, bytes, ident: id.serial }), armed: None })
+    }
+
+    /// One read-only look: the route for an erase by command 80h, or this drive's refusal. The outer error is an unreadable drive.
+    fn format_plan(a: &mut dyn Admin, expect: Option<&str>, crypto: bool) -> Result<Result<FormatRoute, String>, String> {
+        let ctrl = identify(a, 1, 0)?;
+        let id = decode_ident(&ctrl, &identify(a, 0, 1)?).ok_or("Identify pages too short")?;
+        Ok(format_route(&id, &ctrl, crypto, expect, false))
+    }
+
+    /// NVMe Format NVM on namespace 1, keeping the LBA format in use.
+    pub fn format_nvm_cmd(lbaf: u8, crypto: bool) -> Cmd {
+        Cmd { opcode: OPC_FORMAT_NVM, nsid: 1, cdw10: format_cdw10(lbaf, crypto), timeout_ms: FORMAT_TIMEOUT_MS, ..Default::default() }
     }
 
     /// The Windows `plan_purge` checks, over the admin transport.
-    pub fn plan_purge(a: &mut dyn Admin, expect_identify_serial: Option<&str>, target_lbaf: Option<u8>) -> Result<Plan, PurgeError> {
+    pub fn plan_purge(a: &mut dyn Admin, expect_identify_serial: Option<&str>, target_lbaf: Option<u8>, choice: EraseChoice) -> Result<Plan, PurgeError> {
         let expect = expect_identify_serial.filter(|s| !s.trim().is_empty());
         if expect.is_none() {
             return Err(match target_lbaf {
@@ -2408,14 +3334,21 @@ pub mod admin {
                 None => "The drive's Identify serial could not be read, so the purge cannot be bound to it.".into(),
             });
         }
-        match target_lbaf {
-            Some(t) => {
+        match (target_lbaf, choice.sanitize()) {
+            (Some(_), _) if choice != EraseChoice::Format => Err("Refused: a sector-size change needs NVMe secure erase (user data); the chosen erase cannot change it. Nothing was sent.".into()),
+            (Some(t), _) => {
                 check_requested_target(t)?;
                 plan_target(a, expect, t)
             }
-            None => match preflight(a, expect) {
-                Ok((_, Ok(()), _)) => Ok(Plan { method: Method::Format, want: None }),
-                Ok(_) => Ok(Plan { method: Method::Sanitize, want: None }),
+            (None, Some(action)) => match sanitize_preflight(a, expect, action, true) {
+                Ok((_, Some(log), Ok(()))) => Ok(Plan { method: Method::Sanitize(action), want: None, armed: Some(sanitize::Armed::planned(action, log)) }),
+                Ok((_, None, Ok(()))) => Err("The Sanitize Status log could not be read before the erase. Nothing was sent.".into()),
+                Ok((_, _, Err(why))) => Err(why.into()),
+                Err(e) => Err(format!("The drive could not be read before the erase: {e}").into()),
+            },
+            (None, None) => match format_plan(a, expect, choice == EraseChoice::FormatCrypto) {
+                Ok(Ok(_)) => Ok(Plan { method: if choice == EraseChoice::FormatCrypto { Method::FormatCrypto } else { Method::Format }, want: None, armed: None }),
+                Ok(Err(why)) => Err(format!("{why} Choose an erase this drive supports.").into()),
                 Err(e) => Err(format!("The drive could not be read before the purge: {e}").into()),
             },
         }
@@ -2425,14 +3358,20 @@ pub mod admin {
     /// namespace exclusively for the whole call (the Linux counterpart of the offline disk).
     /// The Format over the admin transport. `send_gate` runs after the identify, check and info rounds and right before the Format
     /// round: a refusal there is a pre-send error (nothing was sent). Every error after the Format round carries `format_sent: true`.
-    pub fn format_user_data(a: &mut dyn Admin, expect: Option<&str>, target_lbaf: Option<u8>, send_gate: &crate::bench::format_hold::SendGate<'_>) -> Result<PurgeRecord, PurgeError> {
+    pub fn format_user_data(a: &mut dyn Admin, expect: Option<&str>, target_lbaf: Option<u8>, crypto: bool, send_gate: &crate::bench::format_hold::SendGate<'_>) -> Result<PurgeRecord, PurgeError> {
         if let Some(t) = target_lbaf {
             check_requested_target(t)?;
         }
         let ctrl = identify(a, 1, 0)?;
         let ns = identify(a, 0, 1)?;
         let id = decode_ident(&ctrl, &ns).ok_or("Identify pages too short")?;
-        gate(&id, expect)?;
+        let route = if target_lbaf.is_some() {
+            gate(&id, expect)?;
+            FormatRoute::Vendor
+        } else {
+            format_route(&id, &ctrl, crypto, expect, false)?
+        };
+        let choice = if crypto { EraseChoice::FormatCrypto } else { EraseChoice::Format };
         if let Some(m) = target_lbaf.and_then(|t| same_format_refusal(id.lbaf, t)) {
             return Err(m.into());
         }
@@ -2440,13 +3379,13 @@ pub mod admin {
             Some(t) => (t, Some(lba_format_target(&ns, t)?)),
             None => (id.lbaf, None),
         };
-        let fmt = format_block(fmt_lbaf)?;
         let how = match new_bytes {
             Some(b) => format!("LBA format {} -> {} (data size {} -> {} bytes)", id.lbaf, fmt_lbaf, 1u32 << ns[128 + 4 * usize::from(id.lbaf) + 2], b),
             None => format!("LBA format {} (unchanged)", id.lbaf),
         };
         let mut rec = PurgeRecord {
-            method: format!("NVMe Format NVM, user data erase (SES 1), namespace 1, {how}, through the Vendor-P security-protocol tunnel (Linux: NVMe Security Send/Receive, NVME_IOCTL_ADMIN_CMD)"),
+            method: format!("{}: {}, namespace 1, {how}, {}", choice.label(), choice.command(), route.sent_as()),
+            experimental: if new_bytes.is_some() { Some(EXPERIMENTAL.into()) } else { choice.experimental(Some(route), &id.firmware).map(Into::into) },
             identify_serial: id.serial.clone(),
             model: id.model.clone(),
             firmware: id.firmware.clone(),
@@ -2455,24 +3394,49 @@ pub mod admin {
             sector_bytes_after: new_bytes.unwrap_or(0),
             ..Default::default()
         };
-        tunnel_round(a, "check", &check_block(), false, 2_000, &mut rec.completions)?;
-        let info = tunnel_round(a, "info", &info_block(), true, 30_000, &mut rec.completions)?;
-        check_info_page(&info, &id.firmware)?;
-        if let Err(e) = tunnel_round(a, "check", &check_block(), false, 2_000, &mut rec.completions) {
-            return Err(PurgeError { msg: format!("The check round before the Format failed: {e}. No Format was sent."), format_sent: false, sanitize: false });
-        }
+        let vendor_block = if route == FormatRoute::Vendor {
+            let block = format_block(fmt_lbaf)?;
+            tunnel_round(a, "check", &check_block(), false, 2_000, &mut rec.completions)?;
+            let info = tunnel_round(a, "info", &info_block(), true, 30_000, &mut rec.completions)?;
+            check_info_page(&info, &id.firmware)?;
+            if let Err(e) = tunnel_round(a, "check", &check_block(), false, 2_000, &mut rec.completions) {
+                return Err(PurgeError { msg: format!("The check round before the secure erase failed: {e}. No erase was sent."), format_sent: false, sanitize: false });
+            }
+            Some(block)
+        } else {
+            None
+        };
         // The in-send gate: the hold's identity and holder checks, run again after the rounds above and before the Format.
         if let Err(why) = send_gate() {
-            return Err(PurgeError { msg: format!("{why} No Format was sent."), format_sent: false, sanitize: false });
+            return Err(PurgeError { msg: format!("{why} No erase was sent."), format_sent: false, sanitize: false });
         }
         let t0 = Instant::now();
         // From here on a Format may have reached the drive.
-        if let Err(e) = tunnel_round(a, "format", &fmt, false, 600_000, &mut rec.completions) {
+        let done = match &vendor_block {
+            Some(block) => tunnel_round(a, "erase", block, false, 600_000, &mut rec.completions).map(|_| ()),
+            None => {
+                let r = a.run(&format_nvm_cmd(fmt_lbaf, crypto));
+                let status = match &r {
+                    Ok(_) => Some(0),
+                    Err(f) => f.status,
+                };
+                rec.completions.push(status.map_or("command 80h: no status came back".into(), |s| format!("command 80h: status {s:x}h")));
+                match r {
+                    Ok(_) => Ok(()),
+                    // Invalid opcode, invalid field, operation denied, invalid format: the drive did not start.
+                    Err(f) if f.status.is_some_and(|s| matches!(s & 0x7ff, 0x001 | 0x002 | 0x015 | 0x10a)) => {
+                        return Err(PurgeError { msg: format!("The drive refused the erase and did not start it ({}).", f.msg), format_sent: false, sanitize: false });
+                    }
+                    Err(f) => Err(f.msg),
+                }
+            }
+        };
+        if let Err(e) = done {
             // The drive may or may not have changed: its state is re-read and reported; the namespace stays held.
             let state = match (identify(a, 0, 1), identify(a, 1, 0)) {
                 (Ok(ns2), Ok(c2)) => {
                     if decode_ident(&c2, &ns2).map(|i| i.serial) != Some(id.serial.clone()) {
-                        "the Identify serial read now does not match the drive that was formatted".to_string()
+                        "the Identify serial read now does not match the drive that was erased".to_string()
                     } else {
                         match readback_outcome(&ns2, id.lbaf, Some(fmt_lbaf)) {
                             Ok((l, b)) => format!("Identify reports LBA format {l} ({b}-byte sectors)"),
@@ -2482,10 +3446,10 @@ pub mod admin {
                 }
                 (Err(r), _) | (_, Err(r)) => format!("Identify could not be read: {r}"),
             };
-            return Err(PurgeError { msg: format!("The Format round failed: {e}. A Format may have been sent: drive state unknown, not verified ({state})."), format_sent: true, sanitize: false });
+            return Err(PurgeError { msg: format!("The secure erase step failed: {e}. A secure erase may have been sent: drive state unknown, not verified ({state})."), format_sent: true, sanitize: false });
         }
         rec.seconds = t0.elapsed().as_secs_f64();
-        let sent_err = |m: String| PurgeError { msg: format!("A Format may have been sent, and {m} Drive state unknown, not verified."), format_sent: true, sanitize: false };
+        let sent_err = |m: String| PurgeError { msg: format!("A secure erase may have been sent, and {m} Drive state unknown, not verified."), format_sent: true, sanitize: false };
         let ns_after = identify(a, 0, 1).map_err(|e| sent_err(format!("Identify Namespace could not be read back ({e}).")))?;
         let ctrl_after = identify(a, 1, 0).map_err(|e| sent_err(format!("Identify Controller could not be read back ({e}).")))?;
         if decode_ident(&ctrl_after, &ns_after).map(|i| i.serial) != Some(id.serial.clone()) {
@@ -2498,71 +3462,82 @@ pub mod admin {
         Ok(rec)
     }
 
-    /// The Sanitize purge over the admin transport (the Windows `sanitize_user_data` checks and wait loop).
-    pub fn sanitize_user_data(a: &mut dyn Admin, expect: Option<&str>) -> Result<PurgeRecord, PurgeError> {
+    /// NVMe Sanitize over the admin transport: the Windows `sanitize_user_data` checks in the same order, and the same judge. `arm`
+    /// writes one block when an older Sanitize would hide this one; it gets the block size. `send_gate` is the hold's own check.
+    pub fn sanitize_user_data(a: &mut dyn Admin, expect: Option<&str>, action: SanitizeAction, send_gate: &crate::bench::format_hold::SendGate<'_>, arm: &mut dyn FnMut(u32) -> Result<(), String>, clock: &mut dyn FnMut() -> Box<dyn sanitize::Clock>) -> Result<PurgeRecord, PurgeError> {
+        use sanitize::{End, Limits, Poll, SendResult};
         let ctrl = identify(a, 1, 0)?;
         let ns = identify(a, 0, 1)?;
         let id = decode_ident(&ctrl, &ns).ok_or("Identify pages too short")?;
         let before = sanitize_log(a);
-        sanitize_gate_admin(&id, sanicap(&ctrl), before.as_ref(), expect)?;
-        let before = before.expect("gate checked the log");
-        let limit = sanitize_time_limit_secs(&before);
+        sanitize_gate_admin(&id, sanicap(&ctrl), action, before.as_ref(), expect)?;
+        let mut armed = before.expect("gate checked the log");
         let mut rec = PurgeRecord {
-            method: format!("NVMe Sanitize, block erase (SANACT 2), whole NVM subsystem, through NVME_IOCTL_ADMIN_CMD (untested route: first use on this drive), LBA format {} (unchanged)", id.lbaf),
+            method: format!("{}: {}, {}, whole drive, LBA format {} (unchanged)", action.label(), action.command(), SanitizeAction::sent_as(), id.lbaf),
             identify_serial: id.serial.clone(),
             model: id.model.clone(),
             firmware: id.firmware.clone(),
             lba_format: id.lbaf,
+            estimate_s: action.estimate(&armed),
+            experimental: EraseChoice::from(action).experimental(None, &id.firmware).map(Into::into),
             ..Default::default()
         };
-        let t0 = Instant::now();
-        let sent = a.run(&cmd_from_sqe(&sanitize_sqe(), SANITIZE_TIMEOUT_MS));
-        // A completion with status 0 is Success; an error status or a failed ioctl is not known from the reply alone, so the
-        // log decides (no "Refused" outcome exists on Linux: nothing is refused before the ioctl).
-        let form = if sent.is_ok() { ProtocolForm::Success } else { ProtocolForm::Transport };
-        let detail = match &sent {
-            Ok(_) => String::new(),
-            Err(f) => format!(", {}", f.msg),
-        };
-        let status = match &sent {
-            Err(Fail { status: Some(s), .. }) => format!("{s:#x}"),
-            _ => "none".into(),
-        };
-        rec.completions.push(format!("sanitize: admin {}, status {status}, {form:?}{detail}", if sent.is_ok() { "ok" } else { "failed" }));
-        let started = |r: &SanitizeReading| r.sos == 2 || ((r.scdw10 & 7) == 2 && (r.sos != before.sos || r.scdw10 != before.scdw10 || r.gde != before.gde)) || (r.gde && !before.gde);
-        std::thread::sleep(Duration::from_secs(1));
-        let first = sanitize_log(a);
-        if let Some(r) = first {
-            rec.completions.push(format!("log after 1 s: SOS {} SPROG {} GDE {} SCDW10 {:08x}", r.sos, r.sprog, r.gde, r.scdw10));
-        }
-        let res: Result<(), String> = match (form, first) {
-            (_, None) => Err("the Sanitize log could not be read after the command; the drive's state is unknown. Leave the drive alone and check it before any write.".into()),
-            (_, Some(r)) if !started(&r) && form != ProtocolForm::Success => Err(format!("Sanitize outcome unknown ({form:?}) and the log does not show it starting; the drive's state is unknown.")),
-            (_, Some(mut r)) => loop {
-                match r.sos {
-                    2 => {}
-                    1 | 4 if started(&r) => break Ok(()),
-                    3 => break Err("the drive reports the sanitize failed (SOS 3). Data may be partly erased; the drive needs a new sanitize before use.".into()),
-                    s => break Err(format!("the Sanitize log shows status {s} and no sign this sanitize started (command result {form:?}); the drive's state is unknown. A success code alone is not proof.")),
-                }
-                if t0.elapsed().as_secs() > limit {
-                    break Err(format!("the sanitize is still running after {limit} s; leave the drive powered and wait for it to finish."));
-                }
-                std::thread::sleep(Duration::from_secs(5));
-                match sanitize_log(a) {
-                    Some(n) => r = n,
-                    None => break Err("the Sanitize log stopped answering while the sanitize ran; the drive's state is unknown.".into()),
-                }
-            },
-        };
-        rec.seconds = t0.elapsed().as_secs_f64();
-        if res.is_ok() {
-            if let Some(r) = sanitize_log(a) {
-                rec.completions.push(format!("log at the end: SOS {} GDE {} SCDW10 {:08x}", r.sos, r.gde, r.scdw10));
+        let check = || send_gate().map_err(|why| PurgeError { msg: format!("{why} No Sanitize was sent."), format_sent: false, sanitize: true });
+        if sanitize::needs_arming(&armed, action) {
+            let (_, bytes) = readback_outcome(&ns, id.lbaf, None)?;
+            let at = 128 + 4 * usize::from(id.lbaf);
+            if ns[at] != 0 || ns[at + 1] != 0 {
+                return Err("Refused: the drive was erased this way before and nothing was written since, so a new erase could not be proven, and MapIO does not write to an LBA format with metadata. No Sanitize was sent. Write to the drive first, or choose the other erase.".into());
             }
+            check()?;
+            arm(bytes).map_err(|e| format!("The block that makes this erase provable could not be written ({e}). No Sanitize was sent."))?;
+            armed = sanitize_log(a).ok_or("Unsafe: the Sanitize Status log could not be read after a write; no Sanitize was sent.")?;
+            if armed.sos == 2 || armed.gde {
+                return Err("Refused: the drive was erased this way before and its Sanitize Status log does not change after a write, so a new erase could not be proven. No Sanitize was sent. Write to the drive first, or choose the other erase.".into());
+            }
+            rec.completions.push("the drive was still blank from an earlier Sanitize: one 4 KiB block was written first, so the log can show this one".into());
         }
-        res.map_err(|msg| PurgeError { msg, format_sent: true, sanitize: true })?;
-        Ok(rec)
+        let limits = Limits::of(action, &armed);
+        rec.completions.push(format!("log before: SOS {} SPROG {} GDE {} SCDW10 {:08x}", armed.sos, armed.sprog, armed.gde, armed.scdw10));
+        // The last look: nobody else on the disk, still the same drive, no other Sanitize.
+        check()?;
+        let ctrl = identify(a, 1, 0)?;
+        let now = decode_ident(&ctrl, &identify(a, 0, 1)?).ok_or("Identify pages too short")?;
+        gate_serial(&now, Some(&id.serial))?;
+        let last = sanitize_log(a).ok_or("The Sanitize Status log could not be read right before the send. No Sanitize was sent.")?;
+        gate_device(&now, sanicap(&ctrl), action, Some(&last)).map_err(|e| format!("{e} No Sanitize was sent."))?;
+        if last.sos != armed.sos || last.scdw10 != armed.scdw10 || (last.gde && !armed.gde) {
+            return Err("Refused: another Sanitize ran or is running on this drive since it was checked. No Sanitize was sent.".into());
+        }
+        armed = last;
+
+        let mut clock = clock();
+        let t0 = clock.now();
+        let sent = match a.run(&cmd_from_sqe(&sanitize_sqe(action), SANITIZE_TIMEOUT_MS)) {
+            Ok(_) => SendResult::nvme(Some(0), ""),
+            Err(f) => SendResult::nvme(f.status, &f.msg),
+        };
+        rec.completions.push(sent.text.clone());
+        let mut said = None::<String>;
+        let end = {
+            let mut src = Poll::new(sent, clock.as_mut(), || sanitize_log(a));
+            sanitize::monitor(&mut src, action, &armed, limits, &mut |p| {
+                let text = sanitize::progress_text(action, p, &limits);
+                if said.as_ref() != Some(&text) {
+                    crate::bench::run_status::say(&text);
+                    said = Some(text);
+                }
+            })
+        };
+        rec.seconds = clock.now() - t0;
+        match end {
+            End::Completed(r) => {
+                rec.completions.push(format!("log at the end: SOS {} GDE {} SCDW10 {:08x}", r.sos, r.gde, r.scdw10));
+                Ok(rec)
+            }
+            End::Refused(msg) => Err(PurgeError { msg, format_sent: false, sanitize: true }),
+            End::Failed(msg) => Err(PurgeError { msg, format_sent: true, sanitize: true }),
+        }
     }
 
     /// Rescan and Identify again (the Windows `rescan_and_verify`). The serial is checked before the rescan and nothing is sent
@@ -2599,6 +3574,50 @@ pub(crate) mod linux_dev {
         static SENDING: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     }
 
+    // The namespace descriptor the run holds, for the one write that goes out under the hold.
+    thread_local! {
+        static HELD: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Runs `f` with the held namespace's descriptor at hand. The caller keeps the descriptor open for the whole call.
+    pub(crate) fn with_held_fd<T>(fd: Option<i32>, f: impl FnOnce() -> T) -> T {
+        struct Reset(Option<i32>);
+        impl Drop for Reset {
+            fn drop(&mut self) { HELD.set(self.0); }
+        }
+        let _reset = Reset(HELD.replace(fd));
+        f()
+    }
+
+    /// Writes one 4 KiB block at 1 MiB and flushes it, so the drive clears Global Data Erased. It goes out as NVMe commands on the
+    /// held descriptor: a second open for writing would wake udev on close, and its look at the disk would fail the next check.
+    fn write_arming_block(block_bytes: u32) -> Result<(), String> {
+        let fd = HELD.get().ok_or("the run's hold on the namespace is not at hand")?;
+        let block = [0x4d_u8; 4096];
+        for (mut c, what) in admin::arming_commands(block_bytes, block.as_ptr() as u64, block.len() as u32)?.into_iter().zip(["NVMe Write", "NVMe Flush"]) {
+            // SAFETY: `c` is a live nvme_passthru_cmd; its data pointer addresses `block`, alive for the whole call and only read by
+            // the Write, and is null for the Flush. `fd` is the namespace descriptor the caller of `with_held_fd` keeps open.
+            let r = unsafe { libc::ioctl(fd, admin::NVME_IOCTL_IO_CMD as _, &mut c as *mut NvmeAdminCmd) };
+            if r < 0 {
+                return Err(format!("{what} failed: {}", std::io::Error::last_os_error()));
+            }
+            if r > 0 {
+                return Err(format!("{what}: NVMe status {r:#x}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Sanitize is offered on a local PCIe drive only: over a network it would reach a drive in another machine.
+    fn local_drive(ctrl: &str) -> Result<(), String> {
+        let name = ctrl.trim_start_matches("/dev/");
+        match std::fs::read_to_string(format!("/sys/class/nvme/{name}/transport")) {
+            Ok(t) if t.trim() == "pcie" => Ok(()),
+            Ok(t) => Err(format!("Refused: this drive is attached over {}, not PCIe.", t.trim())),
+            Err(e) => Err(format!("Refused: how this drive is attached could not be read ({e}).")),
+        }
+    }
+
     pub(crate) fn sending_fd() -> Option<i32> {
         SENDING.get()
     }
@@ -2622,6 +3641,7 @@ pub(crate) mod linux_dev {
     /// The controller character device (`/dev/nvmeN`): every admin command is sent here.
     pub struct Ctrl {
         file: File,
+        path: String,
     }
 
     impl Admin for Ctrl {
@@ -2648,7 +3668,7 @@ pub(crate) mod linux_dev {
             .read(true)
             .write(write)
             .open(path)
-            .map(|file| Ctrl { file })
+            .map(|file| Ctrl { file, path: path.to_string() })
             .map_err(|e| format!("Could not open {path}: {e}"))
     }
 
@@ -2670,14 +3690,16 @@ pub(crate) mod linux_dev {
         target_in(std::path::Path::new("/sys/block"), disk_number)
     }
 
-    /// `target` over a sysfs block directory: the disk list from `linux_disk_ids`, then the controller from the namespace's link.
+    /// `target` over a sysfs block directory. `disk_number` is the N of `nvmeNn1`, the number every other part of a Linux run uses;
+    /// the controller comes from the namespace's link.
     pub(crate) fn target_in(sys_block: &std::path::Path, disk_number: u32) -> Result<(String, String), String> {
         let listed = crate::probe::serial_guard::linux_disk_ids(sys_block)?;
-        let name = listed
-            .into_iter()
-            .find(|(_, d)| d.disk_number == disk_number)
-            .map(|(n, _)| n)
-            .ok_or_else(|| format!("Refused: PhysicalDrive{disk_number} is not in /sys/block; nothing was sent."))?;
+        let instance = format!("nvme{disk_number}");
+        let mut names = listed.into_iter().map(|(n, _)| n).filter(|n| admin::split_namespace_name(n).is_some_and(|(c, _)| c == instance));
+        let name = names.next().ok_or_else(|| format!("Refused: {instance} has no namespace in /sys/block; nothing was sent."))?;
+        if let Some(other) = names.next() {
+            return Err(format!("Refused: {instance} has more than one namespace ({name}, {other}); nothing was sent."));
+        }
         let (controller, nsid) = admin::controller_of_namespace(sys_block, &name)?;
         if nsid != 1 {
             return Err(format!("Refused: {name} is namespace {nsid}; the purge formats namespace 1 only; nothing was sent."));
@@ -2722,9 +3744,9 @@ pub(crate) mod linux_dev {
         admin::vwc_set(&mut open_ctrl(&ctrl, true)?, on)
     }
 
-    pub fn health(disk_number: u32) -> Option<HealthLog> {
-        let (_, ctrl) = target(disk_number).ok()?;
-        admin::health_log(&mut open_ctrl(&ctrl, false).ok()?)
+    pub fn health_read(disk_number: u32) -> Result<HealthLog, String> {
+        let (_, ctrl) = target(disk_number)?;
+        admin::health_log(&mut open_ctrl(&ctrl, false)?).ok_or_else(|| "the health log (02h) was not read".into())
     }
 
     pub fn identify_state(disk_number: u32) -> Result<(String, u8, u32), String> {
@@ -2732,20 +3754,43 @@ pub(crate) mod linux_dev {
         admin::identify_state(&mut open_ctrl(&ctrl, false)?)
     }
 
-    pub fn sanitize_completed(disk_number: u32) -> Result<(), String> {
-        let (_, ctrl) = target(disk_number)?;
-        admin::sanitize_completed(&mut open_ctrl(&ctrl, false)?)
-    }
 
     #[allow(clippy::type_complexity)] // the nested type is the stored shape; an alias would only move it
-    pub fn sanitize_preflight(disk_number: u32, expect: Option<&str>, read_log: bool) -> Result<(u32, Option<SanitizeReading>, Result<(), String>), String> {
+    pub fn sanitize_preflight(disk_number: u32, expect: Option<&str>, action: SanitizeAction, read_log: bool) -> Result<(u32, Option<SanitizeReading>, Result<(), String>), String> {
         let (_, ctrl) = target(disk_number)?;
-        admin::sanitize_preflight(&mut open_ctrl(&ctrl, false)?, expect, read_log)
+        let (cap, log, verdict) = admin::sanitize_preflight(&mut open_ctrl(&ctrl, false)?, expect, action, read_log)?;
+        Ok((cap, log, verdict.and_then(|()| local_drive(&ctrl))))
     }
 
-    pub fn plan_purge(disk_number: u32, expect: Option<&str>, target_lbaf: Option<u8>) -> Result<Plan, PurgeError> {
+    pub fn erase_options(disk_number: u32) -> Result<EraseOptions, String> {
         let (_, ctrl) = target(disk_number)?;
-        admin::plan_purge(&mut open_ctrl(&ctrl, false)?, expect, target_lbaf)
+        let mut o = admin::erase_options(&mut open_ctrl(&ctrl, false)?)?;
+        if let Err(why) = local_drive(&ctrl) {
+            o.options.clear();
+            o.not_offered = vec![why.trim_start_matches("Refused: ").to_string()];
+        }
+        Ok(o)
+    }
+
+    /// Reads log 81h of the drive behind `ctrl` (`/dev/nvmeN`) after a Sanitize and judges it (`sanitize::after_hold`).
+    pub fn sanitize_after_hold_at(ctrl: &str, armed: Option<&sanitize::Armed>) -> Result<Option<String>, String> {
+        sanitize::after_hold(armed, admin::sanitize_log(&mut open_ctrl(ctrl, false)?).as_ref())
+    }
+
+    pub fn plan_purge(disk_number: u32, expect: Option<&str>, target_lbaf: Option<u8>, choice: EraseChoice) -> Result<Plan, PurgeError> {
+        let (_, ctrl) = target(disk_number)?;
+        local_drive(&ctrl)?;
+        admin::plan_purge(&mut open_ctrl(&ctrl, false)?, expect, target_lbaf, choice)
+    }
+
+    /// The Sanitize under the run's hold: the same binding as `format_user_data`. It acts on the whole controller; the gates allow
+    /// one namespace only, and that is the one held.
+    pub fn sanitize_user_data(disk_number: u32, expect: Option<&str>, action: SanitizeAction, run_holds_disk: bool, bound: Option<&str>, send_gate: &crate::bench::format_hold::SendGate<'_>) -> Result<PurgeRecord, PurgeError> {
+        on_bound(disk_number, run_holds_disk, bound, |ctrl| {
+            local_drive(&ctrl.path)?;
+            let fd = ctrl.file.as_raw_fd();
+            admin::sanitize_user_data(ctrl, expect, action, &|| check_with_controller(fd, send_gate), &mut write_arming_block, &mut || Box::new(sanitize::Wall::default()))
+        })
     }
 
     /// `run_holds_disk`: the caller's coordinator holds a namespace exclusively, and `bound` names it. The Format is an admin
@@ -2753,13 +3798,23 @@ pub(crate) mod linux_dev {
     /// exclusive openers off the namespace. The send is refused unless the disk number still resolves to the bound namespace,
     /// and the coordinator must have registered that namespace. A second O_EXCL open would be refused while the hold is up, so
     /// none is taken on this path. `send_gate` is the hold's pre-send check, run again right before the Format round.
-    pub fn format_user_data(disk_number: u32, expect: Option<&str>, target_lbaf: Option<u8>, run_holds_disk: bool, bound: Option<&str>, send_gate: &crate::bench::format_hold::SendGate<'_>) -> Result<PurgeRecord, PurgeError> {
-        // No hold-less send path: a Format without the run's namespace hold is refused before the disk is resolved.
-        if let Some(why) = crate::bench::format_hold::send_refusal(false, run_holds_disk) {
+    #[allow(clippy::too_many_arguments)] // the Windows entry's arguments, and the namespace that is held
+    pub fn format_user_data(disk_number: u32, expect: Option<&str>, target_lbaf: Option<u8>, crypto: bool, run_holds_disk: bool, bound: Option<&str>, send_gate: &crate::bench::format_hold::SendGate<'_>) -> Result<PurgeRecord, PurgeError> {
+        on_bound(disk_number, run_holds_disk, bound, |ctrl| {
+            let fd = ctrl.file.as_raw_fd();
+            admin::format_user_data(ctrl, expect, target_lbaf, crypto, &|| check_with_controller(fd, send_gate))
+        })
+    }
+
+    /// Runs `send` on the controller of the namespace the run holds, or refuses: no hold, no name for it, or a disk number that
+    /// now resolves to another namespace.
+    fn on_bound(disk_number: u32, run_holds_disk: bool, bound: Option<&str>, send: impl FnOnce(&mut Ctrl) -> Result<PurgeRecord, PurgeError>) -> Result<PurgeRecord, PurgeError> {
+        // No hold-less send path: an erase without the run's namespace hold is refused before the disk is resolved.
+        if let Some(why) = crate::bench::format_hold::send_refusal(run_holds_disk) {
             return Err(PurgeError::from(why));
         }
         let (name, _) = target(disk_number)?;
-        let bound = bound.ok_or_else(|| PurgeError::from("Refused: the run holds a namespace but names none, so the Format is not sent; nothing was sent."))?;
+        let bound = bound.ok_or_else(|| PurgeError::from("Refused: the run holds a namespace but names none; nothing was sent."))?;
         crate::bench::format_hold::send_on_bound(
             bound,
             &name,
@@ -2767,8 +3822,7 @@ pub(crate) mod linux_dev {
                 crate::bench::require_coordinator_hold(std::path::Path::new(&format!("/dev/{bound}")), false).map_err(|e| PurgeError::from(e.to_string()))?;
                 let (controller, _) = admin::controller_of_namespace(std::path::Path::new("/sys/block"), bound).map_err(PurgeError::from)?;
                 let mut ctrl = open_ctrl(&format!("/dev/{controller}"), true)?;
-                let fd = ctrl.file.as_raw_fd();
-                admin::format_user_data(&mut ctrl, expect, target_lbaf, &|| check_with_controller(fd, send_gate))
+                send(&mut ctrl)
             },
             PurgeError::from,
         )
@@ -2798,9 +3852,28 @@ mod admin_tests {
     use super::admin::*;
     use super::*;
 
+    /// A USB disk is `sdX`, and the reads here open only the controller of an `nvmeNn1`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn no_read_of_this_module_reaches_a_usb_disk() {
+        let sys = std::env::temp_dir().join(format!("made-up-usb-sys-{}", std::process::id()));
+        std::fs::create_dir_all(sys.join("sda/device")).unwrap();
+        // The NVMe disk beside it has a link to its controller, as sysfs has.
+        std::fs::create_dir_all(sys.join("nvme0n1")).unwrap();
+        std::fs::create_dir_all(sys.join("controllers/nvme0")).unwrap();
+        std::os::unix::fs::symlink(sys.join("controllers/nvme0"), sys.join("nvme0n1/device")).unwrap();
+        assert_eq!(super::linux_dev::target_in(&sys, 0), Ok(("nvme0n1".to_string(), "/dev/nvme0".to_string())));
+        // Every other number is refused, the one the disk list gives `sda` (1) included.
+        for number in 1..3 {
+            let why = super::linux_dev::target_in(&sys, number).expect_err("refused");
+            assert!(why.contains("has no namespace"), "{why}");
+        }
+        std::fs::remove_dir_all(&sys).unwrap();
+    }
+
     const SERIAL: &str = "S4X1NX0ZTEST00001";
 
-    /// A fake Vendor-P drive that answers the admin commands the core sends, and records every command.
+    /// A fake drive of the tested controller that answers the admin commands the core sends, and records every command.
     struct Dev {
         ctrl: Vec<u8>,
         ns: Vec<u8>,
@@ -2815,6 +3888,46 @@ mod admin_tests {
         /// The Identify Controller page the drive reports once a Format has reached it (a different serial, for example).
         ctrl_after_format: Option<Vec<u8>>,
         formatted: bool,
+        /// What the drive does with a Sanitize.
+        sanitize: OnSanitize,
+        /// The status of the standard erase command 80h; 0 is success.
+        format_status: u32,
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum OnSanitize {
+        /// Runs, and is done at the third look.
+        Completes,
+        /// Starts and never moves on.
+        Stalls,
+        /// Answers with success and does nothing.
+        Ignores,
+        /// Refuses with this status.
+        Refuses(u32),
+    }
+
+    /// A clock that jumps instead of waiting.
+    #[derive(Clone, Default)]
+    struct Jump(std::rc::Rc<std::cell::Cell<f64>>);
+    impl sanitize::Clock for Jump {
+        fn now(&self) -> f64 {
+            self.0.get()
+        }
+        fn sleep(&mut self, seconds: f64) {
+            self.0.set(self.0.get() + seconds);
+        }
+    }
+
+    fn erase(dev: &mut Dev, action: SanitizeAction, arm: &mut dyn FnMut(u32) -> Result<(), String>) -> (Result<PurgeRecord, PurgeError>, f64) {
+        let clock = Jump::default();
+        let r = sanitize_user_data(dev, Some(SERIAL), action, &no_send_gate, arm, &mut || Box::new(clock.clone()));
+        (r, clock.0.get())
+    }
+    fn no_arming(_: u32) -> Result<(), String> {
+        panic!("this erase needs no block written first")
+    }
+    fn sanitizes(dev: &Dev) -> Vec<u32> {
+        dev.sent.iter().filter(|c| c.opcode == 0x84).map(|c| c.cdw10).collect()
     }
 
     impl Dev {
@@ -2825,7 +3938,7 @@ mod admin_tests {
             ctrl[24..64].copy_from_slice(format!("{:<40}", "MODEL X").as_bytes());
             ctrl[64..72].copy_from_slice(b"EIFM31.2");
             ctrl[256..258].copy_from_slice(&3u16.to_le_bytes()); // OACS: Security Send/Receive and Format NVM
-            ctrl[328..332].copy_from_slice(&2u32.to_le_bytes()); // SANICAP: block erase
+            ctrl[328..332].copy_from_slice(&3u32.to_le_bytes()); // SANICAP: crypto and block erase
             ctrl[516..520].copy_from_slice(&1u32.to_le_bytes()); // NN
             let mut ns = vec![0u8; 4096];
             ns[25] = 1; // NLBAF: two formats listed (0-based)
@@ -2845,6 +3958,8 @@ mod admin_tests {
                 ignore_format: false,
                 ctrl_after_format: None,
                 formatted: false,
+                sanitize: OnSanitize::Completes,
+                format_status: 0,
             }
         }
         fn tunnel_sends(&self) -> Vec<&Cmd> {
@@ -2874,7 +3989,19 @@ mod admin_tests {
                 } else {
                     self.ns.clone()
                 }),
-                OPC_GET_LOG_PAGE => ok(if cmd.cdw10 & 0xff == 0x81 { self.log81.clone() } else { vec![0u8; 512] }),
+                OPC_GET_LOG_PAGE if cmd.cdw10 & 0xff == 0x81 => {
+                    let page = self.log81.clone();
+                    if page[2] & 7 == 2 && self.sanitize == OnSanitize::Completes {
+                        // Each look moves it on by half; the third shows the end, with Global Data Erased.
+                        let at = u16::from_le_bytes([page[0], page[1]]);
+                        self.log81[0..2].copy_from_slice(&at.saturating_add(0x8000).to_le_bytes());
+                        if at >= 0x8000 {
+                            self.log81[2..4].copy_from_slice(&0x101u16.to_le_bytes());
+                        }
+                    }
+                    ok(page)
+                }
+                OPC_GET_LOG_PAGE => ok(vec![0u8; 512]),
                 OPC_GET_FEATURES => Ok(Reply { result: u32::from(self.wc), data: Vec::new() }),
                 OPC_SET_FEATURES => {
                     self.wc = cmd.cdw11 & 1 == 1;
@@ -2896,15 +4023,35 @@ mod admin_tests {
                     0xc3 => ok(vec![self.completion; 16]),
                     _ => Err(Fail { status: Some(0x2), msg: "unexpected SPSP".into() }),
                 },
+                OPC_FORMAT_NVM if self.format_status != 0 => Err(Fail { status: Some(self.format_status), msg: format!("NVMe status {:#x}", self.format_status) }),
+                OPC_FORMAT_NVM => ok(Vec::new()),
                 0x84 => {
-                    // Sanitize accepted: the log shows it running, then completed.
-                    self.log81[2..4].copy_from_slice(&1u16.to_le_bytes());
-                    self.log81[4..8].copy_from_slice(&2u32.to_le_bytes());
+                    if let OnSanitize::Refuses(status) = self.sanitize {
+                        return Err(Fail { status: Some(status), msg: format!("NVMe status {status:#x}") });
+                    }
+                    if self.sanitize != OnSanitize::Ignores {
+                        self.log81[0..2].copy_from_slice(&0u16.to_le_bytes());
+                        self.log81[2..4].copy_from_slice(&2u16.to_le_bytes());
+                        self.log81[4..8].copy_from_slice(&cmd.cdw10.to_le_bytes());
+                    }
                     ok(Vec::new())
                 }
                 _ => Err(Fail { status: Some(0x1), msg: "unexpected opcode".into() }),
             }
         }
+    }
+
+    /// An invented drive with no Sanitize and no crypto erase, so there is no Sanitize log to ask for.
+    #[test]
+    fn a_drive_without_sanitize_is_offered_one_erase_and_not_asked_for_the_log() {
+        let mut d = Dev::new();
+        d.ctrl = include_bytes!("../drive-routes/fixtures/invented-no-sanitize-identify.bin").to_vec();
+        d.ns = include_bytes!("../drive-routes/fixtures/invented-no-sanitize-namespace.bin").to_vec();
+        let offer = admin::erase_options(&mut d).unwrap();
+        assert_eq!((offer.model.as_str(), offer.firmware.as_str()), ("Example NVMe SSD without Sanitize", "TEST0001"));
+        assert_eq!(offer.options.iter().map(|o| o.id).collect::<Vec<_>>(), [EraseChoice::Format]);
+        assert_eq!(offer.not_offered.len(), 3, "{:?}", offer.not_offered);
+        assert!(d.sent.iter().all(|c| c.opcode == OPC_IDENTIFY), "only Identify is sent");
     }
 
     #[test]
@@ -2945,7 +4092,7 @@ mod admin_tests {
 
     #[test]
     fn the_sanitize_entry_becomes_the_admin_command_fields() {
-        let cmd = cmd_from_sqe(&sanitize_sqe(), SANITIZE_TIMEOUT_MS);
+        let cmd = cmd_from_sqe(&sanitize_sqe(SanitizeAction::Block), SANITIZE_TIMEOUT_MS);
         assert_eq!((cmd.opcode, cmd.nsid, cmd.cdw10, cmd.cdw11), (0x84, 0, 2, 0), "Sanitize block erase, SANACT 2");
     }
 
@@ -2962,40 +4109,42 @@ mod admin_tests {
     #[test]
     fn a_full_format_runs_the_tunnel_sequence_and_reads_back_the_new_format() {
         let mut dev = Dev::new();
-        let rec = format_user_data(&mut dev, Some(SERIAL), Some(1), &no_send_gate).expect("the happy path formats");
+        let rec = format_user_data(&mut dev, Some(SERIAL), Some(1), false, &no_send_gate).expect("the happy path formats");
         assert_eq!((rec.lba_format, rec.lba_format_before, rec.sector_bytes_after), (1, Some(0), 4096));
         assert_eq!(rec.completions.len(), 4, "check, info, check, format");
         // The command blocks (SPSP C0h) in order: check D0h, info D2h, check D0h, Format D0h.
         let blocks: Vec<u8> = dev.tunnel_sends().iter().filter(|c| c.cdw10 == 0xFE00_C000).map(|c| c.out[0]).collect();
         assert_eq!(blocks, vec![0xd0, 0xd2, 0xd0, 0xd0]);
-        assert!(dev.index_of_format_send().is_some(), "the Format block was sent");
+        assert!(dev.index_of_format_send().is_some(), "the secure erase block was sent");
         let last_block = dev.tunnel_sends().into_iter().rfind(|c| c.cdw10 == 0xFE00_C000).unwrap().out.clone();
-        assert_eq!(last_block, format_block(1).unwrap().to_vec(), "the Format block is the last command block sent");
+        assert_eq!(last_block, format_block(1).unwrap().to_vec(), "the secure erase block is the last command block sent");
     }
 
     #[test]
     fn a_serial_the_identify_read_does_not_match_refuses_before_any_tunnel_send() {
         let mut dev = Dev::new();
-        let err = format_user_data(&mut dev, Some("OTHER-SERIAL"), None, &no_send_gate).unwrap_err();
+        let err = format_user_data(&mut dev, Some("OTHER-SERIAL"), None, false, &no_send_gate).unwrap_err();
         assert!(err.msg.starts_with("Refused:"), "{}", err.msg);
         assert!(!err.format_sent);
         assert!(dev.tunnel_sends().is_empty(), "nothing was sent to the tunnel");
     }
 
     #[test]
-    fn an_untested_firmware_refuses_before_any_tunnel_send() {
+    fn an_untested_firmware_never_gets_the_vendor_route() {
         let mut dev = Dev::new();
         dev.ctrl[64..72].copy_from_slice(b"EIFM99.9");
-        let err = format_user_data(&mut dev, Some(SERIAL), None, &no_send_gate).unwrap_err();
-        assert!(err.msg.contains("has not been tested"), "{}", err.msg);
-        assert!(dev.tunnel_sends().is_empty());
+        let rec = format_user_data(&mut dev, Some(SERIAL), None, false, &no_send_gate).unwrap();
+        assert!(dev.tunnel_sends().is_empty() && rec.completions == ["command 80h: status 0h"], "{:?}", rec.completions);
+        // a sector-size change has the vendor route only
+        let err = format_user_data(&mut dev, Some(SERIAL), Some(1), false, &no_send_gate).unwrap_err();
+        assert!(err.msg.contains("has not been tested") && dev.tunnel_sends().is_empty(), "{}", err.msg);
     }
 
     #[test]
     fn a_failed_check_round_sends_no_format() {
         let mut dev = Dev::new();
         dev.fail_at = Some(2); // the first Security Send (the first check block)
-        let err = format_user_data(&mut dev, Some(SERIAL), None, &no_send_gate).unwrap_err();
+        let err = format_user_data(&mut dev, Some(SERIAL), None, false, &no_send_gate).unwrap_err();
         assert!(!err.format_sent, "{}", err.msg);
         assert!(err.msg.starts_with("check:"), "the first check round is reported as it is on Windows: {}", err.msg);
         assert!(!dev.sent_format());
@@ -3006,17 +4155,17 @@ mod admin_tests {
         let mut dev = Dev::new();
         // Let the whole sequence run until the Format block, then fail that one send.
         let mut probe = Dev::new();
-        format_user_data(&mut probe, Some(SERIAL), Some(1), &no_send_gate).unwrap();
+        format_user_data(&mut probe, Some(SERIAL), Some(1), false, &no_send_gate).unwrap();
         dev.fail_at = probe.index_of_format_send();
-        let err = format_user_data(&mut dev, Some(SERIAL), Some(1), &no_send_gate).unwrap_err();
+        let err = format_user_data(&mut dev, Some(SERIAL), Some(1), false, &no_send_gate).unwrap_err();
         assert!(err.format_sent && !err.sanitize, "{}", err.msg);
-        assert!(err.msg.contains("A Format may have been sent"), "{}", err.msg);
+        assert!(err.msg.contains("A secure erase may have been sent"), "{}", err.msg);
     }
 
     #[test]
     fn a_target_format_the_namespace_does_not_list_is_refused_before_any_send() {
         let mut dev = Dev::new();
-        let err = format_user_data(&mut dev, Some(SERIAL), Some(2), &no_send_gate).unwrap_err();
+        let err = format_user_data(&mut dev, Some(SERIAL), Some(2), false, &no_send_gate).unwrap_err();
         assert!(err.msg.starts_with("Refused:"), "{}", err.msg);
         assert!(dev.sent.is_empty(), "no admin command at all");
     }
@@ -3029,11 +4178,11 @@ mod admin_tests {
             calls.set(calls.get() + 1);
             Err::<(), String>("Refused: a holder appeared on the disk.".into())
         };
-        let err = format_user_data(&mut dev, Some(SERIAL), Some(1), &refuse).unwrap_err();
-        assert!(!err.format_sent, "a refusal at the send gate is before the Format");
-        assert_eq!(err.msg, "Refused: a holder appeared on the disk. No Format was sent.");
-        assert_eq!(calls.get(), 1, "the gate runs once, right before the Format round");
-        assert!(!dev.sent_format(), "no Format block reached the drive");
+        let err = format_user_data(&mut dev, Some(SERIAL), Some(1), false, &refuse).unwrap_err();
+        assert!(!err.format_sent, "a refusal at the send gate is before the secure erase");
+        assert_eq!(err.msg, "Refused: a holder appeared on the disk. No erase was sent.");
+        assert_eq!(calls.get(), 1, "the gate runs once, right before the secure erase step");
+        assert!(!dev.sent_format(), "no secure erase block reached the drive");
         // Command blocks (SPSP C0h) sent before the gate: the check, info and second check.
         let blocks = dev.sent.iter().filter(|c| c.opcode == OPC_SECURITY_SEND && c.cdw10 == 0xFE00_C000).count();
         assert_eq!(blocks, 3, "the check, info and second check rounds ran before the gate");
@@ -3043,24 +4192,24 @@ mod admin_tests {
     fn every_error_after_the_format_round_carries_format_sent() {
         // A run that sends the whole sequence gives the index of the Format block and the commands after it.
         let mut probe = Dev::new();
-        format_user_data(&mut probe, Some(SERIAL), Some(1), &no_send_gate).unwrap();
-        let format_at = probe.index_of_format_send().expect("the Format block is sent");
+        format_user_data(&mut probe, Some(SERIAL), Some(1), false, &no_send_gate).unwrap();
+        let format_at = probe.index_of_format_send().expect("the secure erase block is sent");
         for k in format_at..probe.sent.len() {
             let mut dev = Dev::new();
             dev.fail_at = Some(k);
-            let err = format_user_data(&mut dev, Some(SERIAL), Some(1), &no_send_gate).unwrap_err();
-            assert!(err.format_sent, "command {k} from the Format on failed, so the error must say a Format may have been sent: {}", err.msg);
+            let err = format_user_data(&mut dev, Some(SERIAL), Some(1), false, &no_send_gate).unwrap_err();
+            assert!(err.format_sent, "command {k} from the secure erase on failed, so the error must say a secure erase may have been sent: {}", err.msg);
         }
         let mut no_change = Dev::new();
         no_change.ignore_format = true;
-        let err = format_user_data(&mut no_change, Some(SERIAL), Some(1), &no_send_gate).unwrap_err();
-        assert!(err.format_sent && err.msg.contains("that was asked"), "the LBA readback after the Format: {}", err.msg);
+        let err = format_user_data(&mut no_change, Some(SERIAL), Some(1), false, &no_send_gate).unwrap_err();
+        assert!(err.format_sent && err.msg.contains("that was asked"), "the LBA readback after the secure erase: {}", err.msg);
         let mut other_serial = Dev::new();
         let mut other = Dev::new().ctrl;
         other[4..24].copy_from_slice(format!("{:<20}", "OTHER-SERIAL").as_bytes());
         other_serial.ctrl_after_format = Some(other);
-        let err = format_user_data(&mut other_serial, Some(SERIAL), Some(1), &no_send_gate).unwrap_err();
-        assert!(err.format_sent && err.msg.contains("does not match"), "the serial readback after the Format: {}", err.msg);
+        let err = format_user_data(&mut other_serial, Some(SERIAL), Some(1), false, &no_send_gate).unwrap_err();
+        assert!(err.format_sent && err.msg.contains("does not match"), "the serial readback after the secure erase: {}", err.msg);
     }
 
     #[test]
@@ -3073,30 +4222,135 @@ mod admin_tests {
     }
 
     #[test]
-    fn sanitize_sends_one_admin_command_when_the_gate_passes() {
-        let mut dev = Dev::new();
-        let rec = sanitize_user_data(&mut dev, Some(SERIAL)).expect("the gate passes and the log shows completion");
-        assert_eq!(rec.lba_format, 0);
-        assert_eq!(dev.sent.iter().filter(|c| c.opcode == 0x84).count(), 1, "exactly one Sanitize");
-        assert!(rec.completions[0].starts_with("sanitize: admin ok"), "{:?}", rec.completions);
+    fn sanitize_sends_one_admin_command_and_waits_for_the_log() {
+        for (action, sanact) in [(SanitizeAction::Block, 2), (SanitizeAction::Crypto, 4)] {
+            let mut dev = Dev::new();
+            let (r, waited) = erase(&mut dev, action, &mut no_arming);
+            let rec = r.expect("the log shows this erase completed");
+            assert_eq!(sanitizes(&dev), [sanact], "exactly one Sanitize");
+            assert!(waited > 0.0 && rec.seconds == waited, "{waited}");
+            assert!(rec.method.starts_with(action.label()), "{}", rec.method);
+            assert!(rec.completions.iter().any(|l| l.starts_with("log at the end: SOS 1 GDE true")), "{:?}", rec.completions);
+        }
     }
 
     #[test]
-    fn sanitize_refuses_without_block_erase_before_any_send() {
-        let mut dev = Dev::new();
-        dev.ctrl[328..332].copy_from_slice(&0u32.to_le_bytes());
-        let err = sanitize_user_data(&mut dev, Some(SERIAL)).unwrap_err();
-        assert!(err.msg.starts_with("Refused:"), "{}", err.msg);
-        assert!(dev.sent.iter().all(|c| c.opcode != 0x84));
+    fn sanitize_that_stands_still_or_never_shows_is_not_a_finished_erase() {
+        let mut dev = Dev { sanitize: OnSanitize::Stalls, ..Dev::new() };
+        dev.log81[12..16].copy_from_slice(&10u32.to_le_bytes());
+        let (r, waited) = erase(&mut dev, SanitizeAction::Block, &mut no_arming);
+        let e = r.unwrap_err();
+        assert!(e.format_sent && e.sanitize && e.msg.contains("stuck"), "{}", e.msg);
+        assert!((300.0..400.0).contains(&waited), "{waited}");
+        let mut dev = Dev { sanitize: OnSanitize::Ignores, ..Dev::new() };
+        let e = erase(&mut dev, SanitizeAction::Block, &mut no_arming).0.unwrap_err();
+        assert!(e.format_sent && e.msg.contains("not proof"), "{}", e.msg);
+        // a clear refusal with an unchanged log sent nothing; any other error leaves it open
+        let mut dev = Dev { sanitize: OnSanitize::Refuses(0x4001), ..Dev::new() };
+        let e = erase(&mut dev, SanitizeAction::Block, &mut no_arming).0.unwrap_err();
+        assert!(!e.format_sent && e.msg.starts_with("Refused:"), "{}", e.msg);
+        let mut dev = Dev { sanitize: OnSanitize::Refuses(0x371), ..Dev::new() };
+        assert!(erase(&mut dev, SanitizeAction::Block, &mut no_arming).0.unwrap_err().format_sent);
     }
 
     #[test]
-    fn sanitize_refuses_when_one_is_already_running() {
+    fn sanitize_refuses_before_any_send() {
+        let mut unsupported = Dev::new();
+        unsupported.ctrl[328..332].copy_from_slice(&1u32.to_le_bytes());
+        let e = erase(&mut unsupported, SanitizeAction::Block, &mut no_arming).0.unwrap_err();
+        assert!(e.msg.starts_with("Refused:") && !e.format_sent, "{}", e.msg);
+        let mut two = Dev::new();
+        two.ctrl[516..520].copy_from_slice(&2u32.to_le_bytes());
+        assert!(erase(&mut two, SanitizeAction::Block, &mut no_arming).0.unwrap_err().msg.contains("2 namespaces"));
+        let mut running = Dev::new();
+        running.log81[2..4].copy_from_slice(&2u16.to_le_bytes());
+        assert!(erase(&mut running, SanitizeAction::Block, &mut no_arming).0.unwrap_err().msg.starts_with("Unsafe:"));
+        // the hold's own check, run right before the send
+        let mut held = Dev::new();
+        let e = sanitize_user_data(&mut held, Some(SERIAL), SanitizeAction::Block, &|| Err("Refused: a holder appeared.".into()), &mut no_arming, &mut || Box::new(Jump::default())).unwrap_err();
+        assert_eq!((e.msg.as_str(), e.format_sent), ("Refused: a holder appeared. No Sanitize was sent.", false));
+        for dev in [unsupported, two, running, held] {
+            assert!(sanitizes(&dev).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_blank_drive_is_written_once_so_the_new_erase_shows() {
+        let blank = || {
+            let mut dev = Dev::new();
+            dev.log81[2..4].copy_from_slice(&0x101u16.to_le_bytes());
+            dev.log81[4..8].copy_from_slice(&2u32.to_le_bytes());
+            dev
+        };
+        // the write reached the drive and its log did not change: a new erase could not be proven
+        let mut dev = blank();
+        let mut sizes = Vec::new();
+        let e = erase(&mut dev, SanitizeAction::Block, &mut |b| { sizes.push(b); Ok(()) }).0.unwrap_err();
+        assert!(e.msg.contains("could not be proven") && sizes == [512], "{} {sizes:?}", e.msg);
+        let mut dev = blank();
+        let e = erase(&mut dev, SanitizeAction::Block, &mut |_| Err("write fault".into())).0.unwrap_err();
+        assert!(!e.format_sent && e.msg.contains("write fault") && sanitizes(&dev).is_empty(), "{}", e.msg);
+        // metadata per block: MapIO does not write there
+        let mut dev = blank();
+        dev.ns[128] = 8;
+        assert!(erase(&mut dev, SanitizeAction::Block, &mut no_arming).0.unwrap_err().msg.contains("metadata"));
+        // the other erase shows by its action
+        assert!(erase(&mut blank(), SanitizeAction::Crypto, &mut no_arming).0.is_ok());
+    }
+
+    #[test]
+    fn the_arming_write_is_one_4k_block_at_1_mib_and_a_flush() {
+        assert_eq!(NVME_IOCTL_IO_CMD, 0xC048_4E43, "_IOWR('N', 0x43, 72)");
+        for (bytes, slba, nlb) in [(512, 2048, 7), (4096, 256, 0)] {
+            let [w, f] = arming_commands(bytes, 0x1000, 4096).unwrap();
+            assert_eq!((w.opcode, w.nsid, w.cdw10, w.cdw11, w.cdw12, w.data_len, w.addr), (0x01, 1, slba, 0, nlb, 4096, 0x1000));
+            assert_eq!((f.opcode, f.nsid, f.data_len, f.addr), (0x00, 1, 0, 0));
+        }
+        assert!(arming_commands(0, 0, 4096).is_err() && arming_commands(8192, 0, 4096).is_err());
+    }
+
+    #[test]
+    fn a_drive_without_the_vendor_route_gets_the_standard_command_once() {
+        let other = || {
+            let mut dev = Dev::new();
+            dev.ctrl[0..2].copy_from_slice(&0x144du16.to_le_bytes());
+            dev.ctrl[524] = 4;
+            dev
+        };
+        for (crypto, ses) in [(false, 1u32), (true, 2)] {
+            let mut dev = other();
+            let rec = format_user_data(&mut dev, Some(SERIAL), None, crypto, &no_send_gate).unwrap();
+            let sent: Vec<_> = dev.sent.iter().filter(|c| c.opcode == OPC_FORMAT_NVM).map(|c| (c.nsid, c.cdw10, c.cdw11, c.in_len, c.out.len())).collect();
+            assert_eq!(sent, [(1, ses << 9, 0, 0, 0)], "namespace 1, the LBA format in use, SES {ses}");
+            assert!(dev.tunnel_sends().is_empty() && rec.sector_bytes_after == 0, "no vendor command");
+            assert!(rec.method.starts_with(if crypto { "NVMe secure erase (crypto)" } else { "NVMe secure erase (user data)" }), "{}", rec.method);
+        }
+        // a gate that refuses at the last moment: nothing goes out
+        let mut dev = other();
+        let e = format_user_data(&mut dev, Some(SERIAL), None, false, &|| Err("changed".into())).unwrap_err();
+        assert!(!e.format_sent && !dev.sent.iter().any(|c| c.opcode == OPC_FORMAT_NVM), "{}", e.msg);
+        // refused by the drive: nothing changed. Any other status leaves it open.
+        for (status, open) in [(0x2, false), (0x10a, false), (0x6, true), (0x371, true)] {
+            let mut dev = other();
+            dev.format_status = status;
+            let e = format_user_data(&mut dev, Some(SERIAL), None, false, &no_send_gate).unwrap_err();
+            assert_eq!(e.format_sent, open, "status {status:x}: {}", e.msg);
+        }
+    }
+
+    #[test]
+    fn the_offer_and_the_plan_follow_what_the_drive_reports() {
+        let ids = |o: &EraseOptions| o.options.iter().map(|x| x.id).collect::<Vec<_>>();
         let mut dev = Dev::new();
-        dev.log81[2..4].copy_from_slice(&2u16.to_le_bytes());
-        let err = sanitize_user_data(&mut dev, Some(SERIAL)).unwrap_err();
-        assert!(err.msg.starts_with("Unsafe:"), "{}", err.msg);
-        assert!(dev.sent.iter().all(|c| c.opcode != 0x84));
+        assert_eq!(ids(&admin::erase_options(&mut dev).unwrap()), [EraseChoice::SanitizeBlock, EraseChoice::SanitizeCrypto, EraseChoice::Format]);
+        dev.ctrl[328..332].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(ids(&admin::erase_options(&mut dev).unwrap()), [EraseChoice::SanitizeCrypto, EraseChoice::Format]);
+        let p = admin::plan_purge(&mut dev, Some(SERIAL), None, EraseChoice::SanitizeCrypto).unwrap();
+        assert_eq!((p.method, p.armed.map(|a| a.action)), (Method::Sanitize(SanitizeAction::Crypto), Some(SanitizeAction::Crypto)));
+        assert!(admin::plan_purge(&mut dev, Some(SERIAL), None, EraseChoice::SanitizeBlock).unwrap_err().msg.contains("does not report support"));
+        assert!(admin::plan_purge(&mut dev, Some(SERIAL), Some(1), EraseChoice::SanitizeCrypto).unwrap_err().msg.contains("sector-size"));
+        assert!(admin::plan_purge(&mut dev, Some(SERIAL), Some(1), EraseChoice::FormatCrypto).unwrap_err().msg.contains("sector-size"));
+        assert!(sanitizes(&dev).is_empty(), "looking and planning send no erase");
     }
 
     #[test]
@@ -3164,17 +4418,16 @@ mod linux_route_refusal_tests {
     /// A Format with no coordinator hold is refused before the disk is resolved: no hold-less send path exists on Linux.
     #[test]
     fn a_format_without_the_runs_namespace_hold_is_refused_before_any_device_is_read() {
-        let e = linux_dev::format_user_data(0, Some("SERIAL"), None, false, None, &no_send_gate).unwrap_err();
+        let e = linux_dev::format_user_data(0, Some("SERIAL"), None, false, false, None, &no_send_gate).unwrap_err();
         assert!(e.msg.starts_with("Refused:") && e.msg.contains("does not hold"), "{}", e.msg);
         assert!(!e.format_sent, "nothing was sent");
     }
 
-    /// A Sanitize is refused on the Linux path before the identity gate or any device read, whatever the hold.
+    /// The same for a Sanitize.
     #[test]
-    fn a_sanitize_is_refused_on_linux_before_any_device_is_read() {
-        let plan = Plan { method: Method::Sanitize, want: None };
-        let e = purge_user_data_at(0, Some("SERIAL"), None, true, Some("nvme0n1"), &plan, &no_send_gate).unwrap_err();
-        assert_eq!(e.msg, crate::bench::format_hold::SANITIZE_REFUSAL);
+    fn a_sanitize_without_the_runs_namespace_hold_is_refused_before_any_device_is_read() {
+        let e = linux_dev::sanitize_user_data(0, Some("SERIAL"), SanitizeAction::Block, false, None, &no_send_gate).unwrap_err();
+        assert!(e.msg.starts_with("Refused:") && e.msg.contains("does not hold"), "{}", e.msg);
         assert!(!e.format_sent, "nothing was sent");
     }
 }

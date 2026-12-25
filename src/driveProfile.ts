@@ -1,8 +1,9 @@
 /**
  * Drive profile (two full fills): types that mirror `src-tauri/src/bench/profile.rs` and pure display helpers.
- * No React, no imports, so `scripts/checks/frontend.test.mjs` can test it with plain node.
+ * No React, so `scripts/checks/frontend.test.mjs` can test it with plain node.
  * Units: MB = 1e6 bytes, GB = 1e9 bytes.
  */
+import { ON_LINUX } from "./hostOs";
 
 export interface DpSample {
   t_s: number;
@@ -205,11 +206,11 @@ export interface DpPlan {
   lane_note: string;
   /** Raw whole-disk run (Windows): the whole disk is overwritten and its data destroyed. */
   raw?: boolean;
-  /** An NVMe Format runs before the first fill (raw mode). */
+  /** An erase runs before the first fill (raw mode). */
   purge_first?: boolean;
   /** Bytes the last fill writes past capacity (the overrun, inside planned_bytes); 0 or absent when none. */
   overrun_bytes?: number | null;
-  /** Seconds the drive rests after the secure erase before the first fill (raw mode with a purge); 0 or absent when none. */
+  /** Seconds the drive must stay quiet after the erase before the first fill (raw mode with a purge); 0 or absent when none. */
   settle_after_purge_s?: number | null;
   /** Cache recovery bursts after the fills; each writes at most one pass and is not bound by the fills' cap. */
   recovery_bursts?: number;
@@ -228,6 +229,8 @@ export interface DpResult {
   comparison?: DpComparison | null;
   working_window?: DpWorkingWindow | null;
   transition?: DpTransition | null;
+  /** The wait for a quiet drive after the erase. */
+  settle?: { requested_s: number; ran_s: number; skipped?: string | null; wait?: import("./types").IdleWait | null } | null;
   byte_check?: DpByteCheck | null;
   behavior_limits: { kind: string; fill: number; at_s: number | null; at_gb: number | null; reading: string }[];
   flags: string[];
@@ -308,17 +311,21 @@ export const U32_MAX = 4294967295;
 
 /** Rust `DriveProfileSettings`: sent with a plan or start. An absent field takes the Rust default. */
 export interface DpSettings {
+  write_qd?: number;
+  recovery_full_pass?: boolean;
+  max_profile_gib?: number;
   recovery_gaps_s?: number[] | null;
   min_mbps?: number | null;
   low_secs?: number | null;
   /** Write past capacity on the last fill, percent of one pass (0..100; fractions allowed, 12.5 = 1/8). */
   fill_overrun_pct?: number | null;
-  /** Seconds the drive rests after the secure erase (0..3600). */
+  /** Seconds the drive must stay quiet after the erase (30..3600). */
   settle_after_purge_s?: number | null;
 }
 
 /** Width of the overrun and settle limits, as the Rust settings check them (not clamped). */
 export const FILL_OVERRUN_MAX_PCT = 100;
+export const SETTLE_MIN_S = 30;
 export const SETTLE_MAX_S = 3600;
 
 /** Reads a write-past-capacity value: a percent ("12.5", "25%") or a fraction of one pass ("1/8", "1/16"). Null when it is
@@ -343,7 +350,7 @@ export function parseOverrunPct(text: string): number | null {
 /**
  * Reads the write-past-capacity and settle fields. `settleText` is null when the settle field is not shown (no secure
  * erase is ticked): then it is neither checked nor sent. The overrun is a percent or a fraction of one pass (12.5 or 1/8);
- * the rest is whole seconds. A value out of range is named in `error` and no settings are sent. Never clamps.
+ * the quiet time is whole seconds. A value out of range is named in `error` and no settings are sent. Never clamps.
  */
 export function parseDpWriteSettings(overrunText: string, settleText: string | null): { settings: DpSettings; error: string | null } {
   const o = parseOverrunPct(overrunText);
@@ -352,8 +359,8 @@ export function parseDpWriteSettings(overrunText: string, settleText: string | n
   }
   if (settleText === null) return { settings: { fill_overrun_pct: o }, error: null };
   const t = settleText.trim();
-  if (!/^\d+$/.test(t) || Number(t) > SETTLE_MAX_S) {
-    return { settings: {}, error: `Rest after the secure erase: whole seconds from 0 to ${SETTLE_MAX_S}.` };
+  if (!/^\d+$/.test(t) || Number(t) < SETTLE_MIN_S || Number(t) > SETTLE_MAX_S) {
+    return { settings: {}, error: `Quiet time after the erase: whole seconds from ${SETTLE_MIN_S} to ${SETTLE_MAX_S}.` };
   }
   return { settings: { fill_overrun_pct: o, settle_after_purge_s: Number(t) }, error: null };
 }
@@ -361,6 +368,7 @@ export function parseDpWriteSettings(overrunText: string, settleText: string | n
 /** Reads the panel's settings fields. Never clamps: a value that cannot run is named in `error`, and no settings are sent. */
 export function parseDpSettings(gapsText: string, minText: string, lowText: string): { settings: DpSettings; error: string | null } {
   const parts = gapsText.split(",").map((s) => s.trim()).filter((s) => s !== "");
+  if (parts.length > 255) return { settings: {}, error: "At most 255 recovery rounds fit in a profile." };
   // The only limit is the setting's width (Rust u32 seconds); no one-day ceiling.
   if (parts.some((s) => !/^\d+$/.test(s) || Number(s) > U32_MAX)) {
     return { settings: {}, error: `Recovery gaps: whole seconds separated by commas, each 0 to ${U32_MAX} (for example 30, 60, 300, 1800).` };
@@ -378,6 +386,7 @@ export function parseDpSettings(gapsText: string, minText: string, lowText: stri
 
 /** Rust `ProfileConfig` (the settings the run used). */
 export interface DpConfig {
+  recovery_full_pass?: boolean;
   fills: number;
   bs: number;
   qd: number;
@@ -388,7 +397,6 @@ export interface DpConfig {
   min_mbps: number;
   low_secs: number;
   confirm_heavy_write: boolean;
-  allow_system_drive: boolean;
   tick_ms?: number;
   wear_ledger?: string | null;
   data_dir?: string | null;
@@ -413,11 +421,13 @@ export interface DpHealth {
 
 /** Events of the run (Tauri event "drive_profile"). */
 export type DpEvent =
+  | { kind: "status"; text: string; remaining_s?: number | null }
   | { kind: "sample"; sample: DpSample }
   | { kind: "done"; result: DpResult; markdown: string; saved?: string | null; save_error?: string | null }
   | { kind: "failed"; error: string };
 
 const FLAG_TEXT: Record<string, string> = {
+  drive_not_quiet: "MapIO could not show that the drive was quiet after the erase: background work may still be in the first results.",
   single_pass_exploratory: "Single pass: exploratory. The rule is two full fills.",
   thermal_unavailable: "Drive temperature could not be read: the heat stop was inactive and temperature slope is unavailable.",
   stopped_early: "Stopped before the end of the last fill.",
@@ -468,14 +478,14 @@ export function stopLine(p: DpPlan): string {
 }
 
 /** The text of the confirm dialog: exactly what will be written, how long it takes, and the wear. */
-export function confirmLines(p: DpPlan): string[] {
+export function confirmLines(p: DpPlan, linux = ON_LINUX): string[] {
   const planned = p.planned_bytes ?? p.byte_budget;
   const id = p.identity;
   const lines: string[] = [];
   if (id) lines.push(`Drive: ${id.model} (serial ${id.serial}, firmware ${id.firmware || "unknown"}) at ${id.target}.`);
   const bursts = p.recovery_bursts ?? 0;
   if (bursts > 0) {
-    lines.push(`Writes up to ${fmtGB(planned)} in total: ${p.fills} fill pass${p.fills > 1 ? "es" : ""} of ${fmtGB(p.bytes_per_fill)} (capped at ${fmtGB(p.byte_budget)}, fills x the drive's capacity), then ${bursts} cache recovery round${bursts > 1 ? "s" : ""} of at most ${fmtGB(p.bytes_per_fill)} each, each writing until the speed is back at the low sustained speed.`);
+    lines.push(`Writes up to ${fmtGB(planned)} in total: ${p.fills} fill pass${p.fills > 1 ? "es" : ""} of ${fmtGB(p.bytes_per_fill)} (capped at ${fmtGB(p.byte_budget)}, fills x the drive's capacity), then ${bursts} cache recovery round${bursts > 1 ? "s" : ""} of at most ${fmtGB(p.bytes_per_fill)} each. The selected recovery mode determines whether to complete each pass after a slowdown.`);
   } else {
     lines.push(`Writes ${fmtGB(planned)} in total (${p.fills} pass${p.fills > 1 ? "es" : ""} of ${fmtGB(p.bytes_per_fill)}); the cap is ${fmtGB(p.byte_budget)}, fills x the drive's capacity.`);
   }
@@ -487,7 +497,7 @@ export function confirmLines(p: DpPlan): string[] {
       : `Writes ${fmtGB(overrun)} past the end of the test file on the last fill, starting again at its beginning.`);
   }
   const settle = p.settle_after_purge_s ?? 0;
-  if (settle > 0) lines.push(`After the secure erase the drive rests ${settle} s before the first fill starts.`);
+  if (settle > 0) lines.push(`After the erase MapIO waits until the drive shows no work for ${settle} s, ${Math.max(30, Math.ceil(settle / 30))} minutes at most, before the first fill starts.`);
   lines.push(`Estimated time: ${fmtDuration(p.est_secs_fast)} to ${fmtDuration(p.est_secs_slow)}; the speed after the cache is not known before the run.`);
   lines.push(p.wear_note);
   if (p.wear) {
@@ -496,7 +506,7 @@ export function confirmLines(p: DpPlan): string[] {
   }
   lines.push(stopLine(p));
   if (p.raw) {
-    lines.push("There is no test file: the disk is held offline for the run, written from the first byte to the last, and brought back online afterwards as an unpartitioned (RAW) disk. Nothing is trimmed. Everything that was on it is gone.");
+    lines.push(`There is no test file: the disk is held ${linux ? "with an exclusive open" : "offline"} for the run, written from the first byte to the last, and ${linux ? "released" : "brought back online"} afterwards as an unpartitioned (RAW) disk. Nothing is trimmed. Everything that was on it is gone.`);
     return lines;
   }
   lines.push("The test file is deleted when the run ends or is stopped, and the drive is trimmed afterwards (Windows: ReTrim, needs an elevated MapIO; Linux: fstrim, needs root). If MapIO is killed, the leftover folder is removed by the next start of the app or the next mapio-bench drive-profile run (on Linux a root-owned leftover only by a run as root).");

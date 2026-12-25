@@ -9,7 +9,9 @@
 param(
     [string]$Filter = "",
     [string]$Cargo = "",
-    [string]$Target = ""
+    [string]$Target = "",
+    # Use the incremental library test build with the same serial checks and scratch cleanup.
+    [switch]$DebugBuild
 )
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -43,8 +45,6 @@ Write-Host "Using cargo: $cargoExe" -ForegroundColor Cyan
 # Make sure the tools next to cargo (rustc, linker helpers) are found by the build.
 $env:PATH = (Split-Path -Parent $cargoExe) + ";" + $env:PATH
 $env:CARGO_TARGET_DIR = $Target
-# Release builds embed a requireAdministrator manifest (OS error 740 when run unelevated); tests do not need it.
-$env:MAPIO_TEST_NO_ADMIN_MANIFEST = "1"
 # File-I/O tests use only the folder given in MAPIO_TEST_DIR, on a test drive that is allowed by serial. The allowed
 # serials come from MAPIO_TEST_SERIALS (comma-separated). Supply
 # MAPIO_TEST_SERIALS explicitly for tests that need a device serial.
@@ -99,7 +99,8 @@ Write-Host "Build folder: $Target" -ForegroundColor Cyan
 Write-Host "(The normal project build output is not used or changed.)"
 
 Set-Location $tauri
-$args2 = @("test", "--lib", "--release")
+$args2 = @("test", "--lib")
+if (-not $DebugBuild) { $args2 += "--release" }
 if ($Filter) { $args2 += $Filter }
 Write-Host ""
 Write-Host "cargo $($args2 -join ' ')" -ForegroundColor Cyan

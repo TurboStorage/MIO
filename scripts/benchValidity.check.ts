@@ -1,7 +1,7 @@
 // Run: node --test scripts/benchValidity.check.ts   (node 22.6+ strips the types; no build step)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { verdict, rankable, badgeLevel, flagLines, csvValidityCells, CSV_VALIDITY_HEADERS, tailValid, pairKey, pairResults, loadPct, deltaPct } from "../src/benchValidity.ts";
+import { verdict, rankable, badgeLevel, flagLines, hasResult, csvValidityCells, CSV_VALIDITY_HEADERS, tailValid, pairKey, pairResults, loadPct, deltaPct } from "../src/benchValidity.ts";
 
 test("verdict table (the one implementation; carries the cases of the removed validity.rs)", () => {
   const cases: [string[], boolean | null | undefined, boolean, string][] = [
@@ -98,6 +98,25 @@ test("ambiguous duplicate shapes are not paired by position", () => {
   assert.deepEqual(pairResults([t("a1"), t("a2")], [t("b1"), t("b2")]), []);
   assert.deepEqual(pairResults([t("unique")], [t("only"), t("duplicate")]), []);
   assert.deepEqual(pairResults([t("unique")], [t("only")]).map((p) => [p.a.name, p.b.name]), [["unique", "only"]]);
+});
+
+test("no completed I/O is no result: the worst verdict, never ranked", () => {
+  assert.equal(verdict(["no_io_completed", "drive_not_quiet"]), "no-result");
+  assert.equal(rankable("no-result"), false);
+  assert.equal(badgeLevel("no-result"), "err");
+  assert.equal(hasResult(["no_io_completed"]), false);
+  assert.equal(hasResult([]), true);
+  assert.equal(hasResult(undefined), true);
+});
+
+test("a buffered run and an unread quiet check each carry a warning", () => {
+  for (const [flag, id] of [["buffered_io", "buffered"], ["quiet_gate_unchecked", "quiet-unchecked"]] as const) {
+    assert.equal(verdict([flag]), id);
+    assert.equal(badgeLevel(id), "warn");
+    assert.doesNotMatch(flagLines([flag])[0], /Flag: /, "a known flag never shows its raw name");
+  }
+  assert.equal(verdict(["buffered_io", "quiet_gate_failed"]), "contaminated");
+  assert.match(flagLines(["buffered_io"])[0], /RAM/);
 });
 
 test("above_link_ceiling: contaminated (never ranked), with text that says cache or RAM", () => {

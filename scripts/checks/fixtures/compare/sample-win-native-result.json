@@ -802,10 +802,10 @@
         "unstable_pct": -0.0,
         "notes": []
       },
-      "temp_c_start": 32.85000000000002,
-      "temp_c_end": 34.85000000000002,
+      "temp_c_start": 35.85000000000002,
+      "temp_c_end": 37.85000000000002,
       "thermal_start": {
-        "temp_k": 306,
+        "temp_k": 309,
         "warn_temp_k": 343,
         "crit_temp_k": 383,
         "critical_warning": 0,
@@ -819,7 +819,7 @@
         "link_below_capable": false
       },
       "thermal_end": {
-        "temp_k": 308,
+        "temp_k": 311,
         "warn_temp_k": 343,
         "crit_temp_k": 383,
         "critical_warning": 0,
@@ -3964,10 +3964,10 @@
           "The drive was at 40 C, so heat is unlikely to explain the change."
         ]
       },
-      "temp_c_start": 35.85000000000002,
-      "temp_c_end": 39.85000000000002,
+      "temp_c_start": 38.85000000000002,
+      "temp_c_end": 42.85000000000002,
       "thermal_start": {
-        "temp_k": 309,
+        "temp_k": 312,
         "warn_temp_k": 343,
         "crit_temp_k": 383,
         "critical_warning": 0,
@@ -3981,7 +3981,7 @@
         "link_below_capable": false
       },
       "thermal_end": {
-        "temp_k": 313,
+        "temp_k": 316,
         "warn_temp_k": 343,
         "crit_temp_k": 383,
         "critical_warning": 0,
@@ -8588,10 +8588,10 @@
           "The drive was at 42 C, so heat is unlikely to explain the change."
         ]
       },
-      "temp_c_start": 39.85000000000002,
-      "temp_c_end": 41.85000000000002,
+      "temp_c_start": 42.85000000000002,
+      "temp_c_end": 44.85000000000002,
       "thermal_start": {
-        "temp_k": 313,
+        "temp_k": 316,
         "warn_temp_k": 343,
         "crit_temp_k": 383,
         "critical_warning": 0,
@@ -8605,7 +8605,7 @@
         "link_below_capable": false
       },
       "thermal_end": {
-        "temp_k": 315,
+        "temp_k": 318,
         "warn_temp_k": 343,
         "crit_temp_k": 383,
         "critical_warning": 0,

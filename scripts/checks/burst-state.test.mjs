@@ -82,7 +82,7 @@ test("the run view shows the burst state of a real burst run on G: in plain line
   const { burstStateLines } = await import("../../src/burstState.ts");
   const run = JSON.parse(readFileSync(new URL("./fixtures/burst/sample-burst.json", import.meta.url), "utf8"));
   const lines = burstStateLines(run);
-  assert.equal(lines[0], "Run state: volume 2000.4 GB, 1.9% full (1962.9 GB free), disk 2000.4 GB, TRIM off, drive 29.9 to 30.9 C");
+  assert.equal(lines[0], "Run state: volume 2000.4 GB, 25% full (1500.0 GB free), disk 2000.4 GB, TRIM off, drive 32.9 to 33.9 C");
   assert.match(lines[1], /^rnd4k-q32t16-write: no cliff seen in [0-9.]+ s of writing$/);
   assert.equal(lines.some((l) => l.startsWith("- ") || l.startsWith("#")), false, "no Markdown marks in the view lines");
   assert.deepEqual(burstStateLines({ ...run, results: [] }), [], "a run with no burst state shows nothing");

@@ -1,7 +1,11 @@
 import { activateRowOnKey } from "../../a11y";
 import { useEffect, useRef, useState } from "react";
-import { api, type BlockDisk } from "../../api";
+import { api, type BlockDisk, type PhysicalDiskInfo } from "../../api";
 import type { DiskFrame, DiskSec, DriveInfo, DriveTick, FeedEv } from "../../types";
+import { driverLine } from "../../driverLine";
+import { driverShort } from "../../driveWays";
+import { DriveStackPanel } from "../DriveStackPanel";
+import { ON_LINUX } from "../../hostOs";
 import { fmtBinBytes, fmtBytes, fmtRate, fmtTemp, getTempUnit, setTempUnit, subscribeTempUnit, type TempUnit } from "../../format";
 import { downloadCsv } from "../../exportCsv";
 import { driveCapacity } from "../../driveCapacity";
@@ -16,6 +20,7 @@ import { DriveProbe } from "../ProbeView";
 import LiveDrivePressure from "../LiveDrivePressure";
 import { bareBlockProbes, NOT_RECORDED } from "../../probe";
 import { ChartExport } from "../ChartExport";
+import { csvCell, diskHistoryRows, lineSeriesRows, livePressureRows } from "../../export/chartRows";
 import { fmtUs, fmtNum, fmtSize } from "./units";
 
 
@@ -175,7 +180,7 @@ export const DRV_COLS = [
   () => cssVar("--write", "#fbb024"),
   () => cssVar("--accent", "#e3b45a"),
   () => cssVar("--ok", "#34d399"),
-  () => cssVar("--del", "#fb7185"),
+  () => cssVar("--del", "#ff895b"),
   () => cssVar("--muted", "#9aa1b5"),
 ];
 
@@ -244,19 +249,19 @@ export function DriveLiveCharts({
   return (
     <div className="dk-grid dk-grid-tops">
       <section className="dk-box">
-        <div className="cb-head"><div className="dk-sub">Throughput · last 2 min</div><ChartExport /></div>
+        <div className="cb-head"><div className="dk-sub">Throughput · last 2 min</div><ChartExport title={`Throughput (${scopeLabel})`} rows={() => diskHistoryRows(hist, scopeLabel, "throughput")} /></div>
         <LineChart title="Throughput" sub={scopeLabel} yfmt={fmtRate} series={[{ values: col("r_bps"), color: read, label: "read" }, { values: col("w_bps"), color: write, label: "write" }]} />
       </section>
       <section className="dk-box">
-        <div className="cb-head"><div className="dk-sub">Per-drive throughput · last 2 min</div><ChartExport /></div>
+        <div className="cb-head"><div className="dk-sub">Per-drive throughput · last 2 min</div><ChartExport title={`Per-drive throughput (${scopeLabel})`} rows={() => lineSeriesRows({ stepS: 1, unitLabel: "B/s", filterLabel: scopeLabel, series: perDriveSeries })} /></div>
         <LineChart title="Per-drive throughput" sub={`Combined R+W per drive · ${scopeLabel}`} yfmt={fmtRate} series={perDriveSeries} />
       </section>
       <section className="dk-box">
-        <div className="cb-head"><div className="dk-sub">IOPS · last 2 min</div><ChartExport /></div>
+        <div className="cb-head"><div className="dk-sub">IOPS · last 2 min</div><ChartExport title={`IOPS (${scopeLabel})`} rows={() => diskHistoryRows(hist, scopeLabel, "iops")} /></div>
         <LineChart title="IOPS" sub={scopeLabel} yfmt={fmtNum} series={[{ values: col("r_iops"), color: read, label: "read" }, { values: col("w_iops"), color: write, label: "write" }]} />
       </section>
       <section className="dk-box">
-        <div className="cb-head"><div className="dk-sub">Latency · solid p50, dashed p99</div><ChartExport /></div>
+        <div className="cb-head"><div className="dk-sub">Latency · solid p50, dashed p99</div><ChartExport title={`Latency (${scopeLabel})`} rows={() => diskHistoryRows(hist, scopeLabel, "latency")} /></div>
         <LineChart
           title="Latency"
           sub={`solid p50, dashed p99 · ${scopeLabel}`}
@@ -270,7 +275,7 @@ export function DriveLiveCharts({
         />
       </section>
       <section className="dk-box">
-        <div className="cb-head"><div className="dk-sub">Queue depth · solid avg, dashed peak</div><ChartExport /></div>
+        <div className="cb-head"><div className="dk-sub">Queue depth · solid avg, dashed peak</div><ChartExport title={`Queue depth (${scopeLabel})`} rows={() => diskHistoryRows(hist, scopeLabel, "qd")} /></div>
         <LineChart
           title="Queue depth"
           sub={`solid avg, dashed peak · ${scopeLabel}`}
@@ -282,7 +287,7 @@ export function DriveLiveCharts({
         />
       </section>
       <section className="dk-box">
-        <div className="cb-head"><div className="dk-sub">Busy &amp; sequential · last 2 min</div><ChartExport /></div>
+        <div className="cb-head"><div className="dk-sub">Busy &amp; sequential · last 2 min</div><ChartExport title={`Busy and sequential (${scopeLabel})`} rows={() => diskHistoryRows(hist, scopeLabel, "busy")} /></div>
         <LineChart
           title="Busy & sequential"
           sub={scopeLabel}
@@ -294,7 +299,7 @@ export function DriveLiveCharts({
         />
       </section>
       <section className="dk-box">
-        <div className="cb-head"><div className="dk-sub">Latency vs. queue depth · last 2 min</div><ChartExport /></div>
+        <div className="cb-head"><div className="dk-sub">Latency vs. queue depth · last 2 min</div><ChartExport title={`Latency vs queue depth (${scopeLabel})`} rows={() => diskHistoryRows(hist, scopeLabel, "qd_vs_latency")} /></div>
         <ScatterChart
           title="Latency vs. queue depth"
           sub={`read & write avg latency by load · ${scopeLabel}`}
@@ -360,6 +365,7 @@ export function DiskDetail({ d, allDisks, onUseInBenchmark, ageMs }: { d: DiskFr
           {d.size > 0 && <span className="dim">{fmtBytes(d.size)} raw ({fmtBinBytes(d.size)})</span>}
           <span className="dim">drive {d.n}</span>
           {d.serial && <span className="dim mono">{d.serial}</span>}
+          {d.driver && <span className="dim">{driverLine(d.driver)}</span>}
         </div>
         <div style={{ display: "flex", gap: "var(--sp-2)", marginLeft: "auto", alignItems: "center" }}>
           <TempUnitToggle unit={tempUnit} />
@@ -403,6 +409,7 @@ export function DiskDetail({ d, allDisks, onUseInBenchmark, ageMs }: { d: DiskFr
       </header>
 
       <DriveMeters kind="physical" input={physicalInput(d, ageMs)} />
+      <DriveStackPanel target={ON_LINUX ? d.dev ?? "" : String(d.n)} model={d.model} serial={d.serial} />
 
       <div className="dk-top">
         <div className="dk-gauge-box">
@@ -429,7 +436,16 @@ export function DiskDetail({ d, allDisks, onUseInBenchmark, ageMs }: { d: DiskFr
         </div>
         {d.health ? (
           <div className="dk-hlth">
-            <div className="cb-head"><div className="dk-sub">Drive health</div><ChartExport /></div>
+            <div className="cb-head">
+              <div className="dk-sub">Drive health</div>
+              <ChartExport
+                title={`Drive ${d.n} health`}
+                rows={() => ({
+                  headers: ["Drive", "Model", "Written (B)", "Read (B)", "Power-on (hours)", "Temperature (°C)"],
+                  rows: [[d.letters.join(" ") || `Drive ${d.n}`, d.model, csvCell(d.health?.written_bytes), csvCell(d.health?.read_bytes), csvCell(d.health?.power_on_hours), csvCell(d.health?.temp_c)]],
+                })}
+              />
+            </div>
             {d.health.written_bytes > 0 && (
               <div>
                 <span className="k">Written</span>
@@ -451,13 +467,22 @@ export function DiskDetail({ d, allDisks, onUseInBenchmark, ageMs }: { d: DiskFr
           </div>
         ) : (
           <div className="dk-hlth dim">
-            <div className="cb-head"><div className="dk-sub">Drive health</div><ChartExport /></div>
+            <div className="cb-head">
+              <div className="dk-sub">Drive health</div>
+              <ChartExport
+                title={`Drive ${d.n} health`}
+                rows={() => ({
+                  headers: ["Drive", "Model", "Health status"],
+                  rows: [[d.letters.join(" ") || `Drive ${d.n}`, d.model, d.health_note ?? "No health data for this drive."]],
+                })}
+              />
+            </div>
             <div>{d.health_note ?? "No health data for this drive."}</div>
           </div>
         )}
       </div>
 
-      <section className="dk-box"><div className="cb-head"><div className="dk-sub">Live I/O pressure · throughput vs queue depth · last 60 samples</div><ChartExport /></div><LiveDrivePressure points={h.map((sample) => ({ read: sample.r_bps, write: sample.w_bps, pressure: sample.qd_avg }))} /></section>
+      <section className="dk-box"><div className="cb-head"><div className="dk-sub">Live I/O pressure · throughput vs queue depth · last 60 samples</div><ChartExport title={`Drive ${d.n} live IO pressure`} rows={() => livePressureRows(h.map((sample) => ({ read: sample.r_bps, write: sample.w_bps, pressure: sample.qd_avg })), d.letters.join(" ") || `Drive ${d.n}`)} /></div><LiveDrivePressure points={h.map((sample) => ({ read: sample.r_bps, write: sample.w_bps, pressure: sample.qd_avg }))} /></section>
       <DriveLiveCharts hist={h} latR={d.lat_r} latW={d.lat_w} sizes={d.sizes} perDriveSeries={perDriveSeries} scopeLabel="last 2 min" traceLine={traceNote(d.hist_lost ?? 0, d.hist_unmatched ?? 0)} />
       <div className="dk-grid dk-grid-tops">
         <section className="dk-box dk-who">
@@ -638,12 +663,15 @@ export function useVolumes(
     });
 }
 
-export function VolumeDetail({ v, subscribeFeed }: { v: Vol; subscribeFeed?: (cb: (evs: FeedEv[]) => void) => () => void }) {
+/** One volume without drive-request data. `disk`: the physical drive behind it, when live drive data is off (no administrator rights). */
+export function VolumeDetail({ v, disk, subscribeFeed }: { v: Vol; disk?: PhysicalDiskInfo; subscribeFeed?: (cb: (evs: FeedEv[]) => void) => () => void }) {
   const ageMs = useSeenAge(v.tickVersion, STALE_ACTIVITY_MS, v.tickAt);
   const read = cssVar("--read", "#22d3ee");
   const write = cssVar("--write", "#fbb024");
   const cap = driveCapacity(v.info);
   const usedPct = cap.usedPct;
+  // A real drive with no traffic seen has no live data to show, so no zeros are drawn for it.
+  const active = !disk || v.hist.r.length > 0;
 
   const [who, setWho] = useState<{ procs: [string, [number, number]][]; files: [string, [number, number]][] }>({ procs: [], files: [] });
   useEffect(() => {
@@ -698,18 +726,23 @@ export function VolumeDetail({ v, subscribeFeed }: { v: Vol; subscribeFeed?: (cb
       <header className="dk-head">
         <div className="dk-title">
           <b>{v.info.d}</b>
-          <span>{v.info.label || "Virtual drive"}</span>
-          <span className="dk-tag">{v.info.iface || "VIRTUAL"}</span>
-          {v.info.link && <span className="dk-tag">{v.info.link}</span>}
+          <span>{disk?.model || v.info.label || "Virtual drive"}</span>
+          <span className="dk-tag">{disk ? disk.protocol || disk.bus || "?" : v.info.iface || "VIRTUAL"}</span>
+          {(disk?.link || v.info.link) && <span className="dk-tag">{disk?.link || v.info.link}</span>}
           <span className="dim">{v.info.virtual_mount === null ? `${cap.usedText} used / ${cap.totalText} mount capacity; physical backing unknown` : v.info.virtual_mount ? "Backed by host drive (not additive)" : `${cap.usedText} used / ${cap.totalText} raw`}</span>
+          {disk && <span className="dim">drive {disk.n}</span>}
+          {disk?.serial && <span className="dim mono">{disk.serial}</span>}
+          {disk?.driver && <span className="dim">{driverLine(disk.driver)}</span>}
         </div>
       </header>
-      <div className="dk-box dim vol-note">
+      {disk ? <div className="dk-box dim vol-note">
+        Live speed, latency, queue depth and request sizes need MapIO running as administrator. The Probe tab shows what can be read without it.
+      </div> : <div className="dk-box dim vol-note">
         No physical drive sits behind {v.info.d} (a RAM drive, mounted image or network drive), so Windows sends no drive-request events for it. Latency, queue depth and request sizes are not available; speed below is what programs read and wrote on the drive.
-      </div>
-      <DriveMeters kind="virtual" input={volumeInput(v, ageMs)} />
+      </div>}
+      {active && <DriveMeters kind="virtual" input={volumeInput(v, ageMs)} />}
       <div className="dk-tiles vol-tiles">
-        <Tile k="Moved since MapIO started" a={fmtBytes(v.total.r)} b={fmtBytes(v.total.w)} cls={["read", "write"]} sub="read / written" />
+        {active && <Tile k="Moved since MapIO started" a={fmtBytes(v.total.r)} b={fmtBytes(v.total.w)} cls={["read", "write"]} sub="read / written" />}
         <Tile k="Used" a={`${Math.round(usedPct)}%`} sub={`${cap.usedText} of ${cap.totalText}`} />
         <Tile k="Free" a={cap.freeText} />
       </div>
@@ -723,13 +756,14 @@ export function VolumeDetail({ v, subscribeFeed }: { v: Vol; subscribeFeed?: (cb
           </div>
         </section>
       )}
-      <div className="dk-grid one">
+      {disk && <DriveStackPanel target={String(disk.n)} model={disk.model} serial={disk.serial} />}
+      {active && <><div className="dk-grid one">
         <section className="dk-box">
-          <div className="cb-head"><div className="dk-sub">Speed on this drive · last {mins} min</div><ChartExport /></div>
+          <div className="cb-head"><div className="dk-sub">Speed on this drive · last {mins} min</div><ChartExport title={`${v.info.d} speed`} rows={() => lineSeriesRows({ stepS: 1, unitLabel: "B/s", filterLabel: `${v.info.d} · last ${mins} min`, series: [{ label: "Read", values: rSeries }, { label: "Write", values: wSeries }] })} /></div>
           <LineChart height={150} yfmt={fmtRate} series={[{ values: rSeries, color: read, label: "read" }, { values: wSeries, color: write, label: "write" }]} />
         </section>
       </div>
-      <section className="dk-box"><div className="cb-head"><div className="dk-sub">Live activity · throughput vs read share · last 60 samples</div><ChartExport /></div><LiveDrivePressure points={v.hist.r.map((r, index) => ({ read: r, write: v.hist.w[index] ?? 0 }))} /></section>
+      <section className="dk-box"><div className="cb-head"><div className="dk-sub">Live activity · throughput vs read share · last 60 samples</div><ChartExport title={`${v.info.d} live activity`} rows={() => livePressureRows(v.hist.r.map((r, index) => ({ read: r, write: v.hist.w[index] ?? 0, pressure: r + (v.hist.w[index] ?? 0) > 0 ? (r / (r + (v.hist.w[index] ?? 0))) * 100 : null })), v.info.d, "Read share (%)")} /></div><LiveDrivePressure points={v.hist.r.map((r, index) => ({ read: r, write: v.hist.w[index] ?? 0 }))} /></section>
       <div className="dk-grid dk-grid-tops">
         <section className="dk-box">
           <div className="dk-sub">Programs hitting {v.info.d} right now</div>
@@ -769,7 +803,7 @@ export function VolumeDetail({ v, subscribeFeed }: { v: Vol; subscribeFeed?: (cb
             </tbody>
           </table>
         </section>
-      </div>
+      </div></>}
     </div>
   );
 }
@@ -993,6 +1027,7 @@ export function AllDisksDetail({ disks, replay, onPick, ageMs }: { disks: DiskFr
               <th className="l">Drive</th>
               <th className="l">Model</th>
               <th className="l">Link</th>
+              <th className="l">Driver</th>
               <th>Read</th>
               <th>Write</th>
               <th>IOPS</th>
@@ -1012,6 +1047,7 @@ export function AllDisksDetail({ disks, replay, onPick, ageMs }: { disks: DiskFr
                   <td className="l"><b>{d.letters.join(" ") || `Drive ${d.n}`}</b></td>
                   <td className="l">{d.model}</td>
                   <td className="l mono">{d.link || d.bus}</td>
+                  <td className="l">{driverShort(d.driver)}</td>
                   <td className="mono read">{fmtRate(d.now.r_bps)}</td>
                   <td className="mono write">{fmtRate(d.now.w_bps)}</td>
                   <td className="mono">{fmtNum(ops)}</td>
@@ -1026,7 +1062,7 @@ export function AllDisksDetail({ disks, replay, onPick, ageMs }: { disks: DiskFr
         </table>
       </section>
 
-      <section className="dk-box"><div className="cb-head"><div className="dk-sub">Live I/O pressure · throughput vs queue depth · last 60 samples</div><ChartExport /></div><LiveDrivePressure points={hCombined.map((c) => ({ read: c.r_bps, write: c.w_bps, pressure: c.qd_avg }))} /></section>
+      <section className="dk-box"><div className="cb-head"><div className="dk-sub">Live I/O pressure · throughput vs queue depth · last 60 samples</div><ChartExport title="All drives live IO pressure" rows={() => livePressureRows(hCombined.map((c) => ({ read: c.r_bps, write: c.w_bps, pressure: c.qd_avg })), "All drives")} /></div><LiveDrivePressure points={hCombined.map((c) => ({ read: c.r_bps, write: c.w_bps, pressure: c.qd_avg }))} /></section>
       <DriveLiveCharts hist={hCombined} latR={latR} latW={latW} sizes={sizesAll} perDriveSeries={perDriveSeries} scopeLabel="All drives · last 2 min" traceLine={traceNote(Math.max(0, ...disks.map((x) => x.hist_lost ?? 0)), Math.max(0, ...disks.map((x) => x.hist_unmatched ?? 0)))} />
 
       <div className="dk-grid dk-grid-tops">
@@ -1090,6 +1126,7 @@ export function BlockDiskList({ blocks }: { blocks: BlockDisk[] }) {
               <tr>
                 <th className="l">Disk</th>
                 <th className="l">Model</th>
+                <th className="l">Driver</th>
                 <th>Size</th>
               </tr>
             </thead>
@@ -1098,12 +1135,14 @@ export function BlockDiskList({ blocks }: { blocks: BlockDisk[] }) {
                 <tr tabIndex={0} onKeyDown={activateRowOnKey} key={b.dev} className="br-tr" aria-selected={cur?.dev === b.dev} onClick={() => setSel(b.dev)}>
                   <td className="l mono"><b>{b.dev}</b></td>
                   <td className="l">{b.model || NOT_RECORDED}</td>
+                  <td className="l">{driverShort(b.driver)}</td>
                   <td className="mono">{b.size > 0 ? fmtBytes(b.size) : NOT_RECORDED}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </section>
+        {cur && <DriveStackPanel target={cur.dev} model={cur.model} serial={cur.serial ?? ""} />}
         {cur && bareBlockProbes([], [cur]).map((p) => <DriveProbe key={p.disk} target={p.target} disk={p.disk} />)}
       </div>
     </div>

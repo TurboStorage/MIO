@@ -1,6 +1,7 @@
 // Percentile skyline: p50 .. p99.9999 as a stepped silhouette on a log latency axis. Up to two runs overlaid
 // (run A = --read, run B = --write). A missing rung breaks the step line; it is never drawn as zero.
 import { useMemo } from "react";
+import { csvCell } from "../../../../export/chartRows";
 import { SKYLINE_RUNG_LABELS, logUs, skylineSteps, skylineTakeaway, type SkylineRun } from "./skylineData";
 import { VizFrame, cellStyle, headStyle, tableStyle } from "./vizCommon";
 import { fmtUs, nLabel } from "./vizMath";
@@ -78,6 +79,10 @@ export function PercentileSkyline({ runs, title = "Percentile skyline" }: Percen
       caveat="rungs are equally spaced, not to scale in percent; value axis is log10 of latency"
       summary={summary}
       table={table}
+      rows={() => ({
+        headers: ["Rung", ...shown.map((r) => `${r.name} (µs)`)],
+        rows: SKYLINE_RUNG_LABELS.map((lab, i) => [lab, ...shown.map((r) => csvCell(r.points[i]?.us))]),
+      })}
     >
       <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label={summary} style={{ display: "block", maxWidth: W, height: "auto" }}>
         {ticks.map((v) => (

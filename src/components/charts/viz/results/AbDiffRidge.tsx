@@ -1,6 +1,7 @@
 // A/B difference ridge: rows matched by name (y), latency rungs (x), diverging colour = log2(B/A) clamped at +-2
 // octaves (blue = B faster, orange = B slower, grey = no change). Cells with a missing side are blank with a reason.
 import type { BenchResult, RunDiff } from "../../../../types";
+import { csvCell } from "../../../../export/chartRows";
 import { abRidge, runDiffCounts } from "./abRidgeData";
 import { VizFrame, cellStyle, divColor, headStyle, isDarkTheme, tableStyle } from "./vizCommon";
 import { fmtUs, nLabel } from "./vizMath";
@@ -43,9 +44,16 @@ export function AbDiffRidge({ a, b, diffs, title = "A/B difference ridge", dark 
       </tbody>
     </table>
   );
+  const exportRows = () => ({
+    headers: ["Row", ...rungLabels.flatMap((l) => [`${l} A (µs)`, `${l} B (µs)`, `${l} log2(B/A)`])],
+    rows: r.rows.map((row) => [
+      row.name,
+      ...row.rungs.flatMap((g) => [csvCell(g.a), csvCell(g.b), csvCell(g.log2Ratio)]),
+    ]),
+  });
   if (r.rows.length === 0) {
     return (
-      <VizFrame title={title} takeaway={r.takeaway} n={nLabel(0, "matched row")} summary={summary} table={table}>
+      <VizFrame title={title} takeaway={r.takeaway} n={nLabel(0, "matched row")} summary={summary} table={table} rows={exportRows}>
         <p style={{ fontSize: "var(--fs-sm)", color: "var(--muted)" }}>
           No row name matches between the two runs. Unmatched in A: {r.unmatchedA.length}; in B: {r.unmatchedB.length}.
         </p>
@@ -60,6 +68,7 @@ export function AbDiffRidge({ a, b, diffs, title = "A/B difference ridge", dark 
       caveat={`${diffNote}; unmatched in A: ${r.unmatchedA.length}, in B: ${r.unmatchedB.length}`}
       summary={summary}
       table={table}
+      rows={exportRows}
     >
       <svg viewBox={`0 0 ${width} ${height}`} width="100%" role="img" aria-label={summary} style={{ display: "block", maxWidth: width, height: "auto" }}>
         {rungLabels.map((l, i) => (

@@ -273,8 +273,11 @@ fn cached_read(
 /// Windows: the BitLocker state of one volume from `manage-bde -status X:`, with no reuse. Read-only; the command only reports.
 #[cfg(windows)]
 pub fn read_bitlocker_uncached(letter: char) -> BitLockerRead {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let out = std::process::Command::new("manage-bde")
         .args(["-status", &format!("{}:", letter.to_ascii_uppercase())])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("cannot run manage-bde: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout);

@@ -164,3 +164,48 @@ test("a result saved before any of these fields existed is never reported as cle
   assert.ok(f.some((x) => x.level === "info"));
   assert.notEqual(T.worstLevel(f), "ok");
 });
+
+test("validity: each serious flag gets its own line with its full text, worst first; harmless flags add none", () => {
+  const ids = (flags) => T.trustFlags({ mbps: 1, passes: 1, total_oio: 1, qd_device: 1, workers: [], flags }).filter((f) => f.id.startsWith("flag:"));
+  assert.deepEqual(ids(["buffered_io"]).map((f) => [f.short, f.level]), [["buffered", "warn"]]);
+  assert.match(ids(["buffered_io"])[0].text, /file cache/);
+  assert.deepEqual(ids(["quiet_gate_unchecked", "buffered_io", "no_io_completed"]).map((f) => f.short), ["no result", "quiet unchecked", "buffered"]);
+  for (const f of ["throttled", "drive_not_quiet", "engine_fallback", "errors_tolerated", "stopped_partial"]) assert.equal(ids([f]).length, 1, f);
+  assert.deepEqual(ids(["throttled", "throttled"]).length, 1, "a repeated flag is said once");
+  assert.deepEqual(ids(["host_limited", "too_few_ios", "cpu_not_measured", "single_pass_exploratory"]), []);
+});
+
+test("read and written GB: a dash when no request completed, whatever the byte count says", async () => {
+  const { trafficGb } = await import(new URL("../../src/benchValidity.ts", import.meta.url).href);
+  const row = { flags: [], ops_r: 10, ops_w: 0, mbps: 5 };
+  assert.equal(trafficGb(56.26e9, row), "56.260");
+  assert.equal(trafficGb(0, row), "0.000", "a read row wrote nothing: that is a measured zero");
+  assert.equal(trafficGb(undefined, row), "–");
+  assert.equal(trafficGb(56.26e9, { ...row, flags: ["no_io_completed"] }), "–");
+  assert.equal(trafficGb(56.26e9, { flags: undefined, ops_r: 0, ops_w: 0, mbps: 0 }), "–", "an older row without the flag");
+  assert.equal(trafficGb(2e9, { flags: [], ops_r: 0, ops_w: 0, mbps: 5 }), "2.000", "a tool that reports a speed but no request count");
+});
+
+test("processor load is drawn on its own percent axis, and an empty row gets no speed or latency chart", () => {
+  const src = (f) => readFileSync(new URL(`../../src/components/${f}`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const view = src("AnalysisView.tsx");
+  assert.doesNotMatch(view, /CPU % \(scaled\)/);
+  assert.match(view, /label: "Processor load"[^\n]*percent: true/);
+  assert.equal(view.split("No speed was measured.").length, 3, "time view and per-pass view");
+  assert.match(view, /No latency was measured\./);
+  const runner = src("BenchRunner.tsx");
+  assert.match(runner, /\{sel && hasResult\(sel\.flags\) && \(/);
+  assert.match(runner, /<div className="dim">No result<\/div>/);
+});
+
+test("results table: a percentile that was not saved is a plain dash, and a request count is a whole number", async () => {
+  const { percentileText } = await import(new URL("../../src/benchValidity.ts", import.meta.url).href);
+  const { fmtCount } = await import(new URL("../../src/components/disks/units.ts", import.meta.url).href);
+  const fmt = (us) => `${us} us`;
+  for (const ops of [0, 1e9]) for (const us of [undefined, null, 0, NaN]) assert.equal(percentileText(us, ops, 0.999999, fmt), "–");
+  assert.equal(percentileText(12, 1e9, 0.99, fmt), "12 us");
+  assert.equal(percentileText(12, 100, 0.9999, fmt), "~12 us", "too few requests beyond it");
+  assert.deepEqual([0, 7, 42, 4606209].map(fmtCount), ["0", "7", "42", "4606.2k"]);
+  const view = readFileSync(new URL("../../src/components/AnalysisView.tsx", import.meta.url), "utf8");
+  assert.match(view, /bPercentTitle="Processor load"/, "per-worker processor load has its own axis");
+});

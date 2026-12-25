@@ -2,6 +2,7 @@
 // Top: IOPS measured (solid) and Little's-law prediction outstanding / latency (dashed), host-limited points shaded.
 // Bottom: mean latency. Knee marker (rule in qdSweepData.ts) drawn on both panels.
 import type { BenchResult } from "../../../../types";
+import { csvCell } from "../../../../export/chartRows";
 import { HOST_LIMIT_RATIO, qdSweep, type QdPoint } from "./qdSweepData";
 import { VizFrame, cellStyle, headStyle, tableStyle } from "./vizCommon";
 import { fmtNum, fmtUs, nLabel } from "./vizMath";
@@ -63,8 +64,19 @@ export function QdSweepCurves({ rows, title = "QD sweep", }: { rows: BenchResult
       </tbody>
     </table>
   );
+  const exportRows = () => ({
+    headers: ["Row", "Outstanding (QD x threads)", "IOPS", "Little prediction (IOPS)", "Mean latency (µs)", "Host-limited"],
+    rows: pts.map((p) => [
+      p.name,
+      p.outstanding,
+      csvCell(p.iops),
+      csvCell(p.littleIops),
+      csvCell(p.latUs),
+      p.littleRatio == null ? "" : p.hostLimited ? "yes" : "no",
+    ]),
+  });
   if (pts.length === 0) {
-    return <VizFrame title={title} takeaway={s.takeaway} n={nLabel(0, "point")} summary={summary}>{null}</VizFrame>;
+    return <VizFrame title={title} takeaway={s.takeaway} n={nLabel(0, "point")} summary={summary} rows={exportRows}>{null}</VizFrame>;
   }
   return (
     <VizFrame
@@ -74,6 +86,7 @@ export function QdSweepCurves({ rows, title = "QD sweep", }: { rows: BenchResult
       caveat="outstanding = QD x threads (log2 axis); Little's overlay = outstanding / mean latency; shaded = host-limited"
       summary={summary}
       table={table}
+      rows={exportRows}
     >
       <svg viewBox={`0 0 ${W} ${height}`} width="100%" role="img" aria-label={summary} style={{ display: "block", maxWidth: W, height: "auto" }}>
         {/* host-limited band: each shaded point owns the x-span up to its neighbours' midpoints, over both panels only */}

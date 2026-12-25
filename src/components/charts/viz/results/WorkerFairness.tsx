@@ -1,6 +1,7 @@
 // Worker fairness strip (one cell per worker, diverging by its share of the mean ops) and the pass-to-pass drift
 // band (measured passes as a min..max band with points, warm-up passes hollow and grey).
 import type { PassDetail, WorkerInfo } from "../../../../types";
+import { csvCell } from "../../../../export/chartRows";
 import { passDrift, workerFairness, type PassDrift } from "./fairnessData";
 import { VizFrame, cellStyle, divColor, headStyle, isDarkTheme, tableStyle } from "./vizCommon";
 import { fmtNum, nLabel } from "./vizMath";
@@ -38,7 +39,26 @@ export function WorkerFairness({ workers, title = "Worker fairness", dark }: { w
     </table>
   );
   return (
-    <VizFrame title={title} takeaway={f.takeaway} n={nLabel(f.n, "worker")} caveat="share = worker ops / mean ops; colour clamps at +-50%" summary={summary} table={table}>
+    <VizFrame
+      title={title}
+      takeaway={f.takeaway}
+      n={nLabel(f.n, "worker")}
+      caveat="share = worker ops / mean ops; colour clamps at +-50%"
+      summary={summary}
+      table={table}
+      rows={() => ({
+        headers: ["Worker", "Ops", "Share", "Throughput (MB/s)", "CPU (%)", "Device QD", "Pinned"],
+        rows: f.cells.map((c) => [
+          c.index,
+          csvCell(c.ops),
+          csvCell(c.share),
+          c.mbps == null ? "" : csvCell(c.mbps / 1e6),
+          csvCell(c.cpuPct),
+          csvCell(c.qdDevice),
+          c.pinned ?? "not pinned",
+        ]),
+      })}
+    >
       {f.cells.length === 0 ? null : (
         <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--sp-1)" }} role="img" aria-label={summary}>
           {f.cells.map((c) => (
@@ -150,7 +170,18 @@ export function PassDrift({ passes, metric = "mbps", title = "Pass drift" }: { p
   );
   const measuredN = d.passes.filter((p) => !p.warmup && p.value != null).length;
   return (
-    <VizFrame title={title} takeaway={d.takeaway} n={nLabel(measuredN, "measured pass")} caveat="band = min to max of measured passes; dashed = mean; orange = trend" summary={summary} table={table}>
+    <VizFrame
+      title={title}
+      takeaway={d.takeaway}
+      n={nLabel(measuredN, "measured pass")}
+      caveat="band = min to max of measured passes; dashed = mean; orange = trend"
+      summary={summary}
+      table={table}
+      rows={() => ({
+        headers: ["Pass", "Warm-up", `Value (${metric})`],
+        rows: d.passes.map((p) => [p.index + 1, p.warmup ? "yes" : "no", csvCell(p.value)]),
+      })}
+    >
       <DriftBand d={d} />
     </VizFrame>
   );

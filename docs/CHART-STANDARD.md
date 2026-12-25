@@ -134,7 +134,7 @@ Chart code takes colour from CSS variables. The only literals are the tool colou
 
 ## Gaps
 
-- No chart card passes `rows` yet, so ChartBox and ChartExport offer PNG and SVG only.
+- Live drive charts, recovery timelines, temperature and drive profile charts supply CSV rows. Other cards can be image-only. In Analysis, export row totals or selected samples and passes separately.
 - The Analysis charts are canvases, so their PNG is the canvas alone, not the card. Its SVG is a PNG wrapped in SVG, not a
   vector drawing.
 - The `App.tsx` view shell is allowlisted, so the view containers it hosts are not checked for an Export menu.

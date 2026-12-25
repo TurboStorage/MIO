@@ -1,0 +1,228 @@
+{
+ "about": "Made-up values. saved is a run record, shared is its redacted copy, texts maps single texts to their redacted form.",
+ "saved": {
+  "schema_version": 3,
+  "app_version": "0.1.1",
+  "id": 1797643879201,
+  "label": "Fixture read",
+  "drive": "E:",
+  "drive_model": "Example NVMe SSD A",
+  "drive_serial_hash": "8f51ea03bb54",
+  "journal_file": "C:\\Users\\Alice Example\\AppData\\Local\\app\\run-1.jsonl",
+  "group": {
+   "id": "g1",
+   "index": 0,
+   "drives": [
+    "E:",
+    "F:"
+   ],
+   "parallel": true
+  },
+  "manifest": {
+   "target_path_hash": {
+    "value": "deadbeef1234",
+    "reason": null
+   },
+   "started_by": {
+    "value": "Alice Example",
+    "reason": null
+   },
+   "launched_from": {
+    "value": "Explorer",
+    "reason": null
+   },
+   "parent_process": {
+    "value": "pwsh.exe",
+    "reason": null
+   },
+   "start_control": {
+    "value": "cli",
+    "reason": null
+   },
+   "driver": {
+    "value": "StorNVMe, classic, on EXAMPLE-SERIAL-0001",
+    "reason": null
+   },
+   "driver_version": {
+    "value": "stornvme.sys 10.0.26100.1; C:\\Users\\Alice Example\\drivers\\filter.sys 1.0",
+    "reason": null
+   },
+   "filters": {
+    "value": "disk: made (\\Device\\HarddiskVolume5\\Client Work\\f.sys) on EXAMPLE-SERIAL-0001; volumes: none",
+    "reason": null
+   },
+   "firmware": {
+    "value": "FW1",
+    "reason": null
+   },
+   "writer_check": {
+    "value": null,
+    "reason": "D:\\Client Work\\Big Job\\data.bin could not be examined: access denied"
+   }
+  },
+  "probe_start": {
+   "target": "E:",
+   "identify": {
+    "serial": "EXAMPLE-SERIAL-0001 ",
+    "model": "Example NVMe SSD A",
+    "eui64": "0011223344556677"
+   },
+   "errors": {
+    "serial_guard": "drive EXAMPLE-SERIAL-0001 answered",
+    "snapshot": "'/mnt/alice-disk/bench' is not a drive letter (E:) or a disk number (PhysicalDrive1)"
+   },
+   "windows_serial": "EXAMPLE_SERIAL_0001.",
+   "sysfs_ctrl": {
+    "serial": {
+     "text": "EXAMPLE-SERIAL-0002",
+     "source": "sysfs"
+    }
+   },
+   "blockers": [
+    "secret-tool.exe (pid 4120) holds \\Device\\HarddiskVolume5\\Client Work\\a.bin"
+   ]
+  },
+  "results": [
+   {
+    "name": "4 KiB read",
+    "mbps": 1404221770.3139162,
+    "iops": 342827.58,
+    "series_file": "run-1.csv",
+    "series_file_dir": "C:\\Users\\Alice Example\\series",
+    "flags": [
+     "host_limited"
+    ],
+    "note": "Saved under /home/alice/runs/test.json",
+    "engine": "fio-windowsaio (fio-3.43)",
+    "seed": null,
+    "why": "Refused: the test file \\Device\\HarddiskVolume5\\Client Work\\a.bin is held open by another process:\nsecret tool.exe (pid 4120) holds E:\\a.bin"
+   }
+  ],
+  "error": "\\\\alice-server\\share\\bench: not found; see https://example.org/help"
+ },
+ "shared": {
+  "schema_version": 3,
+  "app_version": "0.1.1",
+  "id": 1797643879201,
+  "label": "Fixture read",
+  "drive": "[drive]",
+  "drive_model": "Example NVMe SSD A",
+  "group": {
+   "id": "g1",
+   "index": 0,
+   "drives": [
+    "[drive]",
+    "[drive]"
+   ],
+   "parallel": true
+  },
+  "manifest": {
+   "started_by": {
+    "value": "[redacted]",
+    "reason": null
+   },
+   "driver": {
+    "value": "StorNVMe, classic, on [redacted]",
+    "reason": null
+   },
+   "driver_version": {
+    "value": "stornvme.sys 10.0.26100.1; [path]",
+    "reason": null
+   },
+   "filters": {
+    "value": "disk: made ([path]: none",
+    "reason": null
+   },
+   "firmware": {
+    "value": "FW1",
+    "reason": null
+   },
+   "writer_check": {
+    "value": null,
+    "reason": "[path]: access denied"
+   }
+  },
+  "probe_start": {
+   "target": "[drive]",
+   "identify": {
+    "serial": "[redacted]",
+    "model": "Example NVMe SSD A",
+    "eui64": "[redacted]"
+   },
+   "errors": {
+    "serial_guard": "drive [redacted] answered",
+    "snapshot": "'[path]' is not a drive letter ([drive]) or a disk number (PhysicalDrive1)"
+   },
+   "windows_serial": "[redacted]",
+   "sysfs_ctrl": {
+    "serial": {
+     "text": "[redacted]",
+     "source": "[redacted]"
+    }
+   },
+   "blockers": [
+    "[redacted]"
+   ]
+  },
+  "results": [
+   {
+    "name": "4 KiB read",
+    "mbps": 1404221770.3139162,
+    "iops": 342827.58,
+    "series_file": "run-1.csv",
+    "flags": [
+     "host_limited"
+    ],
+    "note": "Saved under [path]",
+    "engine": "fio-windowsaio (fio-3.43)",
+    "seed": null,
+    "why": "Refused: the test file [path]\n[program] (pid 4120) holds [path]"
+   }
+  ],
+  "error": "[path]: not found; see https://example.org/help"
+ },
+ "texts": {
+  "c:\\users\\john smith\\x.json": "[path]",
+  "/mnt/disk one": "[path]",
+  "/bench": "[path]",
+  "/dev/nvme0n1": "/dev/nvme0n1",
+  "/dev/shm/x": "[path]",
+  "\\\\.\\PhysicalDrive1": "\\\\.\\PhysicalDrive1",
+  "read/write on both": "read/write on both",
+  "\"C:\\\\Users\\\\alice\\\\a.txt\" is open": "\"[path]\" is open",
+  "g:": "[drive]",
+  "ratio 3:4": "ratio 3:4",
+  "": "",
+  "https://example.org/home/x": "https://example.org/home/x",
+  "volume F: was full": "volume [drive] was full",
+  "file C:/Users/alice/a.bin (busy)": "file [path]",
+  "\\\\?\\C:\\data\\a": "[path]",
+  "\\\\?\\Volume{0a1b}\\x": "[path]",
+  "\\\\?\\UNC\\server\\share": "[path]",
+  "\\??\\C:\\x": "[path]",
+  "on \\Device\\HarddiskVolume5\\Client, Inc (old)\\b;c.bin: busy": "on [path]: busy",
+  "'C:\\Users\\O'Brien\\a, b (1).bin' is open": "'[path]' is open",
+  "mounted at /bench/alice, slow": "mounted at [path]",
+  "target=/scratch/x": "target=[path]",
+  "/dev/disk/by-id/nvme-EXAMPLE_0001": "[path]",
+  "/dev/mapper/alice-home": "[path]",
+  "on /dev/sda failed": "on /dev/sda failed",
+  "/dev/sda1: busy": "/dev/sda1: busy",
+  "\\\\.\\PhysicalDrive12 returned no data": "\\\\.\\PhysicalDrive12 returned no data",
+  "\\\\.\\PhysicalDrive1\\x": "[path]",
+  "1/2 or 3 / 4 and I/O": "1/2 or 3 / 4 and I/O",
+  "//server/share/x": "[path]",
+  "on //server/share/x: busy": "on [path]: busy",
+  "//home/alice/x": "[path]",
+  "file:///home/alice/x": "file:[path]",
+  "file://server/share/x": "file:[path]",
+  "smb://server/share/x": "smb:[path]",
+  "see http://example.org/home/x": "see http://example.org/home/x",
+  "~/Client Work/x": "~[path]",
+  "\\\\\\\\server\\\\share\\\\x": "[path]",
+  "\\\\server\\share\\x": "[path]",
+  "////////////////////////////////////////////////////////////alice": "[path]",
+  "a // b": "a // b",
+  "a, my tool.exe (pid 7), b.exe (pid 8)": "a, [program] (pid 7), [program] (pid 8)"
+ }
+}

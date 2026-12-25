@@ -1,17 +1,18 @@
 import { CloseIcon, GripIcon, MoveDownIcon, MoveUpIcon } from "./Icons";
 import { useEffect, useState } from "react";
 import type { DragEvent } from "react";
-import type { Live } from "../benchState";
+import { isDriveWork, type Live } from "../benchState";
 import type { Profile, Row } from "../benchProfile";
 import { estimateSecs } from "../benchProfile";
 import { flagLines } from "../benchValidity";
 import { row as makeRow, idleStep, precondStep, sprandomStep, trimStep } from "../benchmarks/kit";
-import { BENCH_ROW_MIME, BENCH_STEP_MIME, isStepKind, moveRow, stepKindOf } from "../benchStepDnd";
+import { BENCH_ROW_MIME, BENCH_STEP_MIME, clearActiveBenchDrag, getActiveBenchDrag, isStepKind, moveRow, setActiveBenchDrag, stepKindOf } from "../benchStepDnd";
 import type { StepKind } from "../benchStepDnd";
 import { fmtNum } from "./disks/units";
 import { useThrottledText } from "../a11y";
 import { LineChart } from "./AxisChart";
 import { ChartExport } from "./ChartExport";
+import { liveRunMetricRows } from "../export/chartRows";
 import { InfoTip } from "./InfoTip";
 import { CategoryChip } from "./CategoryChip";
 import { categoryIdOfProfile } from "../benchmarks/categories";
@@ -89,6 +90,11 @@ function activeStage(live: Live, profile: Profile): { stage: StageId; title: str
     quiet: "quiet", prepare: "prepare", precondition: "precond", warmup: "precond",
     measurement: "measure", retest: "measure", cleanup: "finish", idle: "quiet",
   };
+  if (isDriveWork(live.name)) {
+    return live.idle
+      ? { stage: "quiet", title: live.name, guide: "A drive can go on working after an erase or TRIM. MapIO reads a few blocks and the drive's logs every 10 s and goes on once it has seen no sign of work for long enough. At the time limit it goes on and marks the results." }
+      : { stage: "prepare", title: live.name, guide: "The erase runs inside the drive and cannot be stopped. Keep the PC on. The end is read from the drive's own log." };
+  }
   const row = profile.rows[live.index];
   const workload = row
     ? `${row.seq ? "Sequential" : "Random"} ${row.bs >= 1024 * 1024 ? `${(row.bs / (1024 * 1024)).toFixed(row.bs % (1024 * 1024) ? 1 : 0)} MiB` : `${Math.round(row.bs / 1024)} KiB`} · ${row.read}% read / ${100 - row.read}% write · QD${row.qd} × ${row.threads} thread${row.threads === 1 ? "" : "s"}`
@@ -233,6 +239,7 @@ export function BenchProgressHub({
   };
 
   const isBenchDrag = (e: DragEvent<HTMLElement>) => {
+    if (getActiveBenchDrag()) return true;
     const types = Array.from(e.dataTransfer.types);
     return types.includes(BENCH_ROW_MIME) || types.includes(BENCH_STEP_MIME);
   };
@@ -241,7 +248,9 @@ export function BenchProgressHub({
   const acceptDrag = (e: DragEvent<HTMLElement>, at: number) => {
     if (running || !isBenchDrag(e)) return;
     e.preventDefault();
-    e.dataTransfer.dropEffect = Array.from(e.dataTransfer.types).includes(BENCH_ROW_MIME) ? "move" : "copy";
+    const active = getActiveBenchDrag();
+    const isRow = active ? active.kind === "row" : Array.from(e.dataTransfer.types).includes(BENCH_ROW_MIME);
+    e.dataTransfer.dropEffect = isRow ? "move" : "copy";
     setDropAt((prev) => (prev === at ? prev : at));
   };
 
@@ -254,9 +263,11 @@ export function BenchProgressHub({
   const dropOn = (e: DragEvent<HTMLElement>, at: number) => {
     if (running || !isBenchDrag(e)) return;
     e.preventDefault();
+    const active = getActiveBenchDrag();
+    clearActiveBenchDrag();
     setDropAt(null);
     setDraggingId(null);
-    const rowId = e.dataTransfer.getData(BENCH_ROW_MIME);
+    const rowId = e.dataTransfer.getData(BENCH_ROW_MIME) || (active?.kind === "row" ? active.id : "");
     if (rowId) {
       const from = profile.rows.findIndex((r) => r.id === rowId);
       if (from < 0) return;
@@ -264,7 +275,7 @@ export function BenchProgressHub({
       if (rows.some((r, i) => r !== profile.rows[i])) onProfileChange({ ...profile, rows });
       return;
     }
-    const kind = e.dataTransfer.getData(BENCH_STEP_MIME);
+    const kind = e.dataTransfer.getData(BENCH_STEP_MIME) || (active?.kind === "step" ? active.step : "");
     if (!isStepKind(kind)) return;
     const rows = profile.rows.slice();
     rows.splice(at, 0, makeStep(kind));
@@ -303,11 +314,13 @@ export function BenchProgressHub({
         data-bph-row-id={r.id}
         draggable={!running}
         onDragStart={(e) => {
+          setActiveBenchDrag({ kind: "row", id: r.id });
           e.dataTransfer.setData(BENCH_ROW_MIME, r.id);
+          e.dataTransfer.setData("text/plain", r.id);
           e.dataTransfer.effectAllowed = "move";
           setDraggingId(r.id);
         }}
-        onDragEnd={() => { setDraggingId(null); setDropAt(null); }}
+        onDragEnd={() => { clearActiveBenchDrag(); setDraggingId(null); setDropAt(null); }}
         onDragOver={(e) => hoverCard(e, index)}
         onDrop={(e) => dropCard(e, index)}
       >
@@ -419,7 +432,7 @@ export function BenchProgressHub({
   const phaseProgress = live.prepare != null
     ? { label: "File preparation", pct: Math.max(0, Math.min(100, live.prepare)) }
     : live.idle
-      ? { label: "Planned idle", pct: Math.max(0, Math.min(100, (1 - live.idle.remaining_s / Math.max(1, live.idle.total_s)) * 100)) }
+      ? { label: isDriveWork(live.name) ? "Quiet so far" : "Planned idle", pct: Math.max(0, Math.min(100, (1 - live.idle.remaining_s / Math.max(1, live.idle.total_s)) * 100)) }
       : live.pass && live.pass.secs > 0 && live.elapsedS != null
         ? { label: live.pass.warmup ? "Warm-up pass" : "Current pass", pct: Math.max(0, Math.min(99, live.elapsedS / live.pass.secs * 100)) }
         : null;
@@ -516,7 +529,12 @@ export function BenchProgressHub({
 
       {!live.error && live.prepare == null && live.idle == null && (
         <div className="br-live-block">
-          <div className="cb-head"><div className="dk-sub">Live speed and IOPS</div><ChartExport scope=".br-live-block" formats={["png"]} /></div>
+          <div className="cb-head"><div className="dk-sub">Live speed and IOPS</div><ChartExport
+            scope=".br-live-block"
+            formats={["png"]}
+            title="Live benchmark throughput and IOPS"
+            rows={() => liveRunMetricRows(live.bps, live.iops, 0.1, activeRow?.name ?? live.name ?? live.phase ?? "")}
+          /></div>
           <div className="dk-grid br-live">
             <LineChart height={cockpit ? 190 : 110} stepS={0.1} yfmt={spd} series={[{ values: live.bps, color: readColor, label: "speed" }]} />
             <LineChart height={cockpit ? 190 : 110} stepS={0.1} yfmt={fmtNum} series={[{ values: live.iops, color: writeColor, label: "IOPS" }]} />

@@ -1,7 +1,7 @@
 //! Memory and GPU monitor: one sample a second of how full RAM and video memory are, what sits in them,
 //! and who is using the GPU. Sources: GlobalMemoryStatusEx, GetPerformanceInfo, per-process memory counters,
 //! DXGI (adapter names and video memory size), the Windows "GPU Engine / GPU Adapter Memory / GPU Process Memory"
-//! performance counters, and nvidia-smi (temperature, power, clocks, fan) when it is installed.
+//! performance counters, and NVML or nvidia-smi (temperature, power, clocks, fan) when NVIDIA's driver is installed.
 
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -376,8 +376,19 @@ fn proc_name(h: HANDLE, pid: u32) -> String {
     format!("pid {pid}")
 }
 
+/// Every process, largest working set first: from the process table, or process by process when Windows refuses that.
+fn processes(table: &mut crate::proc_table::Table, snaps: &mut Vec<crate::sys_cpu::ProcSnap>) -> Vec<ProcMem> {
+    match table.read() {
+        Some((procs, s)) => {
+            *snaps = s;
+            procs
+        }
+        None => processes_one_by_one(snaps),
+    }
+}
+
 #[allow(clippy::field_reassign_with_default)] // set field by field after Default; a literal would hide the layout being set
-fn processes(snaps: &mut Vec<crate::sys_cpu::ProcSnap>) -> Vec<ProcMem> {
+fn processes_one_by_one(snaps: &mut Vec<crate::sys_cpu::ProcSnap>) -> Vec<ProcMem> {
     let mut pids = vec![0u32; 4096];
     let mut needed = 0u32;
     unsafe {
@@ -444,22 +455,22 @@ fn adapters() -> Vec<Adapter> {
     out
 }
 
-#[derive(Clone, Default)]
-struct Nv {
-    name: String,
-    temp: Option<f64>,
-    power: Option<f64>,
-    power_limit: Option<f64>,
-    clock: Option<f64>,
-    clock_max: Option<f64>,
-    mem_clock: Option<f64>,
-    fan: Option<f64>,
-    pstate: Option<String>,
-    pcie_link: Option<String>,
-    pcie_max: Option<String>,
+#[derive(Clone, Default, Debug)]
+pub(crate) struct Nv {
+    pub name: String,
+    pub temp: Option<f64>,
+    pub power: Option<f64>,
+    pub power_limit: Option<f64>,
+    pub clock: Option<f64>,
+    pub clock_max: Option<f64>,
+    pub mem_clock: Option<f64>,
+    pub fan: Option<f64>,
+    pub pstate: Option<String>,
+    pub pcie_link: Option<String>,
+    pub pcie_max: Option<String>,
 }
 
-fn fmt_pcie(gen: Option<u64>, width: Option<u64>) -> Option<String> {
+pub(crate) fn fmt_pcie(gen: Option<u64>, width: Option<u64>) -> Option<String> {
     let (g, w) = (gen?, width?);
     if g == 0 || w == 0 {
         return None;
@@ -615,7 +626,77 @@ fn adapter_luid(n: &str) -> Option<String> {
     Some(n[li..].split('_').take(3).collect::<Vec<_>>().join("_").to_lowercase())
 }
 
-fn sample(c: &Counters, ads: &[Adapter], nv: &[Nv], prev_pids: &mut HashMap<u32, String>, cpu_st: &mut crate::sys_cpu::State) -> SysFrame {
+/// The few readings the memory and graphics alerts need, once a second while the window cannot be seen.
+struct AlertCounters {
+    q: Query,
+    ded: Option<isize>,
+}
+
+impl AlertCounters {
+    fn open() -> Option<AlertCounters> {
+        let q = Query::open()?;
+        let ded = q.add("\\GPU Adapter Memory(*)\\Dedicated Usage");
+        Some(AlertCounters { q, ded })
+    }
+
+    fn read(&self, ads: &[Adapter], nv: &[Nv], table: &mut crate::proc_table::Table) -> crate::background::Reading {
+        self.q.collect();
+        let mut ded: HashMap<String, f64> = HashMap::new();
+        for (n, v) in named(self.ded) {
+            if let Some(l) = adapter_luid(&n) {
+                ded.insert(l, v);
+            }
+        }
+        let mut cards = nv.iter();
+        let gpus = ads
+            .iter()
+            .map(|a| crate::background::GpuReading {
+                luid: a.luid.clone(),
+                name: a.name.clone(),
+                used: ded.get(&a.luid).copied().unwrap_or(0.0) as u64,
+                total: a.vram,
+                temp_c: if a.vendor == "NVIDIA" { cards.next().and_then(|n| n.temp) } else { None },
+            })
+            .collect();
+        let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        let known = unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok();
+        let mut procs: HashMap<String, u64> = HashMap::new();
+        for p in processes(table, &mut Vec::new()).into_iter().take(PROCS_SHOWN) {
+            *procs.entry(p.name).or_default() += p.working_set;
+        }
+        crate::background::Reading {
+            t: unix_ms(),
+            ram_used: if known { m.ullTotalPhys.saturating_sub(m.ullAvailPhys) } else { 0 },
+            ram_total: if known { m.ullTotalPhys } else { 0 },
+            gpus,
+            procs,
+        }
+    }
+}
+
+/// How many processes a frame lists, largest working set first. The growth alert judges the same ones.
+const PROCS_SHOWN: usize = 80;
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// What the alerts need from a full frame, so the minute before the window was hidden counts too.
+fn reading_of(f: &SysFrame) -> crate::background::Reading {
+    let mut procs: HashMap<String, u64> = HashMap::new();
+    for p in &f.procs {
+        *procs.entry(p.name.clone()).or_default() += p.working_set;
+    }
+    crate::background::Reading {
+        t: f.t,
+        ram_used: f.ram.in_use,
+        ram_total: f.ram.total,
+        gpus: f.gpus.iter().map(|g| crate::background::GpuReading { luid: g.luid.clone(), name: g.name.clone(), used: g.dedicated_used, total: g.vram_total, temp_c: g.temp_c }).collect(),
+        procs,
+    }
+}
+
+fn sample(c: &Counters, ads: &[Adapter], nv: &[Nv], table: &mut crate::proc_table::Table, prev_pids: &mut HashMap<u32, String>, cpu_st: &mut crate::sys_cpu::State) -> SysFrame {
     c.q.collect();
     let mut ram = Ram::default();
     unsafe {
@@ -652,7 +733,7 @@ fn sample(c: &Counters, ads: &[Adapter], nv: &[Nv], prev_pids: &mut HashMap<u32,
     }
 
     let mut snaps = Vec::new();
-    let procs = processes(&mut snaps);
+    let procs = processes(table, &mut snaps);
     let (cpu, proc_io, _machine_ticks) = cpu_st.tick(crate::sys_cpu::system_totals(), &snaps);
     ram.compressed = procs.iter().find(|p| p.name.eq_ignore_ascii_case("Memory Compression")).map(|p| p.working_set).unwrap_or(0);
     for p in &procs {
@@ -756,34 +837,69 @@ fn sample(c: &Counters, ads: &[Adapter], nv: &[Nv], prev_pids: &mut HashMap<u32,
             }
         }
     }
-    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-    SysFrame { t, ram, procs: procs.into_iter().take(80).collect(), gpus, cpu, proc_io }
+    SysFrame { t: unix_ms(), ram, procs: procs.into_iter().take(PROCS_SHOWN).collect(), gpus, cpu, proc_io }
 }
 
-/// Starts the sampler. `emit` receives a frame every second.
-pub fn spawn(emit: impl Fn(SysFrame) + Send + 'static) {
+/// Starts the sampler. `emit` receives a frame every second, or every `background::SLOW` while the window cannot be seen.
+/// In that time the memory and graphics alerts are still judged every second, and `alert` receives the active ones.
+pub fn spawn(emit: impl Fn(SysFrame) + Send + 'static, alert: impl Fn(Vec<crate::background::ActiveAlert>) + Send + 'static) {
     let nv: Arc<Mutex<Vec<Nv>>> = Arc::new(Mutex::new(Vec::new()));
     let nv2 = nv.clone();
-    let _ = std::thread::Builder::new().name("mapio-nvsmi".into()).spawn(move || loop {
-        if crate::quiet::active() { std::thread::sleep(Duration::from_millis(500)); continue; } // no helper process during a benchmark
-        *nv2.lock() = nvidia_smi();
-        std::thread::sleep(Duration::from_secs(2));
+    let _ = std::thread::Builder::new().name("mapio-nvsmi".into()).spawn(move || {
+        let mut lib = None;
+        loop {
+            if crate::quiet::active() { std::thread::sleep(Duration::from_millis(500)); continue; } // no helper process during a benchmark
+            lib = lib.or_else(crate::nvml::Nvml::open);
+            let read = lib.as_ref().and_then(|l| l.read());
+            if read.is_none() {
+                lib = None; // the driver went away (an update): open it again next time
+            }
+            *nv2.lock() = read.unwrap_or_else(nvidia_smi);
+            std::thread::sleep(Duration::from_secs(2));
+        }
     });
     let _ = std::thread::Builder::new().name("mapio-sysmon".into()).spawn(move || {
         let Some(c) = counters() else { return };
         let ads = adapters();
         let mut names: HashMap<u32, String> = HashMap::new();
         let mut last = Instant::now();
+        let mut last_full: Option<Instant> = None;
         let mut cpu_st = crate::sys_cpu::State::default();
+        let mut table = crate::proc_table::Table::default();
+        let mut few: Option<AlertCounters> = None;
+        // The last minute (and a little more) of what the alerts judge.
+        let mut minute: std::collections::VecDeque<crate::background::Reading> = Default::default();
         loop {
             std::thread::sleep(Duration::from_millis(1000).saturating_sub(last.elapsed().min(Duration::from_millis(900))));
             last = Instant::now();
             if crate::quiet::active() { continue; } // a benchmark is measuring: no sampling
             let n = nv.lock().clone();
-            if names.len() > 20_000 {
-                names.clear();
+            let hidden = crate::background::active();
+            if !hidden || last_full.is_none_or(|t| t.elapsed() >= crate::background::SLOW) {
+                last_full = Some(last);
+                if names.len() > 20_000 {
+                    names.clear();
+                }
+                let f = sample(&c, &ads, &n, &mut table, &mut names, &mut cpu_st);
+                minute.push_back(reading_of(&f));
+                emit(f);
+            } else if crate::background::alerts().enabled {
+                few = few.or_else(AlertCounters::open);
+                if let Some(k) = &few {
+                    minute.push_back(k.read(&ads, &n, &mut table));
+                }
+            } else {
+                continue;
             }
-            emit(sample(&c, &ads, &n, &mut names, &mut cpu_st));
+            while minute.len() > 90 {
+                minute.pop_front();
+            }
+            if hidden {
+                let active = crate::background::evaluate(minute.make_contiguous(), &crate::background::alerts());
+                if !active.is_empty() {
+                    alert(active);
+                }
+            }
         }
     });
 }
@@ -791,6 +907,47 @@ pub fn spawn(emit: impl Fn(SysFrame) + Send + 'static) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "compares NVML with nvidia-smi on this host: needs an NVIDIA card and driver"]
+    fn nvml_reads_what_nvidia_smi_shows() {
+        let smi = nvidia_smi();
+        let t = Instant::now();
+        let lib = crate::nvml::Nvml::open().expect("nvml.dll");
+        let opened = t.elapsed();
+        let t = Instant::now();
+        let got = lib.read().expect("cards");
+        println!("open {opened:?}, read {:?}\n{got:?}\n{smi:?}", t.elapsed());
+        assert_eq!(got.len(), smi.len());
+        for (a, b) in got.iter().zip(&smi) {
+            assert_eq!((&a.name, &a.pcie_max, a.power_limit, a.clock_max), (&b.name, &b.pcie_max, b.power_limit, b.clock_max));
+            assert_eq!((a.temp.is_some(), a.power.is_some(), a.clock.is_some(), a.mem_clock.is_some(), a.fan.is_some(), a.pstate.is_some()), (b.temp.is_some(), b.power.is_some(), b.clock.is_some(), b.mem_clock.is_some(), b.fan.is_some(), b.pstate.is_some()));
+            assert!((a.temp.unwrap_or(0.0) - b.temp.unwrap_or(0.0)).abs() <= 5.0);
+        }
+    }
+
+    #[test]
+    #[ignore = "times the parts of one system sample on this host: needs the live counters"]
+    fn cost_of_each_part() {
+        let time = |what: &str, f: &mut dyn FnMut()| {
+            f();
+            let t = Instant::now();
+            for _ in 0..20 { f(); }
+            println!("{what:<34} {:.2} ms", t.elapsed().as_secs_f64() * 1000.0 / 20.0);
+        };
+        let c = counters().expect("counters");
+        let ads = adapters();
+        let (mut table, mut names, mut st) = (crate::proc_table::Table::default(), HashMap::new(), crate::sys_cpu::State::default());
+        time("whole frame", &mut || { sample(&c, &ads, &[], &mut table, &mut names, &mut st); });
+        time("collect all counters", &mut || c.q.collect());
+        time("format graphics engines", &mut || { named(c.gpu_eng); });
+        time("format graphics memory", &mut || { named(c.gpu_pded); named(c.gpu_psh); named(c.gpu_ded); named(c.gpu_sh); });
+        time("processes, one table", &mut || { table.read(); });
+        time("processes, one by one", &mut || { processes_one_by_one(&mut Vec::new()); });
+        time("memory module temperatures", &mut || { crate::pawnio_ram::read_dimm_temps(); read_hwinfo_ram_temps(); });
+        let k = AlertCounters::open().unwrap();
+        time("alert reading", &mut || { k.read(&ads, &[], &mut table); });
+    }
 
     #[test]
     #[ignore = "reads live Windows GPU performance counters and nvidia-smi on this host: needs the real counters and driver"]
@@ -808,9 +965,9 @@ pub(crate) mod tests {
         for (n, _) in named(c.gpu_eng) { if let Some(l) = adapter_luid(&n) { set.insert(l); } }
         println!("pdh luids {:?}", set);
         let mut names = HashMap::new();
-        let _ = sample(&c, &ads, &nv, &mut names, &mut crate::sys_cpu::State::default());
+        let _ = sample(&c, &ads, &nv, &mut crate::proc_table::Table::default(), &mut names, &mut crate::sys_cpu::State::default());
         std::thread::sleep(Duration::from_millis(1100));
-        let f = sample(&c, &ads, &nv, &mut names, &mut crate::sys_cpu::State::default());
+        let f = sample(&c, &ads, &nv, &mut crate::proc_table::Table::default(), &mut names, &mut crate::sys_cpu::State::default());
         let g = |b: u64| b as f64 / 1e9;
         println!("RAM total {:.1} GB in use {:.1} standby {:.1} modified {:.2} free {:.1} commit {:.1}/{:.1} compressed {:.2} cache {:.1} nonpaged {:.2} paged {:.2} procs {} threads {} handles {} faults/s {:.0}", g(f.ram.total), g(f.ram.in_use), g(f.ram.standby), g(f.ram.modified), g(f.ram.free), g(f.ram.commit), g(f.ram.commit_limit), g(f.ram.compressed), g(f.ram.system_cache), g(f.ram.kernel_nonpaged), g(f.ram.kernel_paged), f.ram.processes, f.ram.threads, f.ram.handles, f.ram.faults_per_s);
         for p in f.procs.iter().take(6) {

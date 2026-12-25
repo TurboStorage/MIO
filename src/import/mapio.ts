@@ -31,5 +31,23 @@ export function parseMapio(text: string, file: string) {
       ios: number(number(r.ops_r,true) + number(r.ops_w,true),true), hist: r.hist.map(x => number(x,true)),
       p50_us: latency(r.p50_us), p99_us: latency(r.p99_us), p999_us: latency(r.p999_us) });
   });
-  return mkRun("mapio", run.app_version, file, rows, notes, number(run.when,true));
+  const imported=mkRun("mapio", run.app_version, file, rows, notes, number(run.when,true));
+  if(run.cell!=null) {
+    const c=object(run.cell);
+    const host=number(c.host,true), member=number(c.member,true);
+    if(host>=2**48 || member>=2**48)return invalid("Invalid group identity");
+    imported.group={
+      cell:{host,member,launch_ms:number(c.launch_ms,true)},
+      status:run.fixture_only?"fixture":run.status,
+      durable_outcome:run.durable_outcome==null?undefined:run.durable_outcome==="complete"?"complete":"incomplete",
+      results:run.results.map((value,i)=>{
+        const record=object(value);
+        const {bs,qd,threads,seq,read_pct}=rows[i];
+        return {bs,qd,threads,seq,read_pct,secs:number(record.secs),
+          start_ms:record.start_ms==null?undefined:number(record.start_ms,true),
+          end_ms:record.end_ms==null?undefined:number(record.end_ms,true)};
+      }),
+    };
+  }
+  return imported;
 }

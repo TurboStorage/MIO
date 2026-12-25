@@ -24,7 +24,7 @@ export type Attr<T> = { Value: T } | { Unknown: string };
 
 export type ProbeIdentify = {
   vid: number; ssvid: number; serial: string; model: string; firmware: string; cntlid: number;
-  tnvmcap: number; nn: number; oncs: number; oacs: number; wctemp: number; cctemp: number; vwc: number;
+  tnvmcap: number; nn: number; oncs: number; oacs: number; sanicap?: number; wctemp: number; cctemp: number; vwc: number;
 };
 export type ProbeLbaFormat = { ms: number; lbads: number; rp: number };
 export type ProbeNamespace = {

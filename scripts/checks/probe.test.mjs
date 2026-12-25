@@ -208,12 +208,12 @@ test("lock holders: a blockers list is its own card; the not-read reason shows o
 });
 
 test("SMART deltas: data written, percentage used and temperature, with the change", () => {
-  const start = { smart: { data_units_written: 34756060, percentage_used: 1, composite_temp_k: 302 } };
-  const end = { smart: { data_units_written: 34756060 + 2000, percentage_used: 2, composite_temp_k: 311 } };
+  const start = { smart: { data_units_written: 7337636, percentage_used: 1, composite_temp_k: 302 } };
+  const end = { smart: { data_units_written: 7337636 + 2000, percentage_used: 2, composite_temp_k: 311 } };
   const rows = P.smartDeltaRows(start, end);
   const row = (label) => rows.find((r) => r.label === label);
   assert.equal(row("Data written").delta, P.bytesText(2000 * 512000));
-  assert.equal(row("Data written").start, P.bytesText(34756060 * 512000));
+  assert.equal(row("Data written").start, P.bytesText(7337636 * 512000));
   assert.equal(row("Percentage used").delta, "1 pts");
   assert.equal(row("Percentage used").end, "2 %");
   assert.equal(row("Temperature").start, "29 °C");

@@ -2289,6 +2289,7 @@ fn unheld_locks() -> VolumeLocks {
         binding: std::sync::Mutex::new(None),
         format_hold: std::sync::Mutex::new(None),
         refusal: std::sync::Mutex::new(None),
+        armed: std::sync::Mutex::new(None),
     }
 }
 
@@ -2309,7 +2310,7 @@ fn fmt_hold_never_runs_the_format_when_the_handle_is_released() {
         |m: String| m,
         |_| Ok(()),
     );
-    assert!(!ran.get(), "no Format runs without a held handle");
+    assert!(!ran.get(), "no secure erase runs without a held handle");
     assert!(r.unwrap_err().starts_with("Refused:"));
     assert!(!lock.guard_not_owned(), "an O_EXCL hold belongs to MapIO on Linux");
 }
@@ -2357,34 +2358,33 @@ fn fmt_hold_flock_stand_in_is_not_exclusive_so_nothing_is_sent() {
         |m: String| m,
         |_| Ok(()),
     );
-    assert!(!ran.get(), "a flock is not kernel-exclusive: no Format");
+    assert!(!ran.get(), "a flock is not kernel-exclusive: no secure erase");
     assert!(r.unwrap_err().contains("does not hold"));
     drop(lock);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn fmt_hold_sanitize_is_refused_on_linux_before_anything_runs() {
-    let Some((dir, dev)) = scratch_block_stand_in("mapio-fmt-hold-sanitize") else { return };
-    let lock = acquire_coordinator_handle(&dev.dev_path, true).expect("exclusive stand-in hold");
-    lock.bind_identity(&dev, "SERIAL_NVME0N1", BlockSafetyAudit::default());
-    let ran = Cell::new(false);
-    let r: Result<(), String> = lock.with_format_hold(
-        crate::bench::offline::HoldReason::SanitizeUnverified,
-        None,
-        |_gate| {
-            ran.set(true);
-            Ok(())
-        },
-        |_: &String| false,
-        |_: &()| false,
-        |m: String| m,
-        |m: String| m,
-        |_| Ok(()),
-    );
-    assert!(!ran.get(), "a Sanitize is not sent under one namespace hold");
-    assert_eq!(r.unwrap_err(), crate::bench::format_hold::SANITIZE_REFUSAL);
-    drop(lock);
+fn fmt_hold_an_unproven_erase_keeps_its_hold_until_it_is_taken_back() {
+    let Some((dir, dev)) = scratch_block_stand_in("mapio-fmt-hold-kept") else { return };
+    let serial = format!("KEPT-{}", std::process::id());
+    let lock = acquire_coordinator_handle(&dev.dev_path, false).expect("stand-in hold");
+    lock.bind_identity(&dev, &serial, BlockSafetyAudit::default());
+    *lock.format_hold.lock().unwrap() = Some(crate::bench::offline::HoldReason::SanitizeUnverified);
+    let e = lock.finish_with(None).unwrap_err();
+    assert!(e.contains("is kept, not released") && e.contains("Verify") && e.contains(&serial), "{e}");
+    assert!(acquire_coordinator_handle(&dev.dev_path, false).is_err(), "nothing else can take the disk");
+    let back = take_kept(&serial).expect("the hold is there for the user's Verify");
+    assert!(take_kept(&serial).is_none());
+    assert_eq!(back.bound_namespace(), Some(dev.name.clone()));
+    // a check that did not pass drops the lock: it is kept again, not freed
+    drop(back);
+    let back = take_kept(&serial).expect("kept again");
+    // a check that passed clears the hold first, and then the disk is free
+    *back.format_hold.lock().unwrap() = None;
+    drop(back);
+    assert!(take_kept(&serial).is_none());
+    assert!(acquire_coordinator_handle(&dev.dev_path, false).is_ok(), "the disk is free again");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2554,31 +2554,16 @@ fn the_controller_behind_a_multipath_head_is_refused_not_guessed() {
 }
 
 #[test]
-fn a_purge_target_and_a_held_namespace_that_disagree_are_refused_before_the_send() {
-    // The disk list sorts nvme10n1 before nvme1n1, so disk number 1 means nvme10n1 to the purge and controller 1 (nvme1n1) to the
-    // raw-run resolver. Both resolve, and they name different namespaces: the bound check refuses the send.
-    let root = named_controller_tree(
-        "disagree",
-        &[("nvme0n1", "nvme0", "SER-A"), ("nvme10n1", "nvme10", "SER-X"), ("nvme1n1", "nvme1", "SER-B")],
-    );
+fn the_purge_and_the_run_mean_the_same_disk_by_a_number() {
+    // Sorted by name nvme10n1 comes before nvme1n1, and another disk can come before both: the number is never a place in a list.
+    let root = named_controller_tree("one-number", &[("nvme0n1", "nvme0", "SER-A"), ("nvme10n1", "nvme10", "SER-X"), ("nvme1n1", "nvme1", "SER-B"), ("nvme2n1", "nvme2", "SER-C"), ("nvme2n2", "nvme2", "SER-C")]);
     let (sys, dev) = (root.join("sys"), root.join("dev"));
-    let held = resolve_canonical_block_device(&sys, &dev, 1, Some("SER-B")).unwrap();
-    assert_eq!(held.name, "nvme1n1", "the lock resolves controller instance 1");
-    let (purge_name, purge_ctrl) = crate::purge::linux_dev::target_in(&sys.join("block"), 1).unwrap();
-    assert_eq!((purge_name.as_str(), purge_ctrl.as_str()), ("nvme10n1", "/dev/nvme10"), "the purge resolves list index 1");
-    let sent = std::cell::Cell::new(false);
-    let e = crate::bench::format_hold::send_on_bound(
-        &held.name,
-        &purge_name,
-        || {
-            sent.set(true);
-            Ok::<(), String>(())
-        },
-        |m: String| m,
-    )
-    .unwrap_err();
-    assert!(!sent.get(), "the Format is not sent when the two resolvers disagree");
-    assert!(e.starts_with("Refused:") && e.contains("nvme1n1") && e.contains("nvme10n1"), "{e}");
+    for (n, serial, name) in [(0, "SER-A", "nvme0n1"), (1, "SER-B", "nvme1n1"), (10, "SER-X", "nvme10n1")] {
+        assert_eq!(resolve_canonical_block_device(&sys, &dev, n, Some(serial)).unwrap().name, name);
+        assert_eq!(crate::purge::linux_dev::target_in(&sys.join("block"), n), Ok((name.to_string(), format!("/dev/nvme{n}"))));
+    }
+    assert!(crate::purge::linux_dev::target_in(&sys.join("block"), 2).unwrap_err().contains("more than one namespace"));
+    assert!(crate::purge::linux_dev::target_in(&sys.join("block"), 3).unwrap_err().contains("no namespace"));
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -2628,6 +2613,7 @@ fn a_filesystem_in_a_partition_is_found_and_a_table_inside_one_is_never_taken_as
 fn writer_marker(pid: u32, boot_id: &str, proc_start: u64) -> super::super::offline::Marker {
     super::super::offline::Marker {
         want: None,
+        sanitize: None,
         hold: Some("format".into()),
         serial: "SERIAL_WRITER".into(),
         model: "Test".into(),
@@ -3057,7 +3043,7 @@ fn a_controller_or_namespace_node_held_by_another_process_refuses_the_lock_and_t
     std::fs::remove_file(proc_fs.join("100/fd/3")).unwrap();
     std::os::unix::fs::symlink("/dev/nvme0", proc_fs.join("100/fd/3")).unwrap();
     let store = super::super::offline::FileMarkers::new(root.join("markers"));
-    let roots = LockRoots { sys: &sys, proc_fs: &proc_fs, dev_root: &dev_root, store: &store, devno_of: controller_node_devno, verify_identity: accept_fixture_identity };
+    let roots = LockRoots { root: &root, sys: &sys, proc_fs: &proc_fs, dev_root: &dev_root, store: &store, devno_of: controller_node_devno, verify_identity: accept_fixture_identity };
     let err = match lock_audited_dev_in(roots, holder_dev(&dev_path), "SERIAL_HOLDER", false, false) {
         Ok(_) => panic!("a holder of the controller node must refuse the lock"),
         Err(e) => e,
@@ -3066,7 +3052,7 @@ fn a_controller_or_namespace_node_held_by_another_process_refuses_the_lock_and_t
     // The generic node: a holder of `/dev/ng0n1` refuses the same way.
     std::fs::remove_file(proc_fs.join("100/fd/3")).unwrap();
     std::os::unix::fs::symlink("/dev/ng0n1", proc_fs.join("100/fd/3")).unwrap();
-    let roots = LockRoots { sys: &sys, proc_fs: &proc_fs, dev_root: &dev_root, store: &store, devno_of: generic_node_devno, verify_identity: accept_fixture_identity };
+    let roots = LockRoots { root: &root, sys: &sys, proc_fs: &proc_fs, dev_root: &dev_root, store: &store, devno_of: generic_node_devno, verify_identity: accept_fixture_identity };
     assert!(lock_audited_dev_in(roots, holder_dev(&dev_path), "SERIAL_HOLDER", false, false).is_err(), "a holder of the generic node refuses too");
     // The send gate: the controller's holder, seen by the pre-send check, refuses with the node named.
     std::fs::remove_file(proc_fs.join("100/fd/3")).unwrap();
@@ -3165,13 +3151,64 @@ fn the_m1_lock_refuses_a_filesystem_in_partition_one_before_any_hold_is_bound() 
     let dev = CanonicalBlockDev { name: "nvme0n1".into(), dev_path, major: 259, minor: 0, serial: "SERIAL_M1".into(), model: "Test".into() };
     let store = super::super::offline::FileMarkers::new(root.join("markers"));
     // The flock stand-in opens the scratch file (no O_EXCL on a regular file); production passes O_EXCL.
-    let roots = LockRoots { sys: &sys, proc_fs: &proc_fs, dev_root: &dev_root, store: &store, devno_of: fixture_devno_of, verify_identity: verify_live_fd };
+    let roots = LockRoots { root: &root, sys: &sys, proc_fs: &proc_fs, dev_root: &dev_root, store: &store, devno_of: fixture_devno_of, verify_identity: verify_live_fd };
     let err = match lock_audited_dev_in(roots, dev, "SERIAL_M1", true, false) {
         Ok(_) => panic!("a filesystem in partition 1 must refuse the purge lock"),
         Err(e) => e,
     };
     assert!(err.contains("FAT filesystem"), "{err}");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A second disk with one empty, unmounted partition: whether a purge may take it depends on what udev, fstab and the boot
+/// entry say about that partition.
+#[test]
+fn the_purge_lock_refuses_an_unmounted_boot_or_system_partition_and_takes_an_empty_data_partition() {
+    const DATA: &str = "E:ID_PART_ENTRY_TYPE=0fc63daf-8483-4772-8e79-3d69d8477de4\nE:ID_PART_ENTRY_UUID=aa-01\n";
+    let attempt = |case: &str, udev: Option<&str>, fstab: &str, purge_next: bool| {
+        let root = std::env::temp_dir().join(format!("mapio-system-lock-{case}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (sys, proc_fs, dev_root) = (root.join("sys"), root.join("proc"), root.join("dev"));
+        for d in ["sys/block/nvme0n1/nvme0n1p1", "proc/self", "dev", "etc", "run/udev/data"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        for (f, text) in [
+            ("sys/block/nvme0n1/dev", "259:0\n"),
+            ("sys/block/nvme0n1/nvme0n1p1/dev", "259:1\n"),
+            ("sys/block/nvme0n1/nvme0n1p1/partition", "1"),
+            ("sys/block/nvme0n1/nvme0n1p1/start", "2048"),
+            ("sys/block/nvme0n1/nvme0n1p1/size", "2048"),
+            ("proc/self/mountinfo", "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n"),
+            ("proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n"),
+            ("proc/cmdline", "ro quiet\n"),
+            ("run/udev/data/b259:0", "E:ID_PART_TABLE_TYPE=gpt\n"),
+            ("etc/fstab", fstab),
+        ] {
+            std::fs::write(root.join(f), text).unwrap();
+        }
+        if let Some(text) = udev {
+            std::fs::write(root.join("run/udev/data/b259:1"), text).unwrap();
+        }
+        std::os::unix::fs::symlink("nvme0", sys.join("block/nvme0n1/device")).unwrap();
+        write_controller(&sys, "nvme0", "245:0");
+        let dev_path = root.join("nvme0n1");
+        std::fs::write(&dev_path, vec![0u8; 3 << 20]).unwrap();
+        let dev = CanonicalBlockDev { name: "nvme0n1".into(), dev_path, major: 259, minor: 0, serial: format!("SERIAL_{case}"), model: "Test".into() };
+        let store = super::super::offline::FileMarkers::new(root.join("markers"));
+        let roots = LockRoots { root: &root, sys: &sys, proc_fs: &proc_fs, dev_root: &dev_root, store: &store, devno_of: no_holder_devno_of, verify_identity: accept_fixture_identity };
+        let r = lock_audited_dev_in(roots, dev, &format!("SERIAL_{case}"), purge_next, false).map(drop);
+        let _ = std::fs::remove_dir_all(&root);
+        r
+    };
+    attempt("data", Some(DATA), "", true).expect("an empty data partition may be purged");
+    let e = attempt("efi", Some("E:ID_PART_ENTRY_TYPE=c12a7328-f81f-11d2-ba4b-00a0c93ec93b\n"), "", true).unwrap_err();
+    assert!(e.contains("nvme0n1p1 has the partition type") && e.contains("EFI system partition"), "{e}");
+    let e = attempt("fstab", Some(DATA), "PARTUUID=AA-01 /boot ext4 noauto 0 0\n", true).unwrap_err();
+    assert!(e.contains("is named in /etc/fstab for /boot"), "{e}");
+    let e = attempt("unknown", None, "", true).unwrap_err();
+    assert!(e.contains("could not be read"), "{e}");
+    let e = attempt("raw", Some(DATA), "", false).unwrap_err();
+    assert!(e.contains("it has partitions"), "a raw run keeps its refusal of any partition: {e}");
 }
 
 #[test]
@@ -3246,7 +3283,7 @@ fn holder_dev(dev_path: &Path) -> CanonicalBlockDev {
 fn a_holder_of_the_disk_refuses_the_lock_even_with_no_partitions() {
     let (root, sys, proc_fs, dev_root, dev_path) = holder_fixture("lock-holder");
     let store = super::super::offline::FileMarkers::new(root.join("markers"));
-    let roots = LockRoots { sys: &sys, proc_fs: &proc_fs, dev_root: &dev_root, store: &store, devno_of: fixture_devno_of, verify_identity: verify_live_fd };
+    let roots = LockRoots { root: &root, sys: &sys, proc_fs: &proc_fs, dev_root: &dev_root, store: &store, devno_of: fixture_devno_of, verify_identity: verify_live_fd };
     let err = match lock_audited_dev_in(roots, holder_dev(&dev_path), "SERIAL_HOLDER", false, false) {
         Ok(_) => panic!("another process holding the disk must refuse the hold, with or without partitions"),
         Err(e) => e,
@@ -3340,7 +3377,7 @@ fn a_marker_whose_writer_may_run_refuses_the_lock_after_the_exclusive_open_and_i
     let mut m = writer_marker(std::process::id(), "", 0);
     m.serial = "SERIAL_HOLDER".into();
     store.create(&m).unwrap();
-    let roots = LockRoots { sys: &sys, proc_fs: &proc_fs, dev_root: &dev_root, store: &store, devno_of: no_holder_devno_of, verify_identity: accept_fixture_identity };
+    let roots = LockRoots { root: &root, sys: &sys, proc_fs: &proc_fs, dev_root: &dev_root, store: &store, devno_of: no_holder_devno_of, verify_identity: accept_fixture_identity };
     let err = match lock_audited_dev_in(roots, holder_dev(&dev_path), "SERIAL_HOLDER", false, false) {
         Ok(_) => panic!("a marker whose writer may be running must refuse the hold"),
         Err(e) => e,

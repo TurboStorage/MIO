@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTabList } from "../useTabList";
-import { api, type BlockDisk } from "../api";
+import { api, type BlockDisk, type PhysicalDiskInfo } from "../api";
 import type { DiskFrame, DriveTick, FeedEv } from "../types";
 import { FormatMarkersBar } from "./SectorSizePanel";
 import { useDiskFrameAge } from "../useFrameAge";
@@ -43,6 +43,8 @@ export default function DisksView({
   // Age of the newest live frame, for the meters' stale state. Not judged in a replay, which shows the past on purpose.
   const ageMs = useDiskFrameAge(disks, replay == null);
   const [blocks, setBlocks] = useState<BlockDisk[]>([]);
+  // Without live drive data (no administrator rights) every drive arrives as a volume; this list tells the real ones.
+  const [physical, setPhysical] = useState<PhysicalDiskInfo[]>([]);
   const [subView, setSubView] = useState<"telemetry" | "probe" | "profile">("telemetry");
   const [lone, setLone] = useState<number | null>(null);
   useEffect(() => {
@@ -52,6 +54,12 @@ export default function DisksView({
       .blockDisks()
       .then((b) => {
         if (live) setBlocks(b);
+      })
+      .catch(() => {});
+    api
+      .physicalDisks()
+      .then((list) => {
+        if (live) setPhysical(list);
       })
       .catch(() => {});
     return () => {
@@ -78,6 +86,7 @@ export default function DisksView({
   const t = showAll ? {} : pickTarget(disks, vols, drive);
   const d = replayVolumeSelected ? undefined : lone != null ? disks.find((x) => x.n === lone) ?? t.disk : t.disk;
   const vol = lone != null || !t.vol ? undefined : vols.find((item) => normDrive(item.info.d) === normDrive(t.vol!.info.d));
+  const behind = vol && !disks.length ? physical.find((p) => p.letters.some((l) => normDrive(l) === normDrive(vol.info.d))) : undefined;
   const profileTarget = vol ? vol.info.d : d?.letters[0] ?? "";
   return (
     <div className="dk-view solo" role="region" aria-label="Drives">
@@ -101,7 +110,7 @@ export default function DisksView({
         ) : subView === "probe" ? (
           vol ? <DriveProbe target={vol.info.d} /> : d ? <DriveProbe target={diskProbeArgs(d).target} disk={diskProbeArgs(d).disk} /> : null
         ) : vol ? (
-          <VolumeDetail v={vol} subscribeFeed={subscribeFeed} />
+          <VolumeDetail v={vol} disk={behind} subscribeFeed={subscribeFeed} />
         ) : d ? (
           <DiskDetail key={d.n} d={d} allDisks={disks} onUseInBenchmark={onUseInBenchmark} ageMs={ageMs} />
         ) : null}

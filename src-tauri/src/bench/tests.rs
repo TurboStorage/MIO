@@ -522,3 +522,40 @@ fn burst_plan_runs_no_row_io_and_a_refusal_leaves_the_run_untouched() {
     assert!(e.contains("window 3 s"), "{e}");
     assert!(rows.iter().all(|t| t.burst_plan.is_none() && t.burst_settings.is_none()), "no row was written onto before the refusal");
 }
+
+#[test]
+fn a_row_that_asks_for_directstorage_is_saved_under_the_engine_that_ran_and_marked() {
+    let asked: TestSpec = serde_json::from_str(r#"{"name":"ds row","bs":4096,"qd":1,"seq":false,"read_pct":100,"engine":"dstorage"}"#).unwrap();
+    assert_eq!(asked.engine.as_deref(), Some("dstorage"));
+    let (dir, file, size, o, stop, traffic) = burst_fixture("asked-engine");
+    let spec = TestSpec { secs: Some(1), ..asked };
+    let r = super::runner::run_test(&file, size, 1, &spec, &o, 1, &stop, &traffic, None, |_, _, _| {}).expect("the row runs");
+    assert!(r.engine.as_deref().is_some_and(|engine| engine != "dstorage"), "{:?}", r.engine);
+    assert!(r.flags.iter().any(|flag| flag == FLAG_ENGINE_FALLBACK), "{:?}", r.flags);
+    assert_eq!(r.test_spec.as_ref().and_then(|spec| spec.engine.as_deref()), Some("dstorage"), "what was asked is kept");
+    let plain = TestSpec { engine: None, ..spec };
+    let r = super::runner::run_test(&file, size, 1, &plain, &o, 1, &stop, &traffic, None, |_, _, _| {}).expect("the row runs");
+    assert!(!r.flags.iter().any(|flag| flag == FLAG_ENGINE_FALLBACK), "{:?}", r.flags);
+    drop(dir);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_ring_that_fails_after_the_worker_started_is_recorded_as_the_fallback() {
+    let (dir, file, size, o, stop, traffic) = burst_fixture("late-ring");
+    let spec = TestSpec { name: "late ring".into(), bs: 4096, qd: 4, threads: 1, read_pct: 100, secs: Some(1), ..Default::default() };
+    let run = || super::runner::run_test(&file, size, 1, &spec, &o, 1, &stop, &traffic, None, |_, _, _| {}).expect("the row runs");
+    assert_eq!(run().engine.as_deref(), Some("io_uring"), "this machine has a ring, so the failure below is a late one");
+    super::sys::REFUSE_RING.with(|refuse| refuse.set(true));
+    let r = run();
+    super::sys::REFUSE_RING.with(|refuse| refuse.set(false));
+    assert_eq!(r.engine.as_deref(), Some("pread_fallback"));
+    assert!(r.flags.iter().any(|flag| flag == FLAG_ENGINE_FALLBACK), "{:?}", r.flags);
+    // A row that also asked for DirectStorage carries the mark once.
+    let both = TestSpec { engine: Some("dstorage".into()), ..spec.clone() };
+    super::sys::REFUSE_RING.with(|refuse| refuse.set(true));
+    let r = super::runner::run_test(&file, size, 1, &both, &o, 1, &stop, &traffic, None, |_, _, _| {}).expect("the row runs");
+    super::sys::REFUSE_RING.with(|refuse| refuse.set(false));
+    assert_eq!(r.flags.iter().filter(|flag| *flag == FLAG_ENGINE_FALLBACK).count(), 1, "{:?}", r.flags);
+    drop(dir);
+}

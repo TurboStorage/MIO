@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { DiskFrame, FeedEv, SysFrame, Totals } from "../types";
 import { DARK, LIGHT, fmtBytes, fmtCount, fmtRate, rgbCss } from "../format";
 import { ChartExport } from "./ChartExport";
+import { csvCell } from "../export/chartRows";
 import { GPU_FANS, HW_ICON_SIZE, hwIcon, isHddModel, type HwIconKind } from "./hwIcons";
 import { diskColumnLayout } from "./charts/live/stageLayout";
 
@@ -136,15 +137,15 @@ export default function SystemFlowView({
     const cv = cvRef.current;
     if (!wrap || !cv) return;
 
-    // The diagram keeps its column geometry down to SF_MIN_W px; a narrower panel scrolls it sideways inside the frame.
-    const SF_MIN_W = 680;
+    // Fit the diagram to its container width so there is no horizontal scroll bar inside the graph.
+    const SF_MIN_W = 320;
     let W = Math.max(SF_MIN_W, wrap.clientWidth || 900);
     let H = wrap.clientHeight || 540;
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     const resize = () => {
       W = Math.max(SF_MIN_W, wrap.clientWidth);
-      H = Math.max(320, wrap.clientHeight);
+      H = Math.max(240, wrap.clientHeight);
       dpr = Math.min(window.devicePixelRatio || 1, 2);
       cv.width = Math.round(W * dpr);
       cv.height = Math.round(H * dpr);
@@ -799,7 +800,25 @@ export default function SystemFlowView({
           <button className={"btn" + (paused ? " active" : "")} onClick={() => setPaused((p) => !p)}>
             {paused ? "▶ Resume" : "❚❚ Pause"}
           </button>
-          <ChartExport title="System data flow" formats={["png"]} />
+          <ChartExport
+            title="System data flow"
+            formats={["png"]}
+            rows={() => ({
+              headers: ["Drive", "Model", "Read (B/s)", "Write (B/s)", "Avg QD", "Busy (%)", "Temp (°C)", "System RAM %", "GPU %", "Show idle"],
+              rows: disks.map((d) => [
+                d.letters.join(" ") || `Drive ${d.n}`,
+                d.model,
+                csvCell(d.now.r_bps),
+                csvCell(d.now.w_bps),
+                csvCell(d.now.qd_avg),
+                csvCell(d.busy),
+                csvCell(d.health?.temp_c),
+                ramPct,
+                gpuBusy,
+                showIdle ? "true" : "false",
+              ]),
+            })}
+          />
         </div>
       </div>
       <div className="sf-canvas-wrap" ref={wrapRef}>

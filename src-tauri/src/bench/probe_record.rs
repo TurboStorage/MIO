@@ -18,8 +18,23 @@ use crate::probe::tcg_level0::{self, TcgState};
 use crate::probe::usb_bridge;
 use crate::probe::trim_caps::{self, DeallocRead, TrimInputs};
 
-/// The working drive of the project. A snapshot never reads it.
+/// The working drive of the project. A run never starts on it.
 const WORKING_DRIVE: char = 'E';
+
+/// What a snapshot is for. A run may write to its target, so its snapshot refuses the working drive and the system drive. The
+/// drive page only reads, so it shows every drive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Purpose {
+    Run,
+    View,
+}
+
+impl Purpose {
+    /// The refusal that counts for this purpose.
+    fn refusal(self, why: Option<String>) -> Option<String> {
+        why.filter(|_| self == Purpose::Run)
+    }
+}
 
 /// Why a file-run probe of this drive letter is refused, or None: the working drive, the system drive letter, or any letter whose
 /// volume is the system volume (a mount point). The system drive comes from the OS (see `sysvol`), never from the SystemDrive
@@ -419,11 +434,30 @@ pub(crate) fn read_tcg(snap: &mut ProbeSnapshot, read: &mut dyn FnMut(ReadOp) ->
 
 /// Takes a read-only snapshot of one drive. Refuses C:, E: and the Linux drive that holds `/` or `/boot`.
 pub fn take_snapshot(target: &str) -> Result<ProbeSnapshot, String> {
+    snapshot_for(target, Purpose::Run)
+}
+
+/// The drive page's snapshot of one drive, by drive letter or Linux name, or by disk number when it has no letter. Reads
+/// only, so the system drive is shown like every other.
+pub fn view_drive(target: &str, disk: Option<&str>) -> Result<ProbeSnapshot, String> {
+    let Some(disk) = disk else { return snapshot_for(target, Purpose::View) };
+    let t = disk.trim();
+    if cfg!(windows) {
+        let n: u32 = t.parse().map_err(|_| format!("'{disk}' is not a physical disk number"))?;
+        return Ok(disk_snapshot_for(n, Purpose::View));
+    }
+    match parse_target(t)? {
+        Target::LinuxNvme { ns_name: Some(_), .. } => snapshot_for(t, Purpose::View),
+        _ => Err(format!("'{disk}': a bare disk needs its namespace, like /dev/nvme0n1")),
+    }
+}
+
+fn snapshot_for(target: &str, purpose: Purpose) -> Result<ProbeSnapshot, String> {
     let parsed = parse_target(target)?;
     let mut snap = ProbeSnapshot { target: target.trim().to_string(), ..Default::default() };
     match parsed {
-        Target::WindowsLetter(letter) => take_windows(&mut snap, letter),
-        Target::LinuxNvme { ctrl, ns_name, nsid } => take_linux(&mut snap, &ctrl, ns_name, nsid),
+        Target::WindowsLetter(letter) => take_windows(&mut snap, letter, purpose),
+        Target::LinuxNvme { ctrl, ns_name, nsid } => take_linux(&mut snap, &ctrl, ns_name, nsid, purpose),
     }?;
     Ok(snap)
 }
@@ -431,8 +465,12 @@ pub fn take_snapshot(target: &str) -> Result<ProbeSnapshot, String> {
 /// Snapshot of one physical disk (a raw run's target), taken by disk number. Never fails: every error is kept in `errors`
 /// as text. The working drive's disk (E:, and the system drive's disk) is never read; the snapshot says so instead.
 pub fn take_disk_snapshot(disk: u32) -> ProbeSnapshot {
+    disk_snapshot_for(disk, Purpose::Run)
+}
+
+fn disk_snapshot_for(disk: u32, purpose: Purpose) -> ProbeSnapshot {
     let mut snap = ProbeSnapshot { target: format!("PhysicalDrive{disk}"), disk_number: Some(disk), ..Default::default() };
-    if let Err(e) = take_disk(&mut snap, disk) {
+    if let Err(e) = take_disk(&mut snap, disk, purpose) {
         snap.errors.insert("snapshot".into(), e);
     }
     snap
@@ -464,24 +502,39 @@ pub fn run_snapshot(disk: Option<u32>, drive: &str) -> ProbeSnapshot {
     }
 }
 
+/// Why a run on this disk is refused, or None: it holds the working drive or the system drive, or that cannot be told.
 #[cfg(windows)]
-fn take_disk(snap: &mut ProbeSnapshot, disk: u32) -> Result<(), String> {
+fn disk_refusal(disk: u32) -> Option<String> {
     // The system drive comes from GetWindowsDirectory, not from the SystemDrive environment variable a parent can set.
     let system = super::sysvol::system_drive_letter();
     for letter in [WORKING_DRIVE, system] {
         // A working drive whose disk cannot be resolved is refused too: the probe cannot prove it is not that disk.
         match win::disk_number_for_letter(letter) {
             Ok(d) if d != disk => {}
-            Ok(_) => return Err(format!("PhysicalDrive{disk} holds {letter}: (a working drive); the probe never reads it")),
-            Err(e) => return Err(format!("cannot tell whether PhysicalDrive{disk} is the working drive {letter}: {e}")),
+            Ok(_) => return Some(format!("PhysicalDrive{disk} holds {letter}: (a working drive); the probe never reads it")),
+            Err(e) => return Some(format!("cannot tell whether PhysicalDrive{disk} is the working drive {letter}: {e}")),
         }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn take_disk(snap: &mut ProbeSnapshot, disk: u32, purpose: Purpose) -> Result<(), String> {
+    let refused = disk_refusal(disk);
+    let in_use = refused.is_some();
+    if let Some(why) = purpose.refusal(refused) {
+        return Err(why);
     }
     snap.os = "windows".into();
     snap.windows_serial = Some(super::sys::physical_info(disk)?.serial);
-    assemble(snap, None, &mut |op| win::query(disk, op));
+    assemble(snap, crate::drive_query::nsid_of(disk), &mut |op| win::query(disk, op));
     // A raw disk has no drive letter, so no BitLocker read: the verdict is the drive's own TCG Level 0 state only.
     let tcg = read_tcg(snap, &mut |op| win::query(disk, op));
     snap.encryption = Some(enc::verdict_label(&enc::verdict_with_tcg(None, None, &tcg)));
+    // Half the programs of the PC hold the system drive open, and no run starts there: no list of holders.
+    if in_use {
+        return Ok(());
+    }
     // A raw run's target is every volume on the disk: a holder on any of them is a blocker.
     match super::sys::volumes_on_disk(disk).and_then(|vols| holders_win::holders_on(&holders_win::dos_names(&vols))) {
         Ok(h) => set_holders(snap, h),
@@ -491,13 +544,15 @@ fn take_disk(snap: &mut ProbeSnapshot, disk: u32) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn take_disk(snap: &mut ProbeSnapshot, disk: u32) -> Result<(), String> {
+fn take_disk(snap: &mut ProbeSnapshot, disk: u32, purpose: Purpose) -> Result<(), String> {
     // The NVMe controller behind the disk is found by its serial, so the sysfs serial and the Identify serial both come from
     // the same controller the raw run will open.
     let info = super::sys::physical_info(disk)?;
     let root = std::path::Path::new("/sys");
     let ctrl = crate::probe::linux_sysfs_nvme::find_ctrl_by_serial(root, &info.serial)?;
-    refuse_system_drive(&ctrl, None)?;
+    if let Some(why) = purpose.refusal(refuse_system_drive(&ctrl, None).err()) {
+        return Err(why);
+    }
     snap.os = "linux".into();
     snap.controller = Some(ctrl.clone());
     snap.sysfs_ctrl = Some(crate::probe::linux_sysfs_nvme::read_ctrl(root, &ctrl));
@@ -655,18 +710,23 @@ pub fn blocker_refusal(snap: &ProbeSnapshot, label: &str) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn take_windows(snap: &mut ProbeSnapshot, letter: char) -> Result<(), String> {
-    if let Some(why) = letter_refusal(letter, super::sysvol::system_drive_letter(), &super::sysvol::volume_id_of, super::sysvol::system_volume_id().as_deref()) {
+fn take_windows(snap: &mut ProbeSnapshot, letter: char, purpose: Purpose) -> Result<(), String> {
+    let refused = letter_refusal(letter, super::sysvol::system_drive_letter(), &super::sysvol::volume_id_of, super::sysvol::system_volume_id().as_deref());
+    let in_use = refused.is_some();
+    if let Some(why) = purpose.refusal(refused) {
         return Err(why);
     }
     snap.os = "windows".into();
     let disk = win::disk_number_for_letter(letter)?;
     snap.disk_number = Some(disk);
-    assemble(snap, None, &mut |op| win::query(disk, op));
+    assemble(snap, crate::drive_query::nsid_of(disk), &mut |op| win::query(disk, op));
     // A file run's target is its volume: holders are recorded here, and only a holder of the test file refuses the run.
-    match holders_win::holders_on(&[format!("{letter}:")]) {
-        Ok(h) => set_holders(snap, h),
-        Err(e) => set_scan_failed(snap, e),
+    // Half the programs of the PC hold the system drive open, and no run starts there: no list of holders.
+    if !in_use {
+        match holders_win::holders_on(&[format!("{letter}:")]) {
+            Ok(h) => set_holders(snap, h),
+            Err(e) => set_scan_failed(snap, e),
+        }
     }
     // M1.2 / M1.4, read-only: the BitLocker state of the letter (manage-bde -status), the USB bridge from the PnP walk,
     // and the TRIM facts (StorageDeviceTrimProperty plus the Identify bits).
@@ -707,13 +767,15 @@ fn usb_vid_pid_of_disk(_disk: u32) -> Option<(u16, u16)> {
 }
 
 #[cfg(not(windows))]
-fn take_windows(_snap: &mut ProbeSnapshot, letter: char) -> Result<(), String> {
+fn take_windows(_snap: &mut ProbeSnapshot, letter: char, _purpose: Purpose) -> Result<(), String> {
     Err(format!("{letter}: can only be probed on Windows"))
 }
 
 #[cfg(unix)]
-fn take_linux(snap: &mut ProbeSnapshot, ctrl: &str, ns_name: Option<String>, nsid: Option<u32>) -> Result<(), String> {
-    refuse_system_drive(ctrl, ns_name.as_deref())?;
+fn take_linux(snap: &mut ProbeSnapshot, ctrl: &str, ns_name: Option<String>, nsid: Option<u32>, purpose: Purpose) -> Result<(), String> {
+    if let Some(why) = purpose.refusal(refuse_system_drive(ctrl, ns_name.as_deref()).err()) {
+        return Err(why);
+    }
     snap.os = "linux".into();
     snap.controller = Some(ctrl.to_string());
     snap.namespace_name = ns_name.clone();
@@ -760,7 +822,7 @@ fn linux_fstrim_timer() -> Option<bool> {
 }
 
 #[cfg(not(unix))]
-fn take_linux(_snap: &mut ProbeSnapshot, ctrl: &str, _ns: Option<String>, _nsid: Option<u32>) -> Result<(), String> {
+fn take_linux(_snap: &mut ProbeSnapshot, ctrl: &str, _ns: Option<String>, _nsid: Option<u32>, _purpose: Purpose) -> Result<(), String> {
     Err(format!("{ctrl}: can only be probed on Linux"))
 }
 
@@ -877,7 +939,7 @@ mod win {
         // SAFETY: SptdWithSense is repr(C) plain data. The byte view covers exactly that struct and lives until the call returns.
         let input = unsafe { std::slice::from_raw_parts((&p as *const SptdWithSense).cast::<u8>(), core::mem::size_of::<SptdWithSense>()) }.to_vec();
         let mut out = vec![0u8; input.len()];
-        let got = ioctl(h, IOCTL_SCSI_PASS_THROUGH_DIRECT, &input, &mut out);
+        let got = crate::drive_query::usb_paced(disk, || ioctl(h, IOCTL_SCSI_PASS_THROUGH_DIRECT, &input, &mut out));
         // SAFETY: `h` was opened above and is not used after this.
         unsafe {
             let _ = CloseHandle(h);
@@ -893,6 +955,28 @@ mod win {
     /// One storage-protocol NVMe query, read-only (no access rights on the handle). The reply is
     /// STORAGE_PROTOCOL_DATA_DESCRIPTOR; FixedProtocolReturnData (completion dword 0) sits 24 bytes into the specific data.
     pub fn query(disk: u32, op: ReadOp) -> Result<(u32, Vec<u8>), String> {
+        use drive_routes::Command;
+        // The drive's own pages and settings come over the route found for it. Intel's RST driver reports success for
+        // Windows' query, with the namespace page for the controller and 0 for every setting.
+        let (command, min) = match op {
+            ReadOp::Identify { cns: 1, .. } => (Command::IdentifyController, 4096),
+            ReadOp::Identify { cns: 0, nsid } => (Command::IdentifyNamespace { nsid }, 4096),
+            ReadOp::Log02 => (Command::Log { id: 2, length: 512 }, 512),
+            ReadOp::Feature { fid, len } => (Command::Feature { id: fid as u8, select: 0, length: len }, len),
+            ReadOp::Identify { cns, .. } if !crate::drive_query::plain_query_works(disk) => {
+                return Err(format!("Identify CNS {cns:02X}h is not asked for: this storage driver does not pass Windows' own query to the drive"));
+            }
+            other => return windows_query(disk, other),
+        };
+        let (dw0, data) = crate::drive_query::read(disk, command)?;
+        if data.len() < min {
+            return Err(format!("reply of {} bytes, need {min}", data.len()));
+        }
+        Ok((dw0, data))
+    }
+
+    /// Windows' own query for the disk, sent as it is.
+    fn windows_query(disk: u32, op: ReadOp) -> Result<(u32, Vec<u8>), String> {
         let (data_type, value, subvalue, lsi, len, min_len) = match op {
             ReadOp::Identify { cns, nsid } => (1u32, cns, nsid, 0u32, 4096usize, if cns == 1 { 100 } else { 4 }),
             ReadOp::Log02 => (2, 2, 0, 0, 512, 232),
@@ -919,7 +1003,7 @@ mod win {
             w(&mut q, 36, 1);
         }
         let mut out = vec![0u8; q.len()];
-        let got = ioctl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, &mut out);
+        let got = crate::drive_query::usb_paced(disk, || ioctl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, &mut out));
         // SAFETY: `h` was opened above and is not used after this.
         unsafe {
             let _ = CloseHandle(h);
@@ -982,6 +1066,18 @@ mod tests {
         assert!(parse_target("sda").is_err());
         assert!(parse_target("nvmeXn1").is_err());
         assert!(parse_target("nvme1nx").is_err());
+    }
+
+    #[test]
+    fn the_drive_page_shows_the_system_drive_and_a_run_still_refuses_it() {
+        let why = || Some("C: is a working drive; the probe never reads it".to_string());
+        assert_eq!(Purpose::Run.refusal(why()), why());
+        assert_eq!(Purpose::View.refusal(why()), None);
+        assert_eq!(Purpose::Run.refusal(None), None);
+        if cfg!(windows) {
+            let system = super::super::sysvol::system_drive_letter();
+            assert!(take_snapshot(&format!("{system}:")).is_err(), "a run's snapshot of the system drive is refused");
+        }
     }
 
     #[test]

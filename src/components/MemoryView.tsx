@@ -13,6 +13,7 @@ import EndDialog, { type Victim } from "./EndProcess";
 import { SysTopBar, usePinned } from "./SysControls";
 import { SYS_RANGES, type SysRange } from "../sysPrefs";
 import { ChartExport } from "./ChartExport";
+import { csvCell, lineSeriesRows, treemapMemoryRows } from "../export/chartRows";
 
 /**
  * Memory: how full RAM is and what fills it. A composition bar (programs, kernel, cache, free), a treemap of
@@ -188,7 +189,7 @@ export default function MemoryView({ sys }: { sys: SysFrame[] }) {
   const accent = cssVar("--accent", "#e3b45a");
   const read = cssVar("--read", "#22d3ee");
   const write = cssVar("--write", "#fbb024");
-  const del = cssVar("--del", "#fb7185");
+  const del = cssVar("--del", "#ff895b");
 
   const items: TreeItem[] = rows.slice(0, 60).map((p) => {
     const g = p.was > 0 ? (p.ws - p.was) / Math.max(p.ws, 1) : 0;
@@ -349,7 +350,18 @@ export default function MemoryView({ sys }: { sys: SysFrame[] }) {
         </div>
 
         <section className="dk-box">
-          <div className="cb-head"><div className="dk-sub">Memory by program</div><ChartExport /></div>
+          <div className="cb-head">
+            <div className="dk-sub">Memory by program</div>
+            <ChartExport
+              title="Memory by program"
+              rows={() =>
+                treemapMemoryRows(
+                  items.map((it) => ({ key: it.key, label: it.label, bytes: it.value, sub: it.sub })),
+                  `sort=${sort}${ql ? ` · filter=${ql}` : ""}`,
+                )
+              }
+            />
+          </div>
 
           <Treemap items={items} selected={sel} onSelect={(k) => setSel(sel === k ? null : k)} height={250} />
         </section>
@@ -361,7 +373,21 @@ export default function MemoryView({ sys }: { sys: SysFrame[] }) {
                 <b>{selected.name}</b> · {GB(selected.ws)} in memory · {GB(selected.priv)} private · {selected.count} instance(s) · {growth(selected) >= 0 ? "+" : "−"}
                 {GB(Math.abs(growth(selected)))} in the last minute
               </div>
-              <ChartExport />
+              <ChartExport
+                title={`${selected.name} memory`}
+                rows={() => {
+                  const dbProc = isDbRange && procDbHist && procDbHist.length > 1;
+                  const procStepS = dbProc ? Math.max(1, (procDbHist[procDbHist.length - 1].sec - procDbHist[0].sec) / Math.max(1, procDbHist.length - 1)) : 1;
+                  return {
+                    headers: dbProc
+                      ? ["Sample index", "Elapsed (s)", "Program", "Working set (B)", "Private bytes (B)"]
+                      : ["Sample index", "Elapsed (s)", "Program", "Working set (B)"],
+                    rows: dbProc
+                      ? procDbHist.map((p, i) => [i, Number((i * procStepS).toFixed(3)), `${selected.name} (${range})`, csvCell(p.ws), csvCell(p.priv_b)])
+                      : selected.hist.map((v, i) => [i, i, `${selected.name} (${range})`, csvCell(v)]),
+                  };
+                }}
+              />
             </div>
             <div className="end-row">
               <button className="btn" onClick={() => togglePin(selected.exe)}>
@@ -416,7 +442,29 @@ export default function MemoryView({ sys }: { sys: SysFrame[] }) {
         {ending && <EndDialog victims={ending} what="memory" onClose={() => (setEnding(null), setSel(null))} />}
         <div className="dk-grid">
           <section className="dk-box">
-            <div className="cb-head"><div className="dk-sub">Memory over time · {range}</div><ChartExport /></div>
+            <div className="cb-head">
+              <div className="dk-sub">Memory over time · {range}</div>
+              <ChartExport
+                title={`Memory over time (${range})`}
+                rows={() =>
+                  lineSeriesRows({
+                    stepS,
+                    unitLabel: "B",
+                    filterLabel: range,
+                    series: useDb
+                      ? [
+                          { label: "In use", values: dbHist.map((s) => s.ram_used) },
+                          { label: "Standby", values: dbHist.map((s) => s.ram_standby) },
+                        ]
+                      : [
+                          { label: "In use", values: col((s) => s.ram.in_use) },
+                          { label: "Standby", values: col((s) => s.ram.standby) },
+                          { label: "Modified", values: col((s) => s.ram.modified) },
+                        ],
+                  })
+                }
+              />
+            </div>
             <LineChart
               title="Memory over time"
               sub={range}
@@ -438,7 +486,25 @@ export default function MemoryView({ sys }: { sys: SysFrame[] }) {
             />
           </section>
           <section className="dk-box">
-            <div className="cb-head"><div className="dk-sub">Commit charge{useDb ? ` · ${range}` : " · dashed is the limit"}</div><ChartExport /></div>
+            <div className="cb-head">
+              <div className="dk-sub">Commit charge{useDb ? ` · ${range}` : " · dashed is the limit"}</div>
+              <ChartExport
+                title={`Commit charge (${range})`}
+                rows={() =>
+                  lineSeriesRows({
+                    stepS,
+                    unitLabel: "B",
+                    filterLabel: range,
+                    series: useDb
+                      ? [{ label: "Committed", values: dbHist.map((s) => s.ram_commit) }]
+                      : [
+                          { label: "Committed", values: col((s) => s.ram.commit) },
+                          { label: "Limit", values: col((s) => s.ram.commit_limit) },
+                        ],
+                  })
+                }
+              />
+            </div>
             <LineChart
               title="Commit charge"
               sub={useDb ? range : "dashed is the limit"}
@@ -456,7 +522,28 @@ export default function MemoryView({ sys }: { sys: SysFrame[] }) {
             />
           </section>
           <section className="dk-box">
-            <div className="cb-head"><div className="dk-sub">Paging · pages moved to or from drive, and page faults</div><ChartExport /></div>
+            <div className="cb-head">
+              <div className="dk-sub">Paging · pages moved to or from drive, and page faults</div>
+              <ChartExport
+                title={`Paging (${range})`}
+                rows={() =>
+                  lineSeriesRows({
+                    stepS,
+                    unitLabel: "/s",
+                    filterLabel: range,
+                    series: useDb
+                      ? [
+                          { label: "Pages", values: dbHist.map((s) => s.pages_s) },
+                          { label: "Faults", values: dbHist.map((s) => s.faults_s) },
+                        ]
+                      : [
+                          { label: "Pages", values: col((s) => s.ram.pages_per_s) },
+                          { label: "Faults", values: col((s) => s.ram.faults_per_s) },
+                        ],
+                  })
+                }
+              />
+            </div>
             <LineChart
               title="Paging"
               sub={`pages/s and faults/s · ${range}`}
@@ -477,7 +564,24 @@ export default function MemoryView({ sys }: { sys: SysFrame[] }) {
             />
           </section>
           <section className="dk-box">
-            <div className="cb-head"><div className="dk-sub">Kernel memory · {range === "10m" ? "live 10m" : "live"}</div><ChartExport /></div>
+            <div className="cb-head">
+              <div className="dk-sub">Kernel memory · {range === "10m" ? "live 10m" : "live"}</div>
+              <ChartExport
+                title="Kernel memory"
+                rows={() =>
+                  lineSeriesRows({
+                    stepS: 1,
+                    unitLabel: "B",
+                    filterLabel: range === "10m" ? "live 10m" : "live",
+                    series: [
+                      { label: "Non-paged pool", values: col((s) => s.ram.kernel_nonpaged) },
+                      { label: "Paged pool", values: col((s) => s.ram.kernel_paged) },
+                      { label: "System cache", values: col((s) => s.ram.system_cache) },
+                    ],
+                  })
+                }
+              />
+            </div>
             <LineChart
               title="Kernel memory"
               sub={range === "10m" ? "live 10m" : "live"}

@@ -1,6 +1,7 @@
 // Where the benchmark-results visualizations appear in the app. Each mount decides from the saved data whether its view
 // has anything to show, and renders nothing otherwise (no empty boxes). The views are lazy-loaded by their callers.
 import type { BenchResult, BenchRun, RunDiff } from "../../../../types";
+import { hasResult } from "../../../../benchValidity";
 import { AbDiffRidge } from "./AbDiffRidge";
 import { DriveFingerprint } from "./DriveFingerprint";
 import { DriveMapVolume } from "./DriveMapVolume";
@@ -41,8 +42,9 @@ export function RunPercentileSkyline({ results }: { results: BenchResult[] }) {
 
 /** Run level: one glyph per row (fixed scales), so rows of one drive read side by side. */
 export function RunDriveFingerprint({ results }: { results: BenchResult[] }) {
-  if (results.length === 0) return null;
-  return <DriveFingerprint rows={results} title="Drive fingerprint, one glyph per row" />;
+  const measured = results.filter((r) => hasResult(r.flags));
+  if (measured.length === 0) return null;
+  return <DriveFingerprint rows={measured} title="Drive fingerprint, one glyph per row" />;
 }
 
 /** Run level: the queue-depth sweep (IOPS, Little's law and mean latency) when the rows span two or more depths. */
@@ -59,7 +61,7 @@ export function RunDriveMap({ run }: { run: Pick<BenchRun, "method" | "results" 
   const skipped = run.skipped_cells ?? [];
   return (
     <>
-      <DriveMapVolume rows={run.results} skipped={null} metric="lat" title="Drive map volume (p99 latency per cell)" />
+      <DriveMapVolume rows={run.results.filter((r) => hasResult(r.flags))} skipped={null} metric="lat" title="Drive map volume (p99 latency per cell)" />
       {skipped.length > 0 && (
         <div className="small dim">
           Skipped by the planner (not run): {skipped.join("; ")}

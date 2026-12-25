@@ -5,6 +5,7 @@ import { fmtUs } from "./disks/units";
 import { deltaPct, rankable, tailValid, verdict } from "../benchValidity";
 import { useThroughput } from "../charts/useRowSeries";
 import { ChartExport } from "./ChartExport";
+import { csvCell } from "../export/chartRows";
 
 function linePath(values: Array<number | null>, max: number, min = 0, width = 760, height = 66): string {
   let path = "";
@@ -59,7 +60,13 @@ function MetricRail({ label, a, b, min = 0, max, color, cursor, format }: {
   return <figure className="rr-rail">
     <div className="cb-head">
       <figcaption><b>{label}</b><span>{current == null ? "not recorded" : format(current)}{b ? ` · B ${bCurrent == null ? "not recorded" : format(bCurrent)}` : ""}</span><small className="rr-range">Scale {format(min)}–{format(max)}</small></figcaption>
-      <ChartExport />
+      <ChartExport
+        title={label}
+        rows={() => ({
+          headers: b ? ["Sample index", `Run A (${label})`, `Run B (${label})`] : ["Sample index", `Run A (${label})`],
+          rows: a.map((v, i) => (b ? [i, csvCell(v), csvCell(b[i])] : [i, csvCell(v)])),
+        })}
+      />
     </div>
     <svg viewBox={`0 0 ${width} 66`} role="img" aria-label={`${label} over elapsed test time`}>
       <line x1="4" x2={width - 4} y1="62" y2="62" className="rr-axis" />

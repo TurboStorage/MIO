@@ -170,3 +170,9 @@ test("Latency Pressure component wires comparison fields and composed SVG export
   assert.match(source, /lpv-export-background/);
   assert.match(source, /stroke-dasharray="5 3"/);
 });
+
+test("a row without a result is no point of the latency pressure chart", () => {
+  const good = row("sweep", { pressure: { achieved_iops: 650, latency_basis: "submit_time" } });
+  assert.equal(latencyPressurePoints([good]).length, 1);
+  assert.equal(latencyPressurePoints([good, { ...good, flags: ["no_io_completed"] }]).length, 1);
+});

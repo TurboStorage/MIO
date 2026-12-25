@@ -29,17 +29,16 @@
   min-width: 0;
 }
 
-/* The Sankey never takes more height than the Flow view's lane: its width letterboxes (xMidYMid meet), so every node and
-   label stays inside the drawing and nothing is cut at the panel edge. */
+/* The Sankey scales naturally to the container width; the page scrolls instead of squishing or scrolling the graph. */
 .viz-flow-box svg.viz-flow-sankey {
   display: block;
+  width: 100%;
   height: auto;
-  max-height: max(240px, calc(100vh - 560px));
   margin: 0 auto;
 }
 
 .viz-flow-rain {
-  height: 320px;
+  height: 360px;
   border-radius: 6px;
   overflow: hidden;
 }
@@ -162,7 +161,7 @@
   min-width: 0;
 }
 .live-flow-wide {
-  overflow-x: auto;
+  overflow: visible;
 }
 .live-flow-pair {
   display: grid;
@@ -170,7 +169,7 @@
   gap: var(--sp-4);
   align-items: start;
 }
-@media (max-width: 1100px) {
+@media (max-width: 1360px) {
   .live-flow-pair {
     grid-template-columns: minmax(0, 1fr);
   }

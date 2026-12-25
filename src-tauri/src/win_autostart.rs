@@ -258,8 +258,8 @@ fn delete_task() -> Result<(), String> {
 
 /// The folder for the temporary task file: the app's own data folder under LOCALAPPDATA, never the shared temp folder.
 fn task_file_dir() -> Result<PathBuf, String> {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).ok_or("LOCALAPPDATA is unavailable")?;
-    Ok(base.join(crate::APP_ID).join("autostart"))
+    std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable")?;
+    Ok(crate::bench::profile_guard::data_dir().join("autostart"))
 }
 
 /// Writes the definition and registers it. The file is held open, without write sharing, while schtasks reads it, so
@@ -748,9 +748,8 @@ mod tests {
 
     #[test]
     fn a_program_is_refused_from_the_app_data_folder() {
-        // Live, read-only check of the permissions: a fresh folder under LOCALAPPDATA, where the current user is owner.
-        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).expect("LOCALAPPDATA is set");
-        let dir = base.join(crate::APP_ID).join(format!("acl-probe-{}", std::process::id()));
+        // Live, read-only check of the permissions: a fresh folder in the tests' data folder, where the current user is owner.
+        let dir = crate::bench::profile_guard::data_dir().join(format!("acl-probe-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("mapio.exe");

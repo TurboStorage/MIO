@@ -10,6 +10,7 @@ import { useCanvas2D } from "./hooks";
 import { useSelection } from "./selection";
 import { withAlpha } from "./color";
 import { ChartExport } from "../../ChartExport";
+import { csvCell } from "../../../export/chartRows";
 
 const M = { l: 62, r: 10, t: 8, b: 24 };
 const SEQ_BAND = 10;
@@ -130,7 +131,13 @@ export default function RwStream({ rows, version }: { rows: readonly Sample[]; v
         <canvas ref={canvasRef} role="img" aria-label={summary} style={{ position: "absolute", inset: 0 }} />
       </div>
       <p className="sr-only">{summary}</p>
-      {caption && <div className="cb-head"><figcaption style={{ fontSize: "var(--fs-sm)", marginTop: "var(--sp-1)" }}>{caption}</figcaption><ChartExport /></div>}
+      {caption && <div className="cb-head"><figcaption style={{ fontSize: "var(--fs-sm)", marginTop: "var(--sp-1)" }}>{caption}</figcaption><ChartExport
+        title="Read and write stream"
+        rows={() => ({
+          headers: ["Time (s)", "Read (B/s)", "Write (B/s)", "Sequential share (%)"],
+          rows: data.cols.map((c) => [csvCell(c.t), csvCell(c.r), csvCell(c.w), csvCell(c.seq)]),
+        })}
+      /></div>}
       <div aria-hidden="true" style={{ fontSize: "var(--fs-xs)", marginTop: "var(--sp-1)" }}>
         Reads above the line (--read), writes below (--write), same scale. Bottom band: sequential share (darker = more sequential).
       </div>

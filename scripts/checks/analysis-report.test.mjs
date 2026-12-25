@@ -161,3 +161,9 @@ test("the view and the report read the same compare model; the view uses the sha
   assert.match(view, /compareModel\(runA\.results, runB\.results/, "compare table reads compareModel");
   assert.match(view, /buildAnalysisReportHtml\(/, "HTML report built from the view");
 });
+
+test("a row without a result is an empty cell of the IOPS matrix, not zero", () => {
+  const r = { name: "x", bs: 4096, qd: 1, threads: 1, seq: false, read_pct: 100, flags: [] };
+  const m = M.iopsMatrix([{ ...r, iops: 0, flags: ["no_io_completed"] }, { ...r, bs: 8192, iops: 500 }]);
+  assert.deepEqual(m.cells, [[null], [500]]);
+});

@@ -152,7 +152,7 @@ fn sanitize_nsid(nsid: u32) -> Result<(), String> {
 fn format_cmd(nsid: u32, lbaf: u8, ses: u32) -> Result<AdminCmd, String> {
     if nsid == 0 || nsid == 0xFFFF_FFFF {
         return Err(format!(
-            "Format NVM must target one namespace; NSID {nsid:#x} is not allowed"
+            "command 80h (secure erase) must target one namespace; NSID {nsid:#x} is not allowed"
         ));
     }
     if lbaf > 63 {
@@ -222,7 +222,7 @@ fn require_format(caps: &Capabilities) -> Result<(), String> {
     if caps.oacs & OACS_FORMAT != 0 {
         Ok(())
     } else {
-        Err("controller does not support Format NVM (OACS bit 1)".to_string())
+        Err("controller does not support command 80h (secure erase) (OACS bit 1)".to_string())
     }
 }
 
@@ -238,7 +238,7 @@ fn supported(method: PurgeMethod, caps: &Capabilities) -> Result<(), String> {
         PurgeMethod::FormatCryptoErase { .. } => {
             require_format(caps)?;
             if caps.fna & FNA_CRYPTO == 0 {
-                Err("controller does not support cryptographic erase in Format NVM (FNA bit 2)"
+                Err("controller does not support cryptographic erase in command 80h (secure erase) (FNA bit 2)"
                     .to_string())
             } else {
                 Ok(())
@@ -873,7 +873,7 @@ mod gate_builder_tests {
     #[test]
     fn the_sanitize_sqe_is_the_live_bytes_and_the_format_sqe_is_pinned() {
         // The live Windows Sanitize block (purge::sanitize_sqe) must equal the typed builder's output byte for byte.
-        assert_eq!(nvme_sqe(&sanitize_block()), crate::purge::sanitize_sqe());
+        assert_eq!(nvme_sqe(&sanitize_block()), crate::purge::sanitize_sqe(crate::purge::SanitizeAction::Block));
         let fmt = AdminCmd { opcode: OPC_FORMAT_NVM, nsid: 1, cdw10: SES_USER_DATA << 9 | 1, cdw11: 0 };
         let e = nvme_sqe(&fmt);
         assert_eq!(e[0], 0x80);
@@ -898,12 +898,12 @@ mod gate_builder_tests {
     fn the_windows_protocol_buffer_matches_the_sdk_header_offsets() {
         // winioctl.h STORAGE_PROTOCOL_COMMAND: Version 0, Length 4, ProtocolType 8, Flags 12, CommandLength 24,
         // ErrorInfoLength 28, TimeOutValue 40, ErrorInfoOffset 44, CommandSpecific 56, Command 80 (size 84).
-        let b = crate::purge::protocol_command_buffer(&crate::purge::sanitize_sqe(), 60);
+        let b = crate::purge::protocol_command_buffer(&crate::purge::sanitize_sqe(crate::purge::SanitizeAction::Block), 60);
         let u = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         assert_eq!((u(0), u(4), u(8), u(12)), (1, 84, 3, 0x8000_0000), "Version, Length = 84, ProtocolTypeNvme = 3, ADAPTER_REQUEST");
         assert_eq!((u(24), u(28), u(40), u(44)), (64, 64, 60, 144), "CommandLength 64, ErrorInfoLength 64, timeout, ErrorInfoOffset 144 (8-byte aligned)");
         assert_eq!(u(56), 1, "STORAGE_PROTOCOL_SPECIFIC_NVME_ADMIN_COMMAND");
-        assert_eq!(&b[80..144], &crate::purge::sanitize_sqe()[..], "the 64-byte submission entry sits at Command = 80");
+        assert_eq!(&b[80..144], &crate::purge::sanitize_sqe(crate::purge::SanitizeAction::Block)[..], "the 64-byte submission entry sits at Command = 80");
     }
 
     #[cfg(windows)]

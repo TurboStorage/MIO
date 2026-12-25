@@ -8,15 +8,9 @@ import type { BenchEvent, BenchRun } from "./types";
 import { initialPurgeConfirm, type PurgeConfirmState } from "./purgeConfirm";
 import { loadBaselines, type WorkloadBaseline } from "./workloadCapture";
 import { addBenchSaveError, emptyBenchSaveErrors } from "./benchSaveErrors";
+import { resolveBenchmarkTerminal, resolveDriveProfileTerminal, type FinishedJobNotice } from "./benchSaveState";
 
-export interface FinishedJobNotice {
-  kind: "benchmark" | "drive_profile";
-  outcome: "Complete" | "Partial" | "Interrupted" | "Failed";
-  runId: number | null;
-  label: string;
-  target: string;
-  reason?: string;
-}
+export type { FinishedJobNotice } from "./benchSaveState";
 
 function sortedRuns(runs: BenchRun[]) {
   return [...runs].sort((a, b) => b.when - a.when || b.id - a.id);
@@ -60,6 +54,7 @@ function useBenchmarkOwner() {
   const [dpTarget, setDpTarget] = useState<string | null>(null);
   const [dpStartedAt, setDpStartedAt] = useState<number | null>(null);
   const [dpLive, setDpLive] = useState<DpSample[]>([]);
+  const [dpStatus, setDpStatus] = useState<string | null>(null);
   const [dpResult, setDpResult] = useState<DpResult | null>(null);
   const [dpMarkdown, setDpMarkdown] = useState<string | null>(null);
   const [dpNote, setDpNote] = useState<string | null>(null);
@@ -133,8 +128,8 @@ function useBenchmarkOwner() {
     setLive((cur) => applyBenchEvent(cur ?? emptyLive(), inner));
     if (inner.kind === "Done" || inner.kind === "Failed" || inner.kind === "Stopped") {
       const run = inner.run;
-      const saved = inner.kind === "Done" || (run.total_bytes_r ?? 0) > 0 || (run.total_bytes_w ?? 0) > 0 || run.results.length > 0 || !!run.disk_left_offline;
-      if (saved) {
+      const resolved = resolveBenchmarkTerminal(inner);
+      if (resolved.saved) {
         setHistory((h) => upsertRun(h, run));
         setViewId(run.id);
         setSelectedRunId(run.id);
@@ -145,27 +140,18 @@ function useBenchmarkOwner() {
         setJobId(null);
         setStopRequested(false);
         if (inner.kind === "Done") setLive(null);
-        const outcome: FinishedJobNotice["outcome"] = inner.kind === "Done"
-          ? "Complete"
-          : inner.kind === "Stopped"
-            ? "Partial"
-            : (run.outcome?.toLowerCase().includes("interrupted") || run.status?.toLowerCase().includes("interrupted"))
-              ? "Interrupted"
-              : "Failed";
-        setLastFinishedJob({
-          kind: "benchmark",
-          outcome,
-          runId: saved ? run.id : null,
-          label: run.label || "Benchmark run",
-          target: run.drive || "target",
-          reason: inner.kind === "Failed" ? inner.error : !saved ? "No measured rows were recorded before stopping." : undefined,
-        });
+        setLastFinishedJob(resolved.notice);
         void refreshHistory();
       }
     }
   }, [refreshHistory]);
 
   const onDpEvent = useCallback((e: DpEvent) => {
+    if (e.kind === "status") {
+      setDpStatus(e.text);
+      return;
+    }
+    if (e.kind !== "sample" || !e.sample.idle) setDpStatus(null);
     if (e.kind === "sample") {
       setDpLive((l) => [...l, e.sample]);
     } else if (e.kind === "done") {
@@ -174,15 +160,9 @@ function useBenchmarkOwner() {
       setStopRequested(false);
       setDpResult(e.result);
       setDpMarkdown(e.markdown);
-      setDpNote(e.saved ? `Saved to ${e.saved}` : e.save_error ? `Could not save the results: ${e.save_error}` : null);
-      setLastFinishedJob({
-        kind: "drive_profile",
-        outcome: e.result.end_reason === "completed" && !e.result.partial_fill ? "Complete" : "Partial",
-        runId: null,
-        label: "Drive profile",
-        target: dpTarget || e.result.identity?.target || "drive",
-        reason: e.saved ? `Saved to ${e.saved}` : e.save_error ?? undefined,
-      });
+      const resolved = resolveDriveProfileTerminal(e, dpTarget || "");
+      setDpNote(resolved.note);
+      setLastFinishedJob(resolved.notice);
     } else {
       setDpRunning(false);
       setDpStartedAt(null);
@@ -201,6 +181,7 @@ function useBenchmarkOwner() {
 
   const startDriveProfile = useCallback((target: string, fills: number, startState: string | null, token: string, recovery = false, qd1Probe = false, powerLog: string | null = null, raw: RawTargetCfg | null = null, settings: DpSettings | null = null) => {
     setDpLive([]);
+    setDpStatus(null);
     setDpResult(null);
     setDpMarkdown(null);
     setDpNote(null);
@@ -226,7 +207,7 @@ function useBenchmarkOwner() {
     profile, setProfile, profileRevision, jobId, setJobId, jobStartedAt, stopRequested, setStopRequested, stopError, requestStop,
     lastFinishedJob, dismissFinishedJob: () => setLastFinishedJob(null),
     startReview, setStartReview, label, setLabel, baseline, setBaseline, live, setLive, running, setRunning,
-    dpRunning, dpTarget, dpStartedAt, dpLive, dpResult, dpMarkdown, dpNote, startDriveProfile,
+    dpRunning, dpTarget, dpStartedAt, dpLive, dpStatus, dpResult, dpMarkdown, dpNote, startDriveProfile,
     history, setHistory, refreshHistory, loadOlder, historyError, benchSaveErrors, dismissBenchSaveErrors: () => setBenchSaveErrors(emptyBenchSaveErrors()), importedRuns, setImportedRuns, selectedRunId, setSelectedRunId,
     viewId, setViewId, cmpId, setCmpId, selTest, setSelTest,
   };

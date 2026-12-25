@@ -59,22 +59,22 @@
   },
   "smart": {
     "critical_warning": 0,
-    "composite_temp_k": 302,
+    "composite_temp_k": 305,
     "available_spare": 100,
     "available_spare_threshold": 5,
     "percentage_used": 1,
     "endurance_group_critical_warning": 0,
-    "data_units_read": 48160808,
-    "data_units_written": 34756060,
-    "host_read_commands": 1270566306,
-    "host_write_commands": 930969594,
+    "data_units_read": 5385346,
+    "data_units_written": 7337636,
+    "host_read_commands": 133186006,
+    "host_write_commands": 170134854,
     "controller_busy_time": 315,
-    "power_cycles": 110,
-    "power_on_hours": 438,
-    "unsafe_shutdowns": 24,
+    "power_cycles": 60,
+    "power_on_hours": 200,
+    "unsafe_shutdowns": 6,
     "media_errors": 0,
     "error_log_entries": 795,
-    "warning_temp_time_min": 10,
+    "warning_temp_time_min": 1,
     "critical_temp_time_min": 0,
     "temp_sensors": [
       null,
@@ -231,7 +231,7 @@
   "family": {
     "vendor": "Phison",
     "controller": "E18",
-    "basis": "firmware prefix EIFM"
+    "basis": "firmware prefix FWTE"
   },
   "errors": {
     "active_namespaces": "CNS 02h returned no namespace IDs",

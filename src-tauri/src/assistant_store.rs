@@ -17,6 +17,8 @@ pub struct AssistantSettings {
     pub provider: String,
     #[serde(default)]
     pub provider_model: String,
+    #[serde(default)]
+    pub base_url: String,
     pub executable: String,
     pub model: String,
     pub context: u32,
@@ -25,20 +27,45 @@ pub struct AssistantSettings {
     pub gpu_layers: u32,
 }
 fn default_provider() -> String { "llama_cpp".into() }
+pub fn is_cloud_provider(provider: &str) -> bool {
+    matches!(provider, "openai" | "anthropic" | "xai" | "gemini" | "openai_compatible")
+}
 impl Default for AssistantSettings {
-    fn default() -> Self { Self { provider: default_provider(), provider_model: String::new(), executable: String::new(), model: String::new(), context: 4096, kv_cache: "q8_0".into(), acceleration: "auto".into(), gpu_layers: 0 } }
+    fn default() -> Self { Self { provider: default_provider(), provider_model: String::new(), base_url: String::new(), executable: String::new(), model: String::new(), context: 4096, kv_cache: "q8_0".into(), acceleration: "auto".into(), gpu_layers: 0 } }
 }
 impl AssistantSettings {
     pub fn validate(&self) -> Result<(), String> {
+        let valid_provider = matches!(
+            self.provider.as_str(),
+            "llama_cpp"
+                | "ollama"
+                | "lm_studio"
+                | "jan"
+                | "localai"
+                | "vllm"
+                | "gpt4all"
+                | "openai"
+                | "anthropic"
+                | "xai"
+                | "gemini"
+                | "openai_compatible"
+        );
         if !(512..=32768).contains(&self.context) || self.gpu_layers > 512 ||
             !matches!(self.kv_cache.as_str(), "q8_0" | "f16") ||
             !matches!(self.acceleration.as_str(), "auto" | "cpu" | "layers") ||
-            !matches!(self.provider.as_str(), "llama_cpp" | "ollama" | "lm_studio" | "jan" | "localai" | "vllm" | "gpt4all") ||
-            self.provider_model.len() > 512 || self.provider_model.chars().any(char::is_control) {
-            return Err("Invalid local model settings".into());
+            !valid_provider ||
+            self.provider_model.len() > 512 || self.provider_model.chars().any(char::is_control) ||
+            self.base_url.len() > 512 || self.base_url.chars().any(char::is_control) {
+            return Err("Invalid model settings".into());
         }
         if self.provider != "llama_cpp" && self.provider_model.trim().is_empty() {
-            return Err("Choose a model from the selected local provider".into());
+            return Err("Choose a model for the selected provider".into());
+        }
+        if self.provider == "openai_compatible" {
+            let trimmed = self.base_url.trim();
+            if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+                return Err("Custom endpoint URL must start with http:// or https://".into());
+            }
         }
         Ok(())
     }
@@ -404,7 +431,7 @@ mod tests {
         let store = Store::new(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
         store.connection.execute("INSERT INTO assistant_settings(singleton, value) VALUES (1, ?1)",
             [r#"{"executable":"","model":"","context":0,"kv_cache":"q8_0","acceleration":"auto","gpu_layers":0}"#]).unwrap();
-        assert!(store.settings().unwrap_err().contains("Saved assistant settings are invalid: Invalid local model settings"));
+        assert!(store.settings().unwrap_err().contains("Saved assistant settings are invalid: Invalid model settings"));
     }
 
     #[test]

@@ -221,3 +221,13 @@ test("timing basis: the backend records it and compares it under the same names"
 test("a field without an explanation carries no hint", () => {
   assert.equal(gate([d("repeat", 1, 5)]).blocking[0].hint, undefined);
 });
+
+test("two runs without a test in common are not said to have the same settings", () => {
+  const version = { field: "manifest.driver_version", kind: "drive", a: "10.0.26100.1", b: "10.0.26100.9" };
+  for (const diffs of [[], [version]]) {
+    const none = gate(diffs, { pairs: 0 });
+    assert.equal(none.title, "No test is in both runs: nothing to compare");
+    assert.equal(none.context.length, diffs.length, "what differs is still listed");
+    assert.match(gate(diffs, { pairs: 1 }).title, /^Same measurement settings/);
+  }
+});

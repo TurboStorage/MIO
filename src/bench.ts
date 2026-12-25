@@ -39,11 +39,16 @@ export function recordDisks(frames: DiskFrame[]) {
       store.set(f.n, e);
     }
     e.info = { n: f.n, model: f.model, letters: f.letters, bus: f.bus, size: f.size };
-    const s = f.now;
-    if (!s.t || s.t === e.last) continue;
-    e.last = s.t;
-    if (s.r_iops + s.w_iops <= 0) continue;
-    e.rows.push({ ...s, w: classify(s), qd_now: f.qd_now });
+    // Every second since the last frame: frames come seconds apart while the window cannot be seen, and each one holds the
+    // seconds before it.
+    const last = e.last;
+    const secs = last ? f.hist.filter((s) => s.t > last && s.t < f.now.t) : [];
+    for (const s of [...secs, f.now]) {
+      if (!s.t || s.t === last) continue;
+      e.last = s.t;
+      if (s.r_iops + s.w_iops <= 0) continue;
+      e.rows.push({ ...s, w: classify(s), qd_now: s === f.now ? f.qd_now : s.qd_avg });
+    }
     if (e.rows.length > MAX) e.rows.splice(0, e.rows.length - MAX);
   }
   subs.forEach((cb) => cb());

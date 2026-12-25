@@ -10,6 +10,27 @@ use serde::{Deserialize, Serialize};
 pub const MB: f64 = 1e6;
 pub const GB: f64 = 1e9;
 pub const RESERVE_BYTES: u64 = 0;
+/// The least a file run leaves free on the drive the PC runs from.
+pub const SYSTEM_RESERVE_MIN: u64 = 16 << 30;
+
+/// The free space a run leaves on its volume: the configured reserve, and on the drive the PC runs from at least 16 GiB or
+/// 5% of the volume, whichever is larger, so the system keeps room while the test file exists.
+pub fn reserve_for(configured: u64, on_system_drive: bool, volume_bytes: Option<u64>) -> u64 {
+    if !on_system_drive {
+        return configured;
+    }
+    configured.max(SYSTEM_RESERVE_MIN).max(volume_bytes.unwrap_or(0) / 20)
+}
+
+/// Other programs used up the room a run on the system drive leaves: under half the reserve is free.
+pub fn space_low(free: u64, reserve: u64) -> bool {
+    free < reserve / 2
+}
+
+/// The one sentence a plan on the system drive starts with.
+pub fn system_drive_note(reserve: u64) -> String {
+    format!("This is the drive the PC runs from: MapIO writes only its own test file there and leaves at least {:.1} GB free. ", reserve as f64 / GB)
+}
 
 /// One second of the profile.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -42,6 +63,9 @@ pub struct Sample {
     /// The in-run byte check: the drive's Data Units Written moved outside 2% of the bytes written (what it found).
     #[serde(default)]
     pub byte_mismatch: Option<String>,
+    /// The free bytes on the system drive when they fell under half the reserve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_low: Option<u64>,
     /// Cache recovery phase: the 1-based burst this second belongs to (its idle gap included); None in the fills. Fill is 0 then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub burst: Option<u8>,
@@ -124,7 +148,6 @@ pub struct ProfileConfig {
     pub min_mbps: f64,
     pub low_secs: u32,
     pub confirm_heavy_write: bool,
-    pub allow_system_drive: bool,
     /// Sampling interval in milliseconds (1000; shorter only in tests).
     #[serde(default = "default_tick_ms")]
     pub tick_ms: u64,
@@ -161,6 +184,11 @@ pub struct ProfileConfig {
     /// again (or one whole pass is written). Empty = no recovery phase. The amount written is never a time: it ends on the drop.
     #[serde(default)]
     pub recovery_gaps_s: Vec<u32>,
+    /// Keep writing to the pass boundary after a drop before the next idle interval.
+    #[serde(default)]
+    pub recovery_full_pass: bool,
+    #[serde(default)]
+    pub max_profile_bytes: Option<u64>,
     /// Run a concurrent QD1 4 KiB random-read probe against already-written bytes during the fill.
     #[serde(default)]
     pub qd1_probe: bool,
@@ -183,12 +211,12 @@ pub struct RawTargetCfg {
     /// The ERASE confirmation (exact text); a raw write refuses without it. The drive is named by `serial`.
     #[serde(default)]
     pub confirm_token: Option<String>,
-    /// NVMe Format (user-data erase) before the fills, so the drive starts `purged`.
+    /// NVMe secure erase before the fills, so the drive starts `purged`.
     #[serde(default)]
     pub purge_first: bool,
-    /// Explicit permission for a Windows subsystem-wide erase. Never restore from saved settings.
-    #[serde(skip)]
-    pub allow_sanitize: bool,
+    /// Which erase `purge_first` runs. Never written to saved settings: it is chosen with each confirmation.
+    #[serde(default, skip_serializing)]
+    pub erase: crate::purge::EraseChoice,
     /// Linux only: the whole NVMe namespace the run writes, `/dev/nvme<C>n<N>` (`nvme_namespace_device`). The path is the
     /// identity; `disk_number` then carries the controller instance named in it. Absent on Windows, where `disk_number`
     /// names the disk.
@@ -273,7 +301,6 @@ impl Default for ProfileConfig {
             min_mbps: DEFAULT_MIN_MBPS,
             low_secs: DEFAULT_LOW_SECS,
             confirm_heavy_write: false,
-            allow_system_drive: false,
             tick_ms: 1000,
             wear_ledger: None,
             data_dir: None,
@@ -285,6 +312,8 @@ impl Default for ProfileConfig {
             drain_ms: 10_000,
             retrim_timeout_ms: default_retrim_timeout(),
             recovery_gaps_s: Vec::new(),
+            recovery_full_pass: false,
+            max_profile_bytes: None,
             qd1_probe: false,
             power_log: None,
             raw: None,
@@ -336,7 +365,7 @@ pub struct Plan {
     pub low_secs: Option<u32>,
     /// The approved plan permits fallback to whole-subsystem block erase.
     #[serde(default)]
-    pub allow_sanitize: bool,
+    pub erase: crate::purge::EraseChoice,
     /// An NVMe purge runs before the first fill (raw mode only).
     #[serde(default)]
     pub purge_first: bool,
@@ -365,7 +394,7 @@ impl std::fmt::Display for Refusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Refusal::RawDevice => write!(f, "refused: a drive profile writes a file on a volume, never a raw device"),
-            Refusal::SystemDrive => write!(f, "refused: the target is the system drive (pass the explicit system-drive override to allow it)"),
+            Refusal::SystemDrive => write!(f, "refused: a raw run overwrites the whole disk, and this one is the drive the PC runs from"),
             Refusal::NotConfirmed => write!(f, "refused: this test writes the whole free space of the drive, twice by default; confirm with --confirm-heavy-write (UI: the confirm dialog)"),
             Refusal::BadFills(n) => write!(f, "refused: fills must be 1..3, got {n}"),
             Refusal::NoSpace { free, reserve } => write!(f, "refused: free space {free} bytes is not above the {reserve}-byte reserve"),
@@ -409,6 +438,9 @@ pub struct Settle {
     pub ran_s: u32,
     #[serde(default)]
     pub skipped: Option<String>,
+    /// How the rest ended and what the drive showed meanwhile; None in runs saved before the drive was watched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<super::idle_wait::IdleWait>,
 }
 
 /// The settle a run records for `requested_s` seconds, given whether an NVMe Format ran before the fills. Pure: no
@@ -418,7 +450,7 @@ pub fn settle_for(requested_s: u32, purged: bool) -> Option<Settle> {
         return None;
     }
     let skipped = (!purged).then(|| "no secure erase ran before the fills, so no settle was done".to_string());
-    Some(Settle { requested_s, ran_s: 0, skipped })
+    Some(Settle { requested_s, ran_s: 0, skipped, wait: None })
 }
 
 pub fn is_raw_path(p: &str) -> bool {
@@ -449,14 +481,16 @@ pub fn plan(
     if cfg.settle_after_purge_s > SETTLE_MAX_S {
         return Err(Refusal::Gate(format!("refused: the settle after the secure erase must be 0..{SETTLE_MAX_S} s, got {} s", cfg.settle_after_purge_s)));
     }
-    if is_system_drive && !cfg.allow_system_drive {
+    // A file run may use the system drive; a raw run never does.
+    if is_system_drive && cfg.raw.is_some() {
         return Err(Refusal::SystemDrive);
     }
     if cfg.lane == Lane::Enterprise && !purge_state_recorded {
         return Err(Refusal::EnterpriseNeedsPurge);
     }
-    if free_bytes <= cfg.reserve_bytes + (1 << 20) {
-        return Err(Refusal::NoSpace { free: free_bytes, reserve: cfg.reserve_bytes });
+    let reserve = reserve_for(cfg.reserve_bytes, is_system_drive, capacity_bytes);
+    if free_bytes <= reserve.saturating_add(1 << 20) {
+        return Err(Refusal::NoSpace { free: free_bytes, reserve });
     }
     if !cfg.confirm_heavy_write {
         return Err(Refusal::NotConfirmed);
@@ -467,12 +501,20 @@ pub fn plan(
     let cap = cfg.size_limit_bytes.map_or(capacity, |l| l.min(capacity));
     let budget = (cap - cap % cfg.bs.max(1)) * cfg.fills as u64 + overrun_bytes(cap, cfg.fill_overrun_pct, cfg.bs);
     // One pass cannot be longer than the file the free space allows.
-    let mut per = (free_bytes - cfg.reserve_bytes).min(cap);
+    let mut per = (free_bytes - reserve).min(cap);
     per -= per % cfg.bs.max(1);
     let frac = Some(budget as f64 / capacity as f64);
     let recovery_passes = cfg.recovery_gaps_s.len() as u64;
     // Each recovery burst ends on its drop; at most it writes one pass. The plan and the wear check count that most.
-    let planned = per * (cfg.fills as u64 + recovery_passes) + overrun_bytes(per, cfg.fill_overrun_pct, cfg.bs);
+    if recovery_passes > u64::from(u8::MAX) {
+        return Err(Refusal::Gate("At most 255 recovery rounds fit in the recorded burst number.".into()));
+    }
+    let planned = per.checked_mul(cfg.fills as u64 + recovery_passes)
+        .and_then(|v| v.checked_add(overrun_bytes(per, cfg.fill_overrun_pct, cfg.bs)))
+        .ok_or_else(|| Refusal::Gate("Drive profile write budget overflow".into()))?;
+    if let Some(limit) = cfg.max_profile_bytes.filter(|limit| planned > *limit) {
+        return Err(Refusal::Gate(format!("Planned {planned} bytes exceed the {limit} byte profile write limit.")));
+    }
     Ok(Plan {
         fills: cfg.fills,
         bytes_per_fill: per,
@@ -494,10 +536,10 @@ pub fn plan(
         wear: None,
         raw: false,
         purge_first: false,
-        allow_sanitize: false,
+        erase: crate::purge::EraseChoice::Format,
         overrun_bytes: overrun_bytes(per, cfg.fill_overrun_pct, cfg.bs),
         settle_after_purge_s: 0,
-        wear_note: if recovery_passes == 0 {
+        wear_note: if is_system_drive { system_drive_note(reserve) } else { String::new() } + &if recovery_passes == 0 {
             format!(
                 "Writes {:.1} GB in total ({} passes of {:.1} GB; the cap is {:.1} GB = fills x the drive's capacity{}). This uses program/erase cycles of the drive; do not repeat it needlessly.",
                 planned as f64 / GB,
@@ -508,10 +550,11 @@ pub fn plan(
             )
         } else {
             format!(
-                "Fills the drive {} time(s) ({:.1} GB each), then {} cache recovery rounds that each write until the speed is back at the low sustained speed (at most {:.1} GB each). Up to {:.1} GB in total. This uses program/erase cycles of the drive; do not repeat it needlessly.",
+                "Fills the drive {} time(s) ({:.1} GB each), then {} cache recovery rounds {} (at most {:.1} GB each). Up to {:.1} GB in total. This uses program/erase cycles of the drive. Avoid unnecessary repeats.",
                 cfg.fills,
                 per as f64 / GB,
                 recovery_passes,
+                if cfg.recovery_full_pass { "with full passes between idle gaps and a final probe to the sustained floor" } else { "that each write until the speed is back at the low sustained speed" },
                 per as f64 / GB,
                 planned as f64 / GB
             )
@@ -542,6 +585,8 @@ pub enum StopReason {
     ByteMismatch(String),
     /// A write hit disk full although the file was preallocated: the free space was not what the plan said.
     DiskFull,
+    /// Other programs filled the system drive during the run; the bytes that were still free.
+    SpaceLow(u64),
     User,
 }
 
@@ -557,6 +602,7 @@ impl StopReason {
             StopReason::IdentityChanged(m) => format!("the drive changed during the run ({m})"),
             StopReason::ByteMismatch(m) => format!("byte check failed during the run: {m}"),
             StopReason::DiskFull => "disk full on a preallocated file: the volume had less free space than the plan counted on".into(),
+            StopReason::SpaceLow(n) => format!("only {:.1} GB were free on the drive the PC runs from", *n as f64 / GB),
             StopReason::LowThroughput(n) => format!("under the minimum throughput for {n} s"),
             StopReason::User => "stopped by the user".into(),
         }
@@ -592,6 +638,9 @@ pub fn check_stop(samples: &[Sample], cfg: &ProfileConfig) -> Option<StopReason>
     }
     if let Some(m) = &l.byte_mismatch {
         return Some(StopReason::ByteMismatch(m.clone()));
+    }
+    if let Some(free) = l.space_low {
+        return Some(StopReason::SpaceLow(free));
     }
     // Seconds under the minimum, from the time stamps: a sample cut at a pass boundary is shorter than a second and
     // counts for what it lasted, not as a whole one.
@@ -1377,6 +1426,8 @@ pub fn transition(all: &[Sample], fills: &[FillSummary], cfg: &TierCfg) -> Trans
 // ---------- result ----------
 
 pub const FLAG_SINGLE_PASS: &str = "single_pass_exploratory";
+/// The wait after the secure erase ended without a quiet drive.
+pub const FLAG_DRIVE_NOT_QUIET: &str = "drive_not_quiet";
 pub const FLAG_THERMAL_UNAVAILABLE: &str = "thermal_unavailable";
 pub const FLAG_STOPPED_EARLY: &str = "stopped_early";
 pub const FLAG_BYTES_MISMATCH: &str = "write_bytes_mismatch";
@@ -2002,6 +2053,7 @@ pub fn render_markdown(r: &DriveProfileResult) -> String {
     if let Some(st) = &r.settle {
         let what = match &st.skipped {
             Some(why) => format!("skipped ({} s asked for): {why}", st.requested_s),
+            None if st.wait.is_some() => st.wait.as_ref().map(|w| w.text()).unwrap_or_default(),
             None => format!("{} s of the {} s asked for, rested after the secure erase before the first fill", st.ran_s, st.requested_s),
         };
         o += &format!("\n## Settle\n\nSettle after the secure erase: {what}.\n");
@@ -2396,9 +2448,23 @@ mod tests {
         assert_eq!(go(&cfg, "\\\\.\\PhysicalDrive1", false), Err(Refusal::RawDevice));
         assert_eq!(go(&cfg, "/dev/nvme0n1", false), Err(Refusal::RawDevice));
         assert!(!is_raw_path("/dev/shm/mapio-tests"), "a RAM disk folder is a file target");
-        assert_eq!(go(&cfg, "C:\\x", true), Err(Refusal::SystemDrive));
-        let ov = ProfileConfig { allow_system_drive: true, ..cfg.clone() };
-        assert!(go(&ov, "C:\\x", true).is_ok());
+        // The system drive takes a file run, says so in one sentence, and keeps its reserve free; a raw run is refused there.
+        let sys = go(&cfg, "C:\\x", true).unwrap();
+        assert!(sys.wear_note.starts_with("This is the drive the PC runs from: ") && sys.wear_note.contains("leaves at least 100.0 GB free. Writes "), "{}", sys.wear_note);
+        assert!(!p.wear_note.contains("PC runs from"), "{}", p.wear_note);
+        assert!(FREE - sys.bytes_per_fill >= 100_000_000_000, "5% of the 2 TB volume stays free: {}", sys.bytes_per_fill);
+        let raw = ProfileConfig { raw: Some(RawTargetCfg { disk_number: 0, serial: "S".into(), confirm_token: None, purge_first: false, erase: Default::default(), device: None }), ..cfg.clone() };
+        assert_eq!(go(&raw, "\\\\.\\PhysicalDrive0", true), Err(Refusal::SystemDrive));
+        let gib = 1u64 << 30;
+        assert_eq!(reserve_for(0, false, Some(1 << 40)), 0, "other drives keep the configured reserve");
+        assert_eq!(reserve_for(0, true, Some(100 * gib)), 16 * gib, "a small system drive keeps 16 GiB");
+        assert_eq!(reserve_for(0, true, Some(1000 * gib)), 50 * gib);
+        assert_eq!(reserve_for(200 * gib, true, Some(1000 * gib)), 200 * gib, "a larger configured reserve wins");
+        assert_eq!(reserve_for(0, true, None), 16 * gib);
+        assert!(!space_low(8 * gib, 16 * gib) && space_low(8 * gib - 1, 16 * gib));
+        let s = Sample { space_low: Some(5_000_000_000), idle: true, ..Default::default() };
+        assert_eq!(check_stop(&[s], &ProfileConfig::default()), Some(StopReason::SpaceLow(5_000_000_000)), "in an idle gap too");
+        assert!(matches!(plan(&cfg, "C:\\x", 16 * gib, Some(100 * gib), true, true, false), Err(Refusal::NoSpace { reserve, .. }) if reserve == 16 * gib));
         assert_eq!(go(&ProfileConfig { fills: 4, ..cfg.clone() }, "G:\\x", false), Err(Refusal::BadFills(4)));
         assert!(matches!(plan(&cfg, "G:\\x", 100, Some(1 << 40), false, true, false), Err(Refusal::NoSpace { .. })));
         assert_eq!(plan(&cfg, "G:\\x", FREE, None, false, true, false), Err(Refusal::NoCapacity));

@@ -6,6 +6,9 @@ export function skippedRows(run: Pick<BenchRun, "skipped_cells">): string[] {
   return [...new Set(run.skipped_cells ?? [])];
 }
 
+/** Whether an event's name says what the drive does between tests: an erase, or the wait for a quiet drive after an erase or TRIM. */
+export const isDriveWork = (name: string): boolean => /^(Sanitize \(|NVMe secure erase|Waiting for the drive to go quiet)/.test(name);
+
 export type LiveRowStatus = "queued" | "running" | "passed" | "flagged" | "failed";
 export interface LiveRow { name: string; status: LiveRowStatus; reason?: string; flags?: string[]; }
 
@@ -54,7 +57,7 @@ export function applyBenchEvent(cur: Live, e: BenchEvent): Live {
       elapsedS: 0,
       pass: undefined,
       rowPhase: undefined,
-      rows: cur.rows?.map((row, i) => i === e.index ? { ...row, name: e.name, status: "running", reason: undefined, flags: undefined } : i < e.index && row.status === "running" ? { ...row, status: "passed" } : row),
+      rows: isDriveWork(e.name) ? cur.rows : cur.rows?.map((row, i) => i === e.index ? { ...row, name: e.name, status: "running", reason: undefined, flags: undefined } : i < e.index && row.status === "running" ? { ...row, status: "passed" } : row),
     };
     case "Tick": return { ...cur, elapsedS: e.t, bps: [...cur.bps.slice(-2999), e.bps], iops: [...cur.iops.slice(-2999), e.iops] };
     case "Result": return {

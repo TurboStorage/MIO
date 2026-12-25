@@ -27,6 +27,8 @@ pub enum Vendor {
     InnoGrit,
     Marvell,
     SKHynix,
+    LiteOn,
+    Enmotus,
     Unknown,
 }
 
@@ -64,6 +66,8 @@ const VID_TABLE: &[(u16, Vendor, &str)] = &[
     (0x1DBE, Vendor::InnoGrit, "PCI VID 0x1DBE"),
     (0x1B4B, Vendor::Marvell, "PCI VID 0x1B4B"),
     (0x1C5C, Vendor::SKHynix, "PCI VID 0x1C5C"),
+    (0x14A4, Vendor::LiteOn, "PCI VID 0x14A4"),
+    (0x1C44, Vendor::Enmotus, "PCI VID 0x1C44"),
 ];
 
 /// Phison firmware prefix -> controller name. Only applied when the VID is Phison.
@@ -95,6 +99,10 @@ pub fn family(pci_vid: u16, _ssvid: u16, _model: &str, firmware: &str) -> Family
             }
         }
     };
+
+    if vendor == Vendor::Enmotus {
+        return Family { vendor, controller: Some("Phison E12S".into()), basis: "PCI VID 0x1C44, Enmotus FuzeDrive".into() };
+    }
 
     if vendor == Vendor::Phison {
         let fw = firmware.trim();
@@ -144,6 +152,7 @@ mod tests {
             (0x1DBE, Vendor::InnoGrit),
             (0x1B4B, Vendor::Marvell),
             (0x1C5C, Vendor::SKHynix),
+            (0x14A4, Vendor::LiteOn),
         ];
         for &(vid, vendor) in cases {
             let f = family(vid, 0, "", "");
@@ -152,6 +161,14 @@ mod tests {
             assert_eq!(f.basis, format!("PCI VID 0x{vid:04X}"), "VID {vid:#06x}");
             assert!(!f.is_unknown(), "VID {vid:#06x}");
         }
+    }
+
+    #[test]
+    fn an_enmotus_drive_names_its_phison_controller() {
+        let f = family(0x1C44, 0x1C44, "PCIe SSD", "");
+        assert_eq!(f.vendor, Vendor::Enmotus);
+        assert_eq!(f.controller.as_deref(), Some("Phison E12S"));
+        assert!(!f.is_unknown());
     }
 
     #[test]

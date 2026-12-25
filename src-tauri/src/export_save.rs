@@ -9,21 +9,17 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 
 /// Folder under the user's Documents folder that exports default to.
-#[cfg(any(windows, test))]
 pub const EXPORT_FOLDER_NAME: &str = "MapIO exports";
 /// Longest file name component, in UTF-8 bytes: 255 is the real limit on ext4 (bytes) and NTFS (UTF-16 units; a UTF-8
 /// byte count is never smaller than the UTF-16 unit count, so one byte count satisfies both).
-#[cfg(any(windows, test))]
 const MAX_NAME_BYTES: usize = 255;
 
-#[cfg(any(windows, test))]
 const RESERVED_WINDOWS_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3",
     "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
 /// Extension (without the dot) for a MIME type the exports use. Unknown types are refused.
-#[cfg(any(windows, test))]
 pub fn extension_for_mime(mime: &str) -> Option<&'static str> {
     let base = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     Some(match base.as_str() {
@@ -41,7 +37,6 @@ pub fn extension_for_mime(mime: &str) -> Option<&'static str> {
 /// Makes a file name safe on Windows and Linux: control characters and path or shell characters become "-", reserved
 /// device names get a "_" suffix, trailing dots and spaces are dropped, and the name is capped at 255 bytes (the file-name
 /// component limit, `MAX_NAME_BYTES`) while keeping its extension. An empty result becomes "export".
-#[cfg(any(windows, test))]
 pub fn sanitize_file_name(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
@@ -69,7 +64,6 @@ pub fn sanitize_file_name(raw: &str) -> String {
 }
 
 /// The longest prefix of `s` that is at most `max` bytes and ends on a character boundary.
-#[cfg(any(windows, test))]
 fn take_bytes(s: &str, max: usize) -> &str {
     if s.len() <= max {
         return s;
@@ -83,7 +77,6 @@ fn take_bytes(s: &str, max: usize) -> &str {
 
 /// Checks the path the Save dialog returned before anything is written to it: absolute, no parent-directory parts,
 /// the requested extension, not an existing folder, and an existing parent folder. Returns the same path on success.
-#[cfg(any(windows, test))]
 pub fn validate_export_target(path: &Path, expected_ext: &str) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err("The export path is not absolute.".into());
@@ -109,7 +102,6 @@ pub fn validate_export_target(path: &Path, expected_ext: &str) -> Result<PathBuf
 }
 
 /// Decodes %XX escapes (the webview sends names and folders percent-encoded so any character fits a header).
-#[cfg(any(windows, test))]
 pub fn percent_decode(s: &str) -> Option<String> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -127,7 +119,6 @@ pub fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-#[cfg(any(windows, test))]
 fn header_text(request: &Request<'_>, name: &str) -> Option<String> {
     let raw = request.headers().get(name).and_then(|v| v.to_str().ok())?;
     percent_decode(raw).filter(|s| !s.is_empty())
@@ -135,7 +126,6 @@ fn header_text(request: &Request<'_>, name: &str) -> Option<String> {
 
 /// The body's bytes. Only raw bytes are accepted and there is no size ceiling: the save refuses only when the target
 /// volume has no room for them (`save_export`).
-#[cfg(any(windows, test))]
 fn raw_body(body: &InvokeBody) -> Result<&[u8], String> {
     match body {
         InvokeBody::Raw(bytes) => Ok(bytes),
@@ -145,8 +135,7 @@ fn raw_body(body: &InvokeBody) -> Result<&[u8], String> {
 
 /// Refuses a write the target volume cannot hold. Only a volume that reports fewer free bytes than the write needs is
 /// refused; a volume whose free space cannot be read is left to the write itself to report.
-#[cfg(any(windows, test))]
-fn check_room(target: &Path, needed: u64) -> Result<(), String> {
+pub(crate) fn check_room(target: &Path, needed: u64) -> Result<(), String> {
     match crate::history::space_at(target) {
         Some((_, free)) if free < needed => Err(format!("The export needs {needed} bytes; the volume holds {free} bytes free.")),
         _ => Ok(()),
@@ -155,7 +144,6 @@ fn check_room(target: &Path, needed: u64) -> Result<(), String> {
 
 /// The folder the webview remembered, when it is safe to open: an absolute path on a local drive. UNC (`\\server\share`),
 /// `\\?\` and `\\.\` forms are refused before any filesystem call, since `is_dir` on a UNC path opens an SMB connection.
-#[cfg(any(windows, test))]
 fn usable_folder_hint(hint: &str) -> Option<PathBuf> {
     if hint.starts_with("\\\\") || hint.starts_with("//") {
         return None;
@@ -165,7 +153,6 @@ fn usable_folder_hint(hint: &str) -> Option<PathBuf> {
 }
 
 /// A `\\server\share`, `\\?\` or `\\.\` prefix component (only Windows paths have prefixes; elsewhere this is false).
-#[cfg(any(windows, test))]
 fn is_network_or_device_prefix(c: &Component<'_>) -> bool {
     use std::path::Prefix;
     match c {
@@ -177,7 +164,6 @@ fn is_network_or_device_prefix(c: &Component<'_>) -> bool {
 /// Opens the Save dialog and writes the bytes to the path it returns. Resolves to the saved path, or null when the user
 /// cancels.
 #[tauri::command]
-#[cfg(any(windows, test))]
 pub async fn save_export(app: AppHandle, request: Request<'_>) -> Result<Option<String>, String> {
     // The body is copied once here so the write can run off this thread; the target volume's room is checked after the dialog.
     let bytes = raw_body(request.body())?.to_vec();
@@ -200,14 +186,15 @@ pub async fn save_export(app: AppHandle, request: Request<'_>) -> Result<Option<
 
 /// Opens the Save dialog for a file `name` (sanitized here) of type `ext`, starting in the remembered folder when it is a
 /// usable local folder, else Documents\MapIO exports. Returns the checked path, or None when the user cancels.
-#[cfg(any(windows, test))]
 pub async fn ask_save_path(app: &AppHandle, name: &str, ext: &'static str, folder_hint: Option<&str>) -> Result<Option<PathBuf>, String> {
     let name = sanitize_file_name(name);
     let default_dir = match folder_hint.and_then(usable_folder_hint) {
         Some(p) => p,
+        // A Linux account can have no Documents folder set; its home folder is used then.
         None => app
             .path()
             .document_dir()
+            .or_else(|_| app.path().home_dir())
             .map_err(|e| e.to_string())?
             .join(EXPORT_FOLDER_NAME),
     };
@@ -232,6 +219,29 @@ pub async fn ask_save_path(app: &AppHandle, name: &str, ext: &'static str, folde
     };
     let path = file_path.into_path().map_err(|e| e.to_string())?;
     validate_export_target(&path, ext).map(Some)
+}
+
+/// A run's series CSV, streamed from each pass's series file to the path the Save dialog returns (`bench::series_csv`):
+/// any run length exports whole, and the webview never holds the rows. Resolves to the saved path, or null on cancel.
+pub async fn save_series(app: &AppHandle, bench_path: &Path, run_id: u64, name: &str, folder: Option<&str>) -> Result<Option<String>, String> {
+    let dir = bench_path.parent().unwrap_or(Path::new("."));
+    let run = crate::bench_store::RunStore::new(dir).get(run_id)?.ok_or("That run is not in history.")?;
+    let run: crate::bench::BenchRun = serde_json::from_value(run).map_err(|e| format!("The run record could not be read: {e}"))?;
+    let series_dir = crate::bench_store::telemetry_dir(bench_path);
+    let Some(target) = ask_save_path(app, name, "csv", folder).await? else {
+        return Ok(None);
+    };
+    let shown = target.display().to_string();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        crate::history_io::save_atomic_with(&target, |f| {
+            let mut out = std::io::BufWriter::with_capacity(1 << 20, f);
+            crate::bench::series_csv::write_csv(&run, series_dir.as_deref(), &mut out).map(|_| ())
+        })
+        .map_err(|e| format!("writing {} failed: {e}", target.display()))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(Some(shown))
 }
 
 #[cfg(test)]

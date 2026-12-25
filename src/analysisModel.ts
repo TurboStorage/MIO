@@ -5,8 +5,9 @@
  * under plain node. The view and the HTML report both call these, so a delta means the same in both.
  */
 import type { BenchResult, BenchRun } from "./types";
-import { deltaNoisePct, deltaPct, pairResults, rankable, verdict, type Verdict } from "./benchValidity";
+import { deltaNoisePct, deltaPct, deltaWithinNoise, flagLines, hasResult, pairResults, rankable, verdict, type Verdict } from "./benchValidity";
 import { insideASpread } from "./resultProvenance";
+import { engineVersionLabel, passBreakdown } from "./resultTrust";
 
 export type Cell = number | null;
 
@@ -27,6 +28,18 @@ export interface CompareRow {
   verdictB: Verdict;
   flagsA: string[];
   flagsB: string[];
+  isTie: boolean;
+  aBest: number | null;
+  aWorst: number | null;
+  aSpreadPct: number | null;
+  aPasses: number[];
+  bBest: number | null;
+  bWorst: number | null;
+  bSpreadPct: number | null;
+  bPasses: number[];
+  engineA: string;
+  engineB: string;
+  flagReasons: string[];
 }
 
 export interface CompareModel {
@@ -44,22 +57,81 @@ export function compareModel(a: BenchResult[], b: BenchResult[], deltasVisible: 
     const va = verdict(ra.flags, ra.steady);
     const vb = verdict(rb.flags, rb.steady);
     const onMedian = ra.median_mbps != null && rb.median_mbps != null;
+    const aMbps = onMedian ? (ra.median_mbps as number) : ra.mbps;
+    const bMbps = onMedian ? (rb.median_mbps as number) : rb.mbps;
     const d = deltasVisible && rankable(va) && rankable(vb) ? deltaPct(ra, rb) : null;
+    const noisePct = deltaNoisePct(ra, rb);
+    const inside = insideASpread(ra, rb);
+    const bdA = passBreakdown(ra);
+    const bdB = passBreakdown(rb);
+    const engineA = engineVersionLabel(ra);
+    const engineB = engineVersionLabel(rb);
+    const isTie = d != null && Math.abs(d.pct) < 1e-6;
+    const flagReasons: string[] = [];
+    if (!deltasVisible) flagReasons.push("Withheld by comparison gate until acknowledged.");
+    if (!rankable(va)) flagReasons.push(`Run A ${va}: ${flagLines(ra.flags).join("; ") || va}`);
+    if (!rankable(vb)) flagReasons.push(`Run B ${vb}: ${flagLines(rb.flags).join("; ") || vb}`);
+    if (d && isTie) flagReasons.push("Exact tie (0.00% difference).");
+    else if (d && deltaWithinNoise(d.pct, noisePct)) flagReasons.push(`Delta is within measured pass CV (±${noisePct!.toFixed(1)}%).`);
+    if (inside === true) flagReasons.push("B falls inside A's pass-to-pass min/max range.");
+    if (bdA.outlierDetected) flagReasons.push("Run A has a pass outlier (>15% from median).");
+    if (bdB.outlierDetected) flagReasons.push("Run B has a pass outlier (>15% from median).");
+    if ((ra.engine || "") !== (rb.engine || "")) flagReasons.push(`Engine differs (${engineA} vs ${engineB}).`);
+    if (noisePct == null) flagReasons.push("Pass CV not recorded (single-pass or older result).");
     return {
       name: ra.name,
-      nameB: rb.name !== ra.name ? rb.name : null,
-      aMbps: onMedian ? (ra.median_mbps as number) : ra.mbps,
-      bMbps: onMedian ? (rb.median_mbps as number) : rb.mbps,
+      nameB: rb.name !== ra.name ? ra.name : null,
+      aMbps,
+      bMbps,
       delta: d,
-      noisePct: deltaNoisePct(ra, rb),
-      inside: insideASpread(ra, rb),
+      noisePct,
+      inside,
       verdictA: va,
       verdictB: vb,
       flagsA: ra.flags ?? [],
       flagsB: rb.flags ?? [],
+      isTie,
+      aBest: bdA.best,
+      aWorst: bdA.worst,
+      aSpreadPct: bdA.spreadPct,
+      aPasses: bdA.passes.map((p) => p.bps),
+      bBest: bdB.best,
+      bWorst: bdB.worst,
+      bSpreadPct: bdB.spreadPct,
+      bPasses: bdB.passes.map((p) => p.bps),
+      engineA,
+      engineB,
+      flagReasons,
     };
   });
   return { rows, unpaired: a.length - pairs.length, deltasWithheld: !deltasVisible };
+}
+
+export interface OrderStageComparison {
+  order: string;
+  aValue: number;
+  bValue: number;
+}
+
+export function checkOrderReversal(stages: readonly OrderStageComparison[]): {
+  reversed: boolean;
+  leaders: Array<{ order: string; leader: "A" | "B" | "tie" }>;
+  summary: string;
+} {
+  const leaders = stages
+    .filter((s) => Number.isFinite(s.aValue) && Number.isFinite(s.bValue))
+    .map((s) => {
+      const leader: "A" | "B" | "tie" = Math.abs(s.aValue - s.bValue) <= 1e-9 ? "tie" : s.bValue > s.aValue ? "B" : "A";
+      return { order: s.order, leader };
+    });
+  const nonTie = new Set(leaders.map((l) => l.leader).filter((l) => l !== "tie"));
+  const reversed = nonTie.size > 1;
+  const summary = reversed
+    ? `Order-dependent lead reversal across ${leaders.map((l) => `${l.order}: ${l.leader}`).join(", ")}. Do not declare a winner.`
+    : leaders.length
+      ? `Consistent leader across ${leaders.map((l) => `${l.order}: ${l.leader}`).join(", ")}.`
+      : "No finite stages to evaluate test order.";
+  return { reversed, leaders, summary };
 }
 
 /** A grid of latency values in microseconds: rows are percentiles, columns are passes or seconds. null = not recorded. */
@@ -115,7 +187,7 @@ export function iopsMatrix(results: BenchResult[]): { labels: string[]; rds: num
   );
   const rds = [...new Set(rows.map((r) => r.read_pct))].sort((x, y) => y - x);
   const labels = defs.map((d) => `${d.seq ? "seq" : "rnd"} ${blockLabel(d.bs)} Q${d.qd} T${Math.max(1, d.threads)}`);
-  const cells = defs.map((d) => rds.map((rd) => finiteOrNull(rows.find((r) => defKey(r) === defKey(d) && r.read_pct === rd)?.iops ?? null)));
+  const cells = defs.map((d) => rds.map((rd) => finiteOrNull(rows.find((r) => defKey(r) === defKey(d) && r.read_pct === rd && hasResult(r.flags))?.iops ?? null)));
   return { labels, rds, cells };
 }
 

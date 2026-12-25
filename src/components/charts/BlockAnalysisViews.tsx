@@ -9,6 +9,7 @@ import type { Plot3DMark } from "../Plot3D";
 import { bsAxis, bsLabel, buildBlockSpeed, buildBsQdGrids, buildHistHeat, buildLatencyCloud, buildLatencyScatter, KNEE_GAIN, shareFromLog, type BlockCurve, type ScatterPoint } from "../../charts/blockAnalysis";
 import "./blockAnalysis.css";
 import { ChartExport } from "../ChartExport";
+import { benchResultsSummaryRows } from "../../export/chartRows";
 
 const Plot3D = lazy(() => import("../Plot3D"));
 
@@ -28,7 +29,7 @@ const PALETTE: [string, string][] = [
   ["--read", "#22d3ee"],
   ["--write", "#fbb024"],
   ["--ok", "#34d399"],
-  ["--del", "#fb7185"],
+  ["--del", "#ff895b"],
   ["--mix", "#8cb2d2"],
   ["--accent", "#e3b45a"],
 ];
@@ -42,7 +43,10 @@ export default function BlockAnalysisViews({ results, runLabel }: { results: Ben
   const [kind, setKind] = useState<Kind>("scatter");
   return (
     <div className="bav">
-      <div className="cb-head"><div className="dk-sub">Block size, QD and latency analysis · {runLabel}</div><ChartExport /></div>
+      <div className="cb-head"><div className="dk-sub">Block size, QD and latency analysis · {runLabel}</div><ChartExport
+        title={`Block analysis · ${runLabel} (${kind})`}
+        rows={() => benchResultsSummaryRows(results, { runLabel, view: kind })}
+      /></div>
       <div className="bav-tabs">
         {VIEWS.map((v) => (
           <button key={v.kind} className={`btn ${kind === v.kind ? "primary" : ""}`} onClick={() => setKind(v.kind)}>

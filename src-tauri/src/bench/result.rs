@@ -10,6 +10,9 @@ pub struct TrimRecord {
     pub method: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ranges_processed: Option<u32>,
+    /// The wait for a quiet drive between this TRIM and the row's first I/O.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_wait: Option<super::idle_wait::IdleWait>,
 }
 
 /// The burst plan of one row as it was set to run (burst protocol): what the planner decided before any
@@ -320,9 +323,48 @@ pub struct Qd1ProbeStats {
     pub max_us: f64,
 }
 
+/// What a tool reported for one run, in the units MapIO uses. Absent fields stay `None` (unknown is not zero).
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct ExternalPass {
+    pub tool: String,
+    pub engine: String,
+    pub requested_seconds: u64,
+    /// Directional percentiles stay separate, even if the tool omits combined percentiles.
+    pub read_pct_us: Vec<(f64, f64)>,
+    pub write_pct_us: Vec<(f64, f64)>,
+    pub estimated_ops: bool,
+    /// fio group CPU percentages and actual depth distribution when reported.
+    pub user_cpu_pct: Option<f64>,
+    pub system_cpu_pct: Option<f64>,
+    pub depth_pct: Vec<(String, f64)>,
+    /// fio completion latency midpoint (ns), count. Missing histograms stay absent.
+    pub read_clat_ns: Option<Vec<(u64, u64)>>,
+    pub write_clat_ns: Option<Vec<(u64, u64)>>,
+    pub version: Option<String>,
+    pub secs: Option<f64>,
+    pub bytes_r: Option<u64>,
+    pub bytes_w: Option<u64>,
+    pub ops_r: Option<u64>,
+    pub ops_w: Option<u64>,
+    /// Bytes per second over the measured time.
+    pub bytes_per_s: Option<f64>,
+    pub iops: Option<f64>,
+    pub lat_avg_us: Option<f64>,
+    pub lat_max_us: Option<f64>,
+    /// (percentile, latency in µs) for each percentile the tool reported.
+    pub pct_us: Vec<(f64, f64)>,
+}
+
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct TestResult {
+    /// [read, write] x [10,50,100,500,1000 ms]. Counts and summed request time, not wall time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stall_totals: Option<[[(u64, f64); 5]; 2]>,
+    /// Time in host encryption on measured writes. None for the plain control.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cipher_ns: Option<u64>,
     /// Schema v3 telemetry (fine histograms, split direction latency, thermals ...).
     #[serde(flatten)]
     pub v3: crate::bench_schema::V3Telemetry,
@@ -454,8 +496,8 @@ pub struct TestResult {
     /// buffer is filled once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refill_pct: Option<u32>,
-    /// Whether the writes of this pass warmed their source before each send (`worker::warms_source`). Recorded on every
-    /// pass when recorded; absent on older results.
+    /// Whether the writes of this pass warmed their source before each send (`worker::row_warms`): for a row of streams, whether at
+    /// least one writing stream did. Writes that send the shared dedupe buffer are not warmed. Recorded on every pass; absent on older results.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warm_source: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -648,6 +690,9 @@ pub struct TestResult {
     /// "pread_fallback" also adds the `engine_fallback` flag: io_uring could not be created and requests ran blocking.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+    /// All adapter observations in execution order, including slower passes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_passes: Vec<ExternalPass>,
     /// Submit-to-completion latency recorded alongside intended-time latency when pacing or think_us is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submit_lat_avg_us: Option<f64>,
@@ -796,12 +841,20 @@ pub(super) const FLAG_WORKER_CPU_OVER_90: &str = "worker_cpu_over_90";
 pub(super) const FLAG_CPU_NOT_MEASURED: &str = "cpu_not_measured";
 /// Measured passes more than 5% apart: (fastest - slowest) / fastest > 0.05.
 pub(super) const FLAG_PASSES_APART: &str = "passes_over_5pct_apart";
+/// Not one request completed in the measured window: the row has no result, and its zeros are not measurements.
+pub(super) const FLAG_NO_IO_COMPLETED: &str = "no_io_completed";
+/// Lean accounting counts requests and bytes only: the row's latency fields are empty, not zero.
+pub(super) const FLAG_LATENCY_NOT_MEASURED: &str = "latency_not_measured";
+/// The operating system's cache was in the path (`BenchConfig::unbuffered` off): reads can come from RAM and writes can end there.
+pub(super) const FLAG_BUFFERED_IO: &str = "buffered_io";
 /// Some percentiles have too few IOs (`too_few_ios`).
 pub(super) const FLAG_TOO_FEW_IOS: &str = "too_few_ios";
 /// l3_local had more workers than its L3 domain has logical CPUs, so workers shared CPUs.
 pub(super) const FLAG_L3_OVERSUBSCRIBED: &str = "l3_oversubscribed";
 /// TRIM in the mix on a row with reads: some reads hit blocks trimmed since their last write, so they read what the OS
 /// gives for a deallocated range, not written data (`TrimMixRecord::reads_of_trimmed` has the count). A note, not an error.
+/// The wait after an erase or TRIM ended without a quiet drive (time limit), or nothing could be read that would show work.
+pub(super) const FLAG_DRIVE_NOT_QUIET: &str = "drive_not_quiet";
 pub(super) const FLAG_READS_OF_TRIMMED: &str = "reads_of_trimmed_blocks";
 /// A row that counts reads of trimmed blocks ran after a row that trimmed: holes left by earlier rows are not in its map,
 /// so its count may be low.
@@ -1297,6 +1350,9 @@ pub struct BenchRun {
     /// categories (the UI then falls back to the label).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// Ephemeral group identifiers. These are comparison hints, never authorization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell: Option<crate::cell::RunIdentity>,
     pub headline_policy: HeadlinePolicy,
     pub drive: String,
     pub when: u64,
@@ -1437,6 +1493,9 @@ pub struct BenchRun {
     /// Phase steps of the run, in row order (`step_kind` sprandom, trim or idle). Absent when the run had no phase step.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub phase_steps: Vec<PhaseStepRecord>,
+    /// Every wait for a quiet drive after an erase or a TRIM step, in order: how long, why the run went on, what was seen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub idle_waits: Vec<super::idle_wait::IdleWait>,
     /// The run's rows in order with each row's step kind. Written only when the run has a phase step (legacy records unchanged).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub row_plan: Vec<PlannedRow>,
@@ -1609,11 +1668,12 @@ pub fn compare_runs(a: &serde_json::Value, b: &serde_json::Value) -> Vec<RunDiff
     }
     // Existing-file runs: a different file, a different size or a changed write time is a different measurement. Reported only
     // when they differ (created-file runs leave them unknown on both sides, which is not a difference).
-    for field in ["target_path_hash", "target_size_bytes", "target_mtime_ms"] {
+    // The same holds for the driver's versions and filters. The system build is compared from the run record itself.
+    for (field, kind) in [("target_path_hash", "setting"), ("target_size_bytes", "setting"), ("target_mtime_ms", "setting"), ("driver_version", "drive"), ("filters", "drive")] {
         let value = |r: &Value| r.get("manifest").and_then(|m| m.get(field)).and_then(|v| v.get("value")).cloned().unwrap_or(Value::Null);
         let (va, vb) = (value(a), value(b));
         if va != vb {
-            diffs.push(RunDiff { field: format!("manifest.{field}"), kind: "setting", a: va, b: vb });
+            diffs.push(RunDiff { field: format!("manifest.{field}"), kind, a: va, b: vb });
         }
     }
     diffs

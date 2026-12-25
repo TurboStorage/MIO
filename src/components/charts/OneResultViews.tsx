@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import type { BenchResult } from "../../types";
 import { CellHeatmap, cssVar, MarkChart, type MarkBand, type MarkLine, type MarkSeries } from "../AxisChart";
 import { ChartExport } from "../ChartExport";
+import { benchResultsSummaryRows } from "../../export/chartRows";
 import {
   buildCpuHeat,
   buildLadder,
@@ -40,7 +41,7 @@ const PALETTE: [string, string][] = [
   ["--read", "#22d3ee"],
   ["--write", "#fbb024"],
   ["--ok", "#34d399"],
-  ["--del", "#fb7185"],
+  ["--del", "#ff895b"],
   ["--mix", "#8cb2d2"],
   ["--accent", "#e3b45a"],
 ];
@@ -53,7 +54,11 @@ export default function OneResultViews({ results, runLabel }: { results: BenchRe
   const [kind, setKind] = useState<Kind>("tail");
   return (
     <div className="orv">
-      <div className="cb-head"><div className="dk-sub">Charts on one result · {runLabel}</div><ChartExport scope=".orv" /></div>
+      <div className="cb-head"><div className="dk-sub">Charts on one result · {runLabel}</div><ChartExport
+        scope=".orv"
+        title={`Charts on one result · ${runLabel} (${kind})`}
+        rows={() => benchResultsSummaryRows(results, { runLabel, view: kind })}
+      /></div>
       <div className="orv-tabs" role="group" aria-label="Chart on this result">
         {VIEWS.map((v) => (
           <button key={v.kind} type="button" className="orv-tab" aria-pressed={kind === v.kind} onClick={() => setKind(v.kind)}>

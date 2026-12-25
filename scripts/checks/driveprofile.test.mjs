@@ -94,16 +94,17 @@ test("the confirm text states the overrun GB only when it is above 0, and says w
   assert.match(file, /Writes 500\.0 GB past the end of the test file on the last fill, starting again at its beginning/);
 });
 
-test("the confirm text says the drive rests after the secure erase only when a settle was planned", () => {
-  assert.doesNotMatch(DP.confirmLines(plan).join("\n"), /rests/, "no settle, no line");
-  assert.match(DP.confirmLines({ ...plan, settle_after_purge_s: 120 }).join("\n"), /After the secure erase the drive rests 120 s before the first fill starts/);
+test("the confirm text says MapIO waits for a quiet drive after the secure erase only when a settle was planned", () => {
+  assert.doesNotMatch(DP.confirmLines(plan).join("\n"), /shows no work/, "no settle, no line");
+  assert.match(DP.confirmLines({ ...plan, settle_after_purge_s: 120 }).join("\n"), /After the erase MapIO waits until the drive shows no work for 120 s, 30 minutes at most, before the first fill starts/);
+  assert.match(DP.confirmLines({ ...plan, settle_after_purge_s: 3600 }).join("\n"), /120 minutes at most/, "the limit grows with the quiet time");
 });
 
 test("a rest of 0 adds no line, and on a raw plan the overrun and rest lines come before the time estimate", () => {
-  assert.doesNotMatch(DP.confirmLines({ ...plan, settle_after_purge_s: 0 }).join("\n"), /rests/, "a zero rest is no line");
+  assert.doesNotMatch(DP.confirmLines({ ...plan, settle_after_purge_s: 0 }).join("\n"), /shows no work/, "a zero rest is no line");
   const lines = DP.confirmLines({ ...plan, raw: true, overrun_bytes: 500e9, fill_overrun_pct: 25, settle_after_purge_s: 120 });
   const over = lines.findIndex((l) => /past the drive's user capacity/.test(l));
-  const rest = lines.findIndex((l) => /rests 120 s before the first fill/.test(l));
+  const rest = lines.findIndex((l) => /shows no work for 120 s/.test(l));
   const est = lines.findIndex((l) => l.startsWith("Estimated time"));
   assert.ok(over >= 0 && rest >= 0 && est >= 0, lines.join("\n"));
   assert.ok(over < est && rest < est, `overrun and rest come before the estimate:\n${lines.join("\n")}`);

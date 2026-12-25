@@ -7,6 +7,7 @@ import type { SysFrame } from "../../../types";
 import { createStore, useStoreValue } from "./store";
 import { fmtSignal, joinSys, sparkRuns, sparkSeries } from "./sysSignals";
 import { ChartExport } from "../../ChartExport";
+import { csvCell } from "../../../export/chartRows";
 
 export { fmtSignal };
 
@@ -83,7 +84,16 @@ export default function SparkGrid({ rows, frames, version }: { rows: readonly Sa
         <figcaption style={{ fontSize: "var(--fs-sm)", marginTop: "var(--sp-1)" }}>
           Every tile uses its own scale. Hover any tile: the cursor moves in all of them. Gaps are breaks in the line, not zeros. Total gaps across tiles: {totalGaps}.
         </figcaption>
-        <ChartExport />
+        <ChartExport
+          title="Live signals (small multiples)"
+          rows={() => ({
+            headers: ["Time (s)", ...series.map((s) => s.signal.label)],
+            rows: rows.map((r, i) => [
+              csvCell(r.t),
+              ...series.map((s) => csvCell(s.signal.get(r, joined[i]))),
+            ]),
+          })}
+        />
       </div>
     </figure>
   );

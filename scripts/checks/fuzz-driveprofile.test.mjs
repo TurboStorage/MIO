@@ -22,6 +22,7 @@ const CASES = 2000;
 const ALPHABET = "0123456789 .-+eExX%\t\nabcNaNInfinity,_";
 const FILL_MAX = DP.FILL_OVERRUN_MAX_PCT ?? 100;
 const SETTLE_MAX = DP.SETTLE_MAX_S ?? 3600;
+const SETTLE_MIN = DP.SETTLE_MIN_S;
 
 function randomText(rnd) {
   const len = Math.floor(rnd() * 12);
@@ -44,7 +45,7 @@ function assertWellFormed(result, overrun, settle) {
     assert.equal(result.settings.settle_after_purge_s, undefined);
   } else {
     const s = result.settings.settle_after_purge_s;
-    assert.ok(Number.isInteger(s) && s >= 0 && s <= SETTLE_MAX, `settle ${s} in 0..${SETTLE_MAX} for ${JSON.stringify(settle)}`);
+    assert.ok(Number.isInteger(s) && s >= SETTLE_MIN && s <= SETTLE_MAX, `settle ${s} in ${SETTLE_MIN}..${SETTLE_MAX} for ${JSON.stringify(settle)}`);
   }
 }
 
@@ -62,7 +63,7 @@ test("parseDpWriteSettings: every whole value inside the range is accepted with 
   const rnd = mulberry32(0x5eed0002);
   for (let i = 0; i < CASES; i++) {
     const pct = Math.floor(rnd() * (FILL_MAX + 1));
-    const secs = Math.floor(rnd() * (SETTLE_MAX + 1));
+    const secs = SETTLE_MIN + Math.floor(rnd() * (SETTLE_MAX - SETTLE_MIN + 1));
     const pad = rnd() < 0.5 ? " " : "";
     const r = DP.parseDpWriteSettings(`${pad}${pct}${pad}`, `${secs}`);
     assert.equal(r.error, null, `accepts ${pct} / ${secs}`);

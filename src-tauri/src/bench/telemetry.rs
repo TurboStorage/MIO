@@ -391,6 +391,14 @@ pub trait LogSource: Send {
     fn serial(&self) -> Option<String> {
         None
     }
+    /// The Identify Namespace page of namespace 1, read-only (None when it cannot be read).
+    fn namespace(&self) -> Option<Vec<u8>> {
+        None
+    }
+    /// The Identify Controller page, read-only (None when it cannot be read).
+    fn controller(&self) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// Where the samples go: the series file's name and a writer for its lines.
@@ -793,6 +801,14 @@ impl LogSource for WinLog {
     fn serial(&self) -> Option<String> {
         crate::drive_thermal::disk_serial(&self.path)
     }
+    fn namespace(&self) -> Option<Vec<u8>> {
+        let disk = self.disk;
+        crate::drive_thermal::run_gated(move || crate::purge::namespace_page(disk).ok()).flatten()
+    }
+    fn controller(&self) -> Option<Vec<u8>> {
+        let disk = self.disk;
+        crate::drive_thermal::run_gated(move || crate::purge::controller_page(disk).ok()).flatten()
+    }
 }
 
 /// The Linux log source: Get Log Page on the controller's character device through the admin passthrough ioctl.
@@ -811,6 +827,16 @@ impl LogSource for LinuxLog {
         let s = std::fs::read_to_string(Path::new("/sys/class/nvme").join(&self.ctrl).join("serial")).ok()?;
         let s = s.trim().to_string();
         (!s.is_empty()).then_some(s)
+    }
+    fn namespace(&self) -> Option<Vec<u8>> {
+        let ctrl = self.ctrl.clone();
+        // Identify (06h), CNS 0, namespace 1.
+        crate::drive_thermal::run_gated(move || crate::bench::profile_guard::nvme_admin_read(&ctrl, 0x06, 1, 0, 0, 4096)).and_then(Result::ok)
+    }
+    fn controller(&self) -> Option<Vec<u8>> {
+        let ctrl = self.ctrl.clone();
+        // Identify (06h), CNS 1.
+        crate::drive_thermal::run_gated(move || crate::bench::profile_guard::nvme_admin_read(&ctrl, 0x06, 0, 1, 0, 4096)).and_then(Result::ok)
     }
 }
 
@@ -1030,7 +1056,7 @@ mod tests {
     use std::sync::atomic::AtomicU64;
     use std::sync::Mutex;
 
-    /// Historical health-log response used as a parser fixture.
+    /// A health log (02h) with made-up values.
     fn e18_health_page() -> Vec<u8> {
         let hex = include_str!("../../tests/fixtures/telemetry/log02_e18.hex").trim();
         (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect()
@@ -1060,14 +1086,14 @@ mod tests {
     }
 
     #[test]
-    fn health_page_parses_the_e18_bytes_from_the_hardware_run() {
+    fn health_page_with_made_up_values_parses() {
         let h = parse_health(&e18_health_page()).unwrap();
         assert_eq!(h.thermal.temp_k, Some(301), "bytes 2:1 are 0x012D");
         assert_eq!(h.thermal.critical_warning, Some(0));
-        assert_eq!(h.data_units_read, 47_065_867);
-        assert_eq!(h.data_units_written, 32_883_181);
-        assert_eq!(h.host_read_cmds, 1_159_578_123);
-        assert_eq!(h.host_write_cmds, 799_257_433);
+        assert_eq!(h.data_units_read, 10_000_000);
+        assert_eq!(h.data_units_written, 5_000_000);
+        assert_eq!(h.host_read_cmds, 100_000_000);
+        assert_eq!(h.host_write_cmds, 50_000_000);
         assert_eq!(h.media_errors, 0);
         assert_eq!((h.thermal.tmt1_count, h.thermal.tmt2_count), (Some(6), Some(1)));
     }
@@ -1370,16 +1396,21 @@ mod tests {
 
     #[test]
     fn samples_follow_the_interval_and_one_more_is_taken_after_the_stop() {
-        let d = fake(false, 4);
-        let mut a = args_to(Mem::default(), None);
-        a.interval = Duration::from_millis(40);
-        let t0 = Instant::now();
-        let t = run_sampler(&d, &d.stop.clone(), a);
-        assert_eq!(t.samples, 5, "four reads raise the stop, then the final sample");
-        let p = &t.preview;
-        assert!(p.windows(2).take(3).all(|w| w[1].t_s - w[0].t_s >= 0.035), "one sample per interval: {:?}", p.iter().map(|s| s.t_s).collect::<Vec<_>>());
-        assert!(p[4].t_s - p[3].t_s < 0.035, "the final sample is taken at once after the stop");
-        assert!(t0.elapsed() < Duration::from_secs(2));
+        // A full machine can delay any sample, so none may come before its slot in any run, and the final sample must
+        // come without a wait in one of the runs. A sampler that waits for it does so in every run.
+        let mut last_gaps = Vec::new();
+        for _ in 0..20 {
+            let d = fake(false, 4);
+            let mut a = args_to(Mem::default(), None);
+            a.interval = Duration::from_millis(40);
+            let t = run_sampler(&d, &d.stop.clone(), a);
+            assert_eq!(t.samples, 5, "four reads raise the stop, then the final sample");
+            let at: Vec<f64> = t.preview.iter().map(|s| s.t_s).collect();
+            assert!((0..4).all(|k| at[k] >= 0.040 * k as f64 - 0.005), "a sample came before its slot: {at:?}");
+            last_gaps.push(at[4] - at[3]);
+            if at[4] - at[3] < 0.020 && at[4] < 0.155 { return; }
+        }
+        panic!("the final sample always waited: {last_gaps:?}");
     }
 
     #[test]

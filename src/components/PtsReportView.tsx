@@ -1,12 +1,18 @@
+import { evidenceGaps } from "../ptsCompliance";
 import type { PtsReport } from "../types";
 import { ptsChartsHtml } from "../ptsCharts";
 import { ChartExport } from "./ChartExport";
+import { ptsReportRows } from "../export/chartRows";
 import { bsLabel, num, ptsOsCacheText, ptsVerdict, ptsWriteCacheText } from "../ptsReport";
 
 export function PtsReportView({ rep }: { rep: PtsReport }) {
   return (
     <div style={{ marginBottom: "var(--sp-3)" }}>
       <div className="dk-sub">{ptsVerdict(rep)}</div>
+      <details><summary>{rep.strict ? "Strict preflight" : "Custom / legacy"} · {evidenceGaps(rep).length} evidence gaps or departures</summary>
+        <ul>{evidenceGaps(rep).map((issue,i) => <li key={i}>{issue}</li>)}</ul>
+        <p>Check the report header, test-specific measurements and plots before publication.</p>
+      </details>
       <div className="small dim">
         QD {rep.qd}, TC {rep.threads}, ActiveRange {rep.active_range_pct}% · steady state {rep.steady_round ? `at Round ${rep.steady_round}` : "not reached"}
         {rep.measurement_window && ` · Measurement Window Rounds ${rep.measurement_window[0]}–${rep.measurement_window[1]}`}
@@ -18,7 +24,7 @@ export function PtsReportView({ rep }: { rep: PtsReport }) {
       ))}
       <div className="small">Volatile write cache during the test: {ptsWriteCacheText(rep)}</div>
       <div className="small">OS cache: {ptsOsCacheText(rep)}</div>
-      {rep.purge && <div className="small">Purge: {rep.purge.method} ({rep.purge.seconds.toFixed(1)} s)</div>}
+      {rep.purge && <div className="small">Purge: {rep.purge.method} ({rep.purge.seconds.toFixed(1)} s){rep.purge.experimental ? `. ${rep.purge.experimental}` : ""}</div>}
       {rep.wsat_minutes.length > 0 && <div className="small">WSAT: {rep.wsat_minutes.length} minutes, stopped at {rep.wsat_stop}</div>}
       {rep.confidence && (
         <div className="small">
@@ -39,7 +45,7 @@ export function PtsReportView({ rep }: { rep: PtsReport }) {
       )}
       {/* SVG built from numbers and escaped names only (ptsCharts.ts), shared with the exported report. */}
       <div className="pts-chart-block">
-        <div className="cb-head"><div className="dk-sub">PTS charts</div><ChartExport scope=".pts-chart-block" formats={["png"]} /></div>
+        <div className="cb-head"><div className="dk-sub">PTS charts</div><ChartExport scope=".pts-chart-block" formats={["png"]} title={`PTS charts · ${rep.test}`} rows={() => ptsReportRows(rep)} /></div>
         <div className="pts-charts" dangerouslySetInnerHTML={{ __html: ptsChartsHtml(rep) }} />
       </div>
       {rep.not_run.length > 0 && <div className="small dim">Not run, no pass: {rep.not_run.length} cell(s) below the drive’s LBA size (e.g. {rep.not_run[0]}).</div>}

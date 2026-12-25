@@ -48,17 +48,13 @@ pub fn normalize_serial(s: &str) -> String {
     crate::probe::serial_guard::normalize_serial(s)
 }
 
-/// The rules that protect any user's system, on an identity already resolved: never the system letter, never a disk that
-/// holds the system, a boot volume or a page file, and a drive that reports a serial (the typed-serial and plan-token
-/// confirmations that follow are bound to it). No drive is special: every drive gets the same checks.
-pub fn check_identity(id: &DriveIdent) -> Result<(), String> {
-    if let Some(l) = &id.letter {
-        if l.eq_ignore_ascii_case("C") {
-            return Err(format!("Refused: {l}: is never a drive-profile target."));
-        }
-    }
-    if id.on_system_disk {
-        return Err(format!("Refused: {} ({} {}) holds the system, a boot volume or a page file; a drive profile never writes there.", id.root, id.model, id.serial));
+/// The rules that protect any user's system, on an identity already resolved. A raw run (`raw`) overwrites the whole disk, so
+/// it never takes a disk that holds the system, a boot volume or a page file. A file run writes only its own test file and
+/// may use any drive, the system's included. Both need a drive that reports a serial (the typed-serial and plan-token
+/// confirmations that follow are bound to it).
+pub fn check_identity(id: &DriveIdent, raw: bool) -> Result<(), String> {
+    if raw && id.on_system_disk {
+        return Err(format!("Refused: {} ({} {}) holds the system, a boot volume or a page file; a raw run never writes there.", id.root, id.model, id.serial));
     }
     if normalize_serial(&id.serial).is_empty() {
         return Err("Refused: the drive reports no serial number, so the confirmation cannot be bound to it.".into());
@@ -280,6 +276,10 @@ pub trait DriveAccess: Send + Sync {
     fn volume_space(&self, target: &str) -> Option<(u64, u64)> {
         sys::volume_space(target)
     }
+    /// The bytes programs can still write on the volume, for the plan and during a run (a test seam).
+    fn available(&self, target: &str) -> Option<u64> {
+        sys::free_bytes(target)
+    }
 }
 
 pub struct RealDrive;
@@ -357,11 +357,12 @@ fn volume_fs_name(root: &str) -> Option<String> {
 impl DriveAccess for RealDrive {
     fn identify_raw(&self, raw: &super::profile::RawTargetCfg) -> Result<DriveIdent, String> {
         let n = raw.disk_number;
+        raw_serial_named(raw)?;
         let info = sys::physical_info(n)?;
         // The chosen serial may be the Windows spelling or the NVMe Identify one: resolve it to the Windows serial, then every
         // gate compares that one (the same step the PTS raw runner takes).
         let snap = super::probe_record::take_disk_snapshot(n);
-        let windows_serial = super::probe_record::resolve_chosen_serial(&snap, &info.serial, &super::runner::chosen_or_live_serial(&raw.serial, &info.serial))?;
+        let windows_serial = super::probe_record::resolve_chosen_serial(&snap, &info.serial, &raw.serial)?;
         super::runner::check_raw_gate(&info, true, &windows_serial, raw.confirm_token.as_deref())?;
         if let Some(e) = super::probe_record::blocker_refusal(&snap, &format!("PhysicalDrive{n}")) {
             return Err(e);
@@ -638,12 +639,10 @@ impl DriveAccess for RealDrive {
         let (ctrl_n, _nsid) = super::profile::nvme_namespace_device(dev)?;
         let dev = dev.trim();
         let name = dev.trim_start_matches("/dev/").to_string();
-        let index = crate::probe::serial_guard::linux_disk_ids(Path::new("/sys/block"))?
-            .into_iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, d)| d.disk_number)
-            .ok_or_else(|| format!("Refused: {dev} is not in the disk list (/sys/block)."))?;
-        let info = sys::physical_info_namespace(&name, index)?;
+        if !crate::probe::serial_guard::linux_disk_ids(Path::new("/sys/block"))?.iter().any(|(n, _)| *n == name) {
+            return Err(format!("Refused: {dev} is not in the disk list (/sys/block)."));
+        }
+        let info = sys::physical_info_namespace(&name, ctrl_n)?;
         let ctrl = format!("nvme{ctrl_n}");
         let (identify_serial, _model, firmware) = identify_controller(&ctrl)?;
         super::profile_run::linux_raw_serials_agree(&raw.serial, &info.serial, &identify_serial)?;
@@ -654,7 +653,7 @@ impl DriveAccess for RealDrive {
             volume: format!("raw:{dev}"),
             letter: None,
             disk: name,
-            disk_number: Some(index),
+            disk_number: Some(ctrl_n),
             controller: Some(ctrl),
             model: info.model.clone(),
             serial: info.serial.clone(),
@@ -1153,7 +1152,27 @@ pub fn token_planned_bytes(token: &str) -> Option<u64> {
 /// Root never reads what another account can write: a shared group-writable folder would let any member of the mapio group
 /// steer root (the sweep-root registry names folders a root run deletes from, and root follows links it finds there). So
 /// a root run and a user run keep separate journals, series and registries; each sweeps and recovers its own.
+///
+/// Unit tests get [`test_data_dir`] instead, whatever the environment says. Tests that start a built program set
+/// `LOCALAPPDATA` and `XDG_DATA_HOME` for it (`tests/common/mod.rs`).
 pub fn data_dir() -> PathBuf {
+    #[cfg(test)]
+    {
+        test_data_dir()
+    }
+    #[cfg(not(test))]
+    {
+        account_data_dir()
+    }
+}
+
+/// The data folder of unit tests: beside the test program, in the build folder.
+#[cfg(test)]
+fn test_data_dir() -> PathBuf {
+    std::env::current_exe().expect("the test program has a path").with_file_name("test-app-data")
+}
+
+pub(super) fn account_data_dir() -> PathBuf {
     #[cfg(windows)]
     {
         PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| "C:\\Users\\Public".into())).join(crate::APP_ID)
@@ -1293,6 +1312,8 @@ pub(crate) mod fixture {
         #[allow(clippy::type_complexity)] // the nested type is the stored shape; an alias would only move it
         pub space: Mutex<Option<((u64, u64), (u64, u64))>>,
         pub space_calls: AtomicUsize,
+        /// The free space the plan and the run see. None reads the real volume.
+        pub available: Mutex<Option<u64>>,
     }
 
     impl FixtureDrive {
@@ -1319,7 +1340,7 @@ pub(crate) mod fixture {
                 interference: Mutex::new(None),
                 collector_ack: "not_required".into(),
                 space: Mutex::new(None),
-                space_calls: AtomicUsize::new(0),
+                space_calls: AtomicUsize::new(0), available: Mutex::new(None),
             }
         }
     }
@@ -1328,7 +1349,7 @@ pub(crate) mod fixture {
         fn identify_raw(&self, raw: &super::super::profile::RawTargetCfg) -> Result<DriveIdent, String> {
             // The fixture mirrors the ERASE gate of the real raw identify (exact text, the drive is named by the serial).
             if !crate::probe::purge::erase_confirmed(raw.confirm_token.as_deref().unwrap_or("")) {
-                return Err(format!("Refused: raw writes on PhysicalDrive{} need the ERASE confirmation (type ERASE exactly).", raw.disk_number));
+                return Err(format!("Refused: raw writes on {} need the ERASE confirmation (type ERASE exactly).", crate::bench::disk_label(raw.disk_number)));
             }
             let path = format!("\\\\.\\PhysicalDrive{}", raw.disk_number);
             Ok(DriveIdent {
@@ -1401,6 +1422,9 @@ pub(crate) mod fixture {
                 None => sys::volume_space(target),
             }
         }
+        fn available(&self, target: &str) -> Option<u64> {
+            self.available.lock().unwrap().or_else(|| sys::free_bytes(target))
+        }
         fn file_on_volume(&self, _f: &std::fs::File, _id: &DriveIdent) -> Result<(), String> {
             Ok(())
         }
@@ -1445,22 +1469,23 @@ mod tests {
 
     #[test]
     fn any_drive_with_a_serial_passes_the_identity_rule_and_no_serial_is_refused() {
-        assert!(check_identity(&id("FIXTURE-SERIAL-01")).is_ok());
-        assert!(check_identity(&id("some other serial")).is_ok(), "no serial is special");
-        let e = check_identity(&id("")).unwrap_err();
+        assert!(check_identity(&id("FIXTURE-SERIAL-01"), false).is_ok() && check_identity(&id("FIXTURE-SERIAL-01"), true).is_ok());
+        assert!(check_identity(&id("some other serial"), false).is_ok(), "no serial is special");
+        let e = check_identity(&id(""), false).unwrap_err();
         assert!(e.contains("no serial number") && !e.contains("test-drive"), "{e}");
     }
 
     #[test]
-    fn system_disks_and_the_c_letter_are_refused_for_any_serial() {
+    fn the_system_disk_takes_a_file_run_and_never_a_raw_run() {
         let mut d = id("FIXTURE-SERIAL-01");
         d.on_system_disk = true;
-        assert!(check_identity(&d).unwrap_err().contains("system"));
-        let mut c = id("FIXTURE-SERIAL-01");
-        c.letter = Some("c".into());
-        assert!(check_identity(&c).is_err());
-        c.letter = Some("E".into());
-        assert!(check_identity(&c).is_ok(), "E: is an ordinary letter; only the system disk and C: are refused");
+        assert!(check_identity(&d, true).unwrap_err().contains("holds the system"));
+        assert!(check_identity(&d, false).is_ok());
+        d.letter = Some("C".into());
+        assert!(check_identity(&d, false).is_ok(), "the letter C: decides nothing");
+        assert!(check_identity(&d, true).is_err());
+        d.serial = String::new();
+        assert!(check_identity(&d, false).unwrap_err().contains("no serial number"));
     }
 
     #[test]
@@ -1879,11 +1904,11 @@ mod tests {
         assert!(RealDrive.identify("relative").is_err());
         assert!(RealDrive.identify("/").is_err(), "the root file system is never a target");
         // /home, /var and /boot either fail to resolve (a virtual disk, as under WSL) or resolve to the system disk, which
-        // check_identity refuses (on a real machine such as the Linux host, identify succeeds with on_system_disk set).
+        // check_identity refuses for a raw run (on a real machine such as the Linux host, identify succeeds with on_system_disk set).
         for p in ["/home", "/var", "/boot"] {
             if let Ok(id) = RealDrive.identify(p) {
                 if !id.on_system_disk { continue; } // a separate data disk mounted there is not this test's concern
-                assert!(check_identity(&id).unwrap_err().contains("holds the system"), "{p}: {id:?}");
+                assert!(check_identity(&id, true).unwrap_err().contains("holds the system"), "{p}: {id:?}");
             }
         }
     }
@@ -1927,7 +1952,7 @@ mod real_windows_tests {
         assert_eq!(id.letter.as_deref(), Some("G"));
         assert!(id.volume.starts_with("\\\\?\\Volume{"), "{id:?}");
         assert!(!id.on_system_disk && id.disk_number.is_some() && !id.model.is_empty(), "{id:?}");
-        assert!(check_identity(&id).is_ok(), "{id:?}");
+        assert!(check_identity(&id, true).is_ok(), "{id:?}");
         // the health log answers (a read-only storage query) and parses: this is what arms the safety stops
         let l = RealDrive.read_log02(&id).expect("health log of the test drive");
         assert!(l.temp_c.is_some_and(|t| (0.0..100.0).contains(&t)), "{l:?}");
@@ -1953,10 +1978,11 @@ mod real_windows_tests {
     }
 
     #[test]
-    fn the_system_drive_is_refused_by_volume_not_by_text() {
+    fn the_system_drive_is_recognised_by_volume_not_by_text() {
         let id = RealDrive.identify("C:\\Windows").expect("identify C:");
         assert!(id.on_system_disk, "{id:?}");
-        assert!(check_identity(&id).is_err(), "the system drive is never a target");
+        assert!(check_identity(&id, true).is_err(), "a raw run never takes the system drive");
+        assert!(check_identity(&id, false).is_ok(), "a file run may");
     }
 
     #[test]
@@ -1976,4 +2002,12 @@ mod real_windows_tests {
         // a run folder is MapIO's own, never a target
         assert!(RealDrive.identify(&d.join("mapio-bench-1234-5678").to_string_lossy()).unwrap_err().contains("run folder"));
     }
+}
+
+/// A raw run names its drive by serial. The disk number alone could be another drive by the time the run starts.
+pub(super) fn raw_serial_named(raw: &super::profile::RawTargetCfg) -> Result<(), String> {
+    if raw.serial.trim().is_empty() {
+        return Err(format!("Refused: {} was given without its serial. The disk number alone can change; choose the drive again.", super::disk_label(raw.disk_number)));
+    }
+    Ok(())
 }

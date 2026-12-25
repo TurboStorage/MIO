@@ -3,6 +3,7 @@ import type { Row } from "./benchProfile";
 import type { BenchResult, BenchRun, BenchTest } from "./types";
 import { verdict } from "./benchValidity";
 import { median } from "./median";
+import { engineUsed } from "./engineUsed";
 
 export interface InsightFinding {
   id: string;
@@ -176,7 +177,7 @@ function driftShape(run: BenchRun, result: BenchResult) {
   const shape = resultShape(result);
   return JSON.stringify({
     ...shape,
-    engine: run.io_engine ?? result.engine ?? result.test_spec?.engine ?? null,
+    engine: result.engine ?? manifestStateValue(run, "engine") ?? run.io_engine ?? result.test_spec?.engine ?? null,
     unbuffered: run.unbuffered ?? null,
     write_through: run.write_through ?? null,
     tracking_active: run.tracking_active ?? null,
@@ -229,6 +230,12 @@ function manifestValue(run: BenchRun, key: string): unknown {
   return value ?? null;
 }
 
+/** The engine that did the run's I/O; the one the run asked for only when nothing recorded what ran. */
+function ranEngine(run: BenchRun): unknown {
+  const used = engineUsed(run);
+  return used === "not recorded" ? (run.io_engine ?? null) : used;
+}
+
 /** Export a reproducibility capsule without local file paths or raw device serials. */
 export function reproductionCapsule(run: BenchRun) {
   const rows = run.results.map((result) => {
@@ -261,7 +268,7 @@ export function reproductionCapsule(run: BenchRun) {
       label: run.label, when: run.when, outcome: run.outcome ?? run.status ?? "unknown", outcome_reason: run.outcome_reason ?? null,
       app_version: run.app_version ?? null, os_build: run.os_build ?? null,
       target: { model: run.drive_model ?? null, revision: run.drive_revision ?? null, bus: run.drive_bus ?? null, serial_hash: run.drive_serial_hash ?? null, kind: manifestValue(run, "target_kind"), mode: manifestValue(run, "target_mode"), filesystem: manifestValue(run, "fs_type"), logical_sector: manifestValue(run, "logical_sector"), physical_sector: manifestValue(run, "physical_sector"), link: manifestValue(run, "link_negotiated") },
-      settings: { size_mb: run.size_mb, secs: run.secs, repeat: run.repeat ?? 1, headline_policy: run.headline_policy ?? "peak", unbuffered: run.unbuffered ?? null, write_through: run.write_through ?? null, warmup: run.warmup ?? false, engine: run.io_engine ?? manifestValue(run, "engine"), affinity: run.affinity ?? "none", numa: run.numa ?? null, seed: run.seed ?? manifestValue(run, "seed"), tracking_active: run.tracking_active ?? false, drive_telemetry: run.drive_telemetry ?? false },
+      settings: { size_mb: run.size_mb, secs: run.secs, repeat: run.repeat ?? 1, headline_policy: run.headline_policy ?? "peak", unbuffered: run.unbuffered ?? null, write_through: run.write_through ?? null, warmup: run.warmup ?? false, engine: ranEngine(run), affinity: run.affinity ?? "none", numa: run.numa ?? null, seed: run.seed ?? manifestValue(run, "seed"), tracking_active: run.tracking_active ?? false, drive_telemetry: run.drive_telemetry ?? false },
       manifest: { driver: manifestValue(run, "driver"), power_plan: manifestValue(run, "power_plan"), firmware: manifestValue(run, "firmware"), quiet_gate: manifestValue(run, "quiet_gate"), contents_known_valid: manifestValue(run, "contents_known_valid"), fill_logical_pct: manifestValue(run, "fill_logical_pct") },
       rows,
       rerun_note: "Review target identity, safety gates, unredacted external inputs, and applied settings before starting a new run. Importing this capsule never starts I/O.",

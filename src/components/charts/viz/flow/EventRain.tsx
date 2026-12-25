@@ -5,6 +5,7 @@ import { fsPx } from "../../../../uiTokens";
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./flow.css";
 import type { FeedEv } from "../../../../types";
+import { csvCell } from "../../../../export/chartRows";
 import { fallY, isNeutralLane, markRadius, RAIN_SPAN_MS, rainCounts, toMarks, trimRing, visibleMarks, type LaneBy, type RainMark } from "./eventRainData";
 import { ChartExport } from "../../../ChartExport";
 
@@ -68,25 +69,57 @@ export function EventRain({ feed, now, by = "drive" }: { feed: FeedEv[]; now: nu
     const write = cssVar(c, "--write", "#fcc83c");
     const muted = cssVar(c, "--muted", "#b0b8c8");
     const ink = cssVar(c, "--text", "#f8fafc");
-    const laneW = lanes.length ? w / lanes.length : w;
+    const LEFT = 46;
+    const TOP = 28;
+    const BOT = 10;
+    const plotW = Math.max(1, w - LEFT);
+    const plotH = Math.max(1, h - TOP - BOT);
+    const laneW = lanes.length ? plotW / lanes.length : plotW;
+    ctx.font = `${fsPx("xs")}px system-ui, sans-serif`;
+    // Horizontal time gridlines and Y-axis tick labels.
+    [0, 15, 30, 45, 60].forEach((sec) => {
+      const y = TOP + (sec / (RAIN_SPAN_MS / 1000)) * plotH;
+      ctx.strokeStyle = muted;
+      ctx.globalAlpha = 0.22;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(LEFT, y);
+      ctx.lineTo(w, y);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = muted;
+      ctx.textAlign = "right";
+      ctx.fillText(sec === 0 ? "now" : `-${sec}s`, LEFT - 6, y + 3);
+    });
+    ctx.textAlign = "left";
     ctx.font = `${fsPx("sm")}px system-ui, sans-serif`;
     ctx.strokeStyle = muted;
     ctx.lineWidth = 1;
     lanes.forEach((lane, i) => {
-      const x0 = i * laneW;
+      const x0 = LEFT + i * laneW;
+      ctx.globalAlpha = 0.35;
       ctx.beginPath();
       ctx.moveTo(x0, 0);
       ctx.lineTo(x0, h);
       ctx.stroke();
+      ctx.globalAlpha = 1;
       ctx.fillStyle = isNeutralLane(lane) ? muted : ink;
-      ctx.fillText(lane.length > 22 ? `${lane.slice(0, 21)}...` : lane, x0 + 6, 16);
+      const maxChars = Math.max(4, Math.floor((laneW - 10) / 7));
+      ctx.fillText(lane.length > maxChars ? `${lane.slice(0, maxChars - 1)}…` : lane, x0 + 6, 17);
     });
+    ctx.strokeStyle = muted;
+    ctx.globalAlpha = 0.4;
+    ctx.beginPath();
+    ctx.moveTo(LEFT, TOP);
+    ctx.lineTo(w, TOP);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
     shown.forEach((m) => {
       const li = lanes.indexOf(m.lane);
       if (li < 0) return;
       const jitter = ((Math.floor(m.t) * 7919) % 100) / 100 - 0.5;
-      const x = li * laneW + laneW / 2 + jitter * laneW * 0.6;
-      const y = 6 + fallY(m.t, endT) * (h - 12);
+      const x = LEFT + li * laneW + laneW / 2 + jitter * laneW * 0.6;
+      const y = TOP + fallY(m.t, endT) * plotH;
       const r = markRadius(m.bytes);
       const color = isNeutralLane(m.lane) ? muted : m.op === "read" ? read : m.op === "write" ? write : muted;
       ctx.beginPath();
@@ -143,11 +176,31 @@ export function EventRain({ feed, now, by = "drive" }: { feed: FeedEv[]; now: nu
     <figure className="viz-flow-fig" aria-label="File event rain">
       <div className="cb-head">
         <figcaption className="viz-flow-cap">
-          <strong>Event rain</strong> <span className="viz-flow-unit">lanes = {laneBy}; time falls downward; size = log bytes</span>
+          <strong>Event rain</strong> <span className="viz-flow-unit">lanes = {laneBy}; Y axis = time ago; radius = log bytes</span>
           <p className="viz-flow-take">{takeaway}</p>
         </figcaption>
-        <ChartExport />
+        <ChartExport
+          title={`Event rain (${laneBy})`}
+          rows={() => ({
+            headers: ["Timestamp (ISO)", "Lane mode", "Lane", "Operation", "Bytes (B)", "Unknown bytes", "Scrub back (s)"],
+            rows: shown.map((m) => [
+              new Date(m.t).toISOString(),
+              laneBy,
+              m.lane,
+              m.op,
+              csvCell(m.unknown ? null : m.bytes),
+              m.unknown ? "true" : "false",
+              Math.round(back / 1000),
+            ]),
+          })}
+        />
       </div>
+      <ul className="viz-flow-legend" aria-label="Event rain legend">
+        <li><i style={{ background: "var(--read)", borderRadius: "50%" }} />Read</li>
+        <li><i style={{ background: "var(--write)", borderRadius: "50%" }} />Write</li>
+        <li><i style={{ background: "var(--muted)" }} />Create (square) / Rename (diamond) / Delete (X)</li>
+        <li><i style={{ border: "1.5px solid var(--muted)", background: "transparent", borderRadius: "50%" }} />Unknown bytes (outlined)</li>
+      </ul>
       <div className="viz-flow-controls">
         <button type="button" className="btn" aria-pressed={laneBy === "drive"} onClick={() => setLaneBy("drive")}>By drive</button>
         <button type="button" className="btn" aria-pressed={laneBy === "folder"} onClick={() => setLaneBy("folder")}>By folder</button>

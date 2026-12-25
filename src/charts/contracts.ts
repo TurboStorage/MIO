@@ -174,6 +174,8 @@ export function isSafePublicationUrl(value: unknown): value is string {
   }
 }
 export interface ImportedRun {
+  /** Whitelisted group identity and row timings. No device or executable paths. */
+  group?: import("../groupEvidence").GroupRecord;
   tool: "mapio" | "fio" | "diskspd" | "iometer" | "crystaldiskmark" | "fio-t-io_uring" | "ioping" | "elbencho" | "ior" | "mdtest" | "db_bench" | "spdk-perf" | "xnvme" | "ssd-iq" | "dlio" | "vdbench" | "pcmark10" | "3dmark" | "ai-benchmark-suite" | "normalized-run";
   version: string;
   source_file: string;
@@ -246,3 +248,82 @@ export const restoredImportedRuns = (durable: ImportedRun[] | null, legacy: Impo
 
 /** Anything a compare view can draw: a MapIO run or an imported one. */
 export type ComparableRun = { kind: "mapio"; run: BenchRun } | { kind: "imported"; run: ImportedRun };
+
+export interface PooledHistogramSource {
+  hist: readonly number[];
+  perOctave?: number;
+  latStamp?: string | null;
+  engine?: string | null;
+}
+
+export interface PooledHistogramResult {
+  ok: boolean;
+  reason: string | null;
+  pooled: {
+    hist: number[];
+    ops: number;
+    p50_us: number | null;
+    p95_us: number | null;
+    p99_us: number | null;
+    p999_us: number | null;
+    p9999_us: number | null;
+  } | null;
+}
+
+/**
+ * Pools latency ONLY by summing compatible bucket-aligned histograms and deriving percentiles from the summed counts.
+ * Refuses to pool when bucket counts, octave density, stamping basis, or engine differ. Never averages percentiles.
+ */
+export function poolCompatibleHistograms(sources: readonly PooledHistogramSource[]): PooledHistogramResult {
+  if (sources.length < 2) {
+    return { ok: false, reason: "Need at least two compatible passes or runs to pool histograms.", pooled: null };
+  }
+  const first = sources[0];
+  const len = first.hist.length;
+  if (len === 0) {
+    return { ok: false, reason: "Histogram data is empty; percentiles are never averaged.", pooled: null };
+  }
+  const baseOctave = first.perOctave ?? HIST_PER_OCTAVE;
+  const baseStamp = first.latStamp ?? "";
+  const baseEngine = first.engine ?? "";
+  const sum = new Array<number>(len).fill(0);
+  for (const s of sources) {
+    if (s.hist.length !== len) {
+      return { ok: false, reason: "Incompatible histogram bucket counts; percentiles are never averaged.", pooled: null };
+    }
+    if ((s.perOctave ?? HIST_PER_OCTAVE) !== baseOctave) {
+      return { ok: false, reason: "Incompatible histogram resolution (buckets per octave).", pooled: null };
+    }
+    if (baseStamp && s.latStamp && s.latStamp !== baseStamp) {
+      return { ok: false, reason: `Incompatible latency stamping (${baseStamp} vs ${s.latStamp}).`, pooled: null };
+    }
+    if (baseEngine && s.engine && s.engine !== baseEngine) {
+      return { ok: false, reason: `Incompatible engines (${baseEngine} vs ${s.engine}).`, pooled: null };
+    }
+    for (let i = 0; i < len; i++) {
+      const c = s.hist[i];
+      if (!Number.isFinite(c) || c < 0) {
+        return { ok: false, reason: "Histogram contains invalid counts.", pooled: null };
+      }
+      sum[i] += c;
+    }
+  }
+  const ops = histTotal(sum);
+  if (!(ops > 0)) {
+    return { ok: false, reason: "Pooled histogram has zero operations.", pooled: null };
+  }
+  const validTail = (p: number) => ops >= Math.round(10 / Number((1 - p / 100).toPrecision(6)));
+  return {
+    ok: true,
+    reason: null,
+    pooled: {
+      hist: sum,
+      ops,
+      p50_us: percentileFromHist(sum, 50),
+      p95_us: validTail(95) ? percentileFromHist(sum, 95) : null,
+      p99_us: validTail(99) ? percentileFromHist(sum, 99) : null,
+      p999_us: validTail(99.9) ? percentileFromHist(sum, 99.9) : null,
+      p9999_us: validTail(99.99) ? percentileFromHist(sum, 99.99) : null,
+    },
+  };
+}

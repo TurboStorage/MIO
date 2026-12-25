@@ -118,9 +118,27 @@ function useAssistantOwner() {
     const run = typeof bench.viewId === "number" ? bench.history.find((item) => item.id === bench.viewId) : null;
     const result = bench.viewId === "live" ? bench.live?.results[bench.selTest] : run?.results[bench.selTest];
     const reviewState = proposalState();
-    const snapshot = { tab: bench.activeTab, target: bench.rawTarget ? null : reviewState.target, profile: bench.profile, profileRevision: bench.profileRevision, jobId: bench.jobId, resultIds: bench.history.map((item) => item.id),
+    let formattedDrives: { drive: string; label: string; fs?: string; total: number; free: number }[] = [];
+    let physicalDisks: { disk_number: number; model: string; serial: string; bus: string; size: number; letters: string[] }[] = [];
+    try {
+      const [vols, disks] = await Promise.all([api.drives(), api.physicalDisks()]);
+      formattedDrives = vols.map((v) => ({ drive: v.d, label: v.label, fs: v.fs, total: v.total, free: v.free }));
+      physicalDisks = disks.map((d) => ({ disk_number: d.n, model: d.model, serial: d.serial, bus: d.bus, size: d.size, letters: d.letters }));
+    } catch { /* best-effort drive context */ }
+    const snapshot = {
+      tab: bench.activeTab,
+      target: bench.rawTarget ? null : reviewState.target,
+      selectedRawTarget: bench.rawTarget ? { disk_number: bench.rawTarget.disk_number, model: bench.rawTarget.model, serial: bench.rawTarget.serial } : null,
+      formattedDrives,
+      physicalDisks,
+      drivePrepAvailable: true,
+      profile: bench.profile,
+      profileRevision: bench.profileRevision,
+      jobId: bench.jobId,
+      resultIds: bench.history.map((item) => item.id),
       activePhase: bench.running ? bench.live?.name || "preparing" : null,
-      selectedResult: result ? { name: result.name, bytes_per_second: result.mbps, iops: result.iops, operations: result.ops_r + result.ops_w, p99_us: result.p99_us, p99_sample_sufficient: tailValid(result.ops_r + result.ops_w, 0.99), read_pct: result.read_pct, block_bytes: result.bs, queue_per_worker: result.qd, workers: result.threads, flags: result.flags ?? [], validity: verdict(result.flags, result.steady), validity_explanations: flagLines(result.flags), status: run?.status ?? "partial" } : null };
+      selectedResult: result ? { name: result.name, bytes_per_second: result.mbps, iops: result.iops, operations: result.ops_r + result.ops_w, p99_us: result.p99_us, p99_sample_sufficient: tailValid(result.ops_r + result.ops_w, 0.99), read_pct: result.read_pct, block_bytes: result.bs, queue_per_worker: result.qd, workers: result.threads, flags: result.flags ?? [], validity: verdict(result.flags, result.steady), validity_explanations: flagLines(result.flags), status: run?.status ?? "partial" } : null,
+    };
     const context = packContext(question, snapshot, state.messages.filter((m) => m.text).map(({ role, text }) => ({ role, text })), Math.max(512, settings.context - 1536));
     const conversationId = state.conversationId, requestId = crypto.randomUUID();
     // A slow initial history load must not replace a conversation that has

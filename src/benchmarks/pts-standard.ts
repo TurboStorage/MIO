@@ -76,7 +76,7 @@ const PTS_TESTS: { test: PtsPlan["test"]; title: string; clause: string; departu
     test: "iops",
     title: "IOPS Test",
     clause: "7",
-    departures: ["7.3.6.3: no 3D IOPS plot."],
+    departures: [],
   },
   {
     test: "throughput_128k",
@@ -124,7 +124,7 @@ const PTS_TESTS: { test: PtsPlan["test"]; title: string; clause: string; departu
     test: "wsat",
     title: "Write Saturation Test",
     clause: "10",
-    departures: ["10.3.3: no IOPS v TGBW and no IOPS v drive-writes plots."],
+    departures: [],
   },
 ];
 
@@ -139,7 +139,7 @@ export function ptsPresetName(title: string, cls: "enterprise" | "client"): stri
 export const PTS_PROFILES: Profile[] = (["enterprise", "client"] as const).flatMap((cls) =>
   PTS_TESTS.map(({ test, title }) => {
     const plan: PtsPlan = { test, class: cls };
-    return base(ptsPresetName(title, cls), ptsRoundRows(plan), { pts: plan, secs: 60, gap_ms: 0, repeat: 1, pattern: "random", unbuffered: true, write_through: true });
+    return base(ptsPresetName(title, cls), ptsRoundRows(plan), { pts: plan, secs: 60, gap_ms: 0, repeat: 1, pattern: "random", unbuffered: true, write_through: false });
   }),
 );
 
@@ -159,12 +159,12 @@ const PTS_IDS: Record<PtsPlan["test"], string> = {
 /** The tests that run hours of sustained writes (clauses 11, 12, 13 and 14). */
 const TIMED_TESTS: PtsPlan["test"][] = ["host_idle_recovery", "cross_stimulus_recovery", "composite_block_size", "dirth"];
 
-/** The ten SNIA PTS 2.0.2 presets as catalog entries: ids pts-iops, pts-latency, ... for Enterprise; the same with -client for Client. */
+/** The eighteen SNIA PTS 2.0.2 presets as catalog entries: ids pts-iops, pts-latency, ... for Enterprise; the same with -client for Client. */
 export const PTS_BENCHMARKS: Benchmark[] = PTS_PROFILES.map((p) => {
   const plan = p.pts as PtsPlan;
   const client = plan.class === "client";
   const meta = PTS_TESTS.find((t) => t.test === plan.test)!;
-  const classText = client ? "Client: write cache on, ActiveRange 75%" : "Enterprise: write cache off, ActiveRange 100%";
+  const classText = client ? `Client: write cache on, ActiveRange ${["dirth","composite_block_size"].includes(plan.test) ? 100 : 75}%` : "Enterprise: write cache off, ActiveRange 100%";
   const action = plan.test === "wsat"
     ? "The engine purges the drive, then writes 4 KiB random writes until 4x user capacity or 6 hours (no WIPC)."
     : plan.test === "host_idle_recovery"

@@ -40,7 +40,8 @@ export async function dispatchApprovedAction(
 }
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
-const keys = (v: Record<string, unknown>, allowed: string[]) => Object.keys(v).every((k) => allowed.includes(k));
+/** Only known keys. A key set to undefined (a control that was switched off) is not there: saving drops it too. */
+const keys = (v: Record<string, unknown>, allowed: string[]) => Object.keys(v).every((k) => v[k] === undefined || allowed.includes(k));
 const integer = (v: unknown, min: number, max: number) => typeof v === "number" && Number.isSafeInteger(v) && v >= min && v <= max;
 const optional = (v: unknown, check: (x: unknown) => boolean) => v === undefined || check(v);
 const bool = (v: unknown) => typeof v === "boolean";
@@ -61,9 +62,18 @@ const validQuietGate = (v: unknown) => {
   return optional(v.cpu_max_pct, finite) && optional(v.disk_max_mbps, finite) && optional(v.disk_max_iops, finite) && optional(v.refuse, bool);
 };
 
-export function validProfile(value: unknown, options: { allowSteps?: boolean } = {}): value is Profile {
+/** Settings only the person at the setup page can make: `own` is for the profile on that page, never for an import or a proposal. */
+const OWN_KEYS = ["drive_map_trim_opt_in", "start_control"];
+
+export function validProfile(value: unknown, options: { allowSteps?: boolean; own?: boolean } = {}): value is Profile {
   const allowSteps = options.allowSteps === true;
-  if (!object(value) || !keys(value, ["id", "lane", "summary", "sources", "caveats", "verify", "verify_algo", "verify_ram_pct", "flush_timeout_s", "sync_q1_auto", "numa", "large_pages", "separate_buffers", "trim_prealloc_opt_in", "skip_sub_sector_rows", "name", "headline_policy", "size_mb", "secs", "repeat", "gap_ms", "pass_gap_ms", "warmup", "unbuffered", "method", "method_profile", "drive_map_repeats", "drive_map_rotate", "write_through", "pattern", "affinity", "affinity_start", "affinity_list", "sync_q1", "per_entry_stamp", "seed", "tuning", "sprandom", "spr_op", "spr_num_regions", "spr_cache_mb", "allow_busy_drive", "ds_standard_id", "pts", "dev_skip_quiet_gate", "quiet_gate", "burst_protocol", "burst_settings", "sweep", "rows"])) return false;
+  const own = options.own === true;
+  if (!object(value) || !keys(value, ["id", "lane", "summary", "sources", "caveats", "verify", "verify_algo", "verify_ram_pct", "flush_timeout_s", "sync_q1_auto", "numa", "large_pages", "separate_buffers", "trim_prealloc_opt_in", "skip_sub_sector_rows", "name", "headline_policy", "size_mb", "secs", "repeat", "gap_ms", "pass_gap_ms", "warmup", "no_retest", "unbuffered", "method", "method_profile", "drive_map_repeats", "drive_map_rotate", "write_through", "pattern", "affinity", "affinity_start", "affinity_list", "sync_q1", "per_entry_stamp", "seed", "tuning", "sprandom", "spr_op", "spr_num_regions", "spr_cache_mb", "allow_busy_drive", "ds_standard_id", "pts", "dev_skip_quiet_gate", "quiet_gate", "burst_protocol", "burst_settings", "sweep", "rows", ...(own ? OWN_KEYS : [])])) return false;
+  if (own) {
+    if (!optional(value.drive_map_trim_opt_in, bool)) return false;
+    const start = value.start_control;
+    if (start !== undefined && (!object(start) || !keys(start, ["name", "dir", "wait_limit_s"]) || typeof start.name !== "string" || !optional(start.dir, (x) => typeof x === "string") || !optional(start.wait_limit_s, (x) => typeof x === "number" && Number.isFinite(x) && x > 0))) return false;
+  }
   if (!optional(value.id, (x) => typeof x === "string" && /^[a-zA-Z0-9-]{1,80}$/.test(x)) || !optional(value.lane, choice(["consumer", "prosumer", "enterprise", "custom"])) || !optional(value.summary, (x) => typeof x === "string" && x.length <= 2000) || !optional(value.sources, (x) => Array.isArray(x) && x.length <= 100 && x.every((u) => typeof u === "string" && u.length <= 2000)) || !optional(value.caveats, (x) => Array.isArray(x) && x.length <= 100 && x.every((u) => typeof u === "string" && u.length <= 2000))) return false;
   // A fullness sweep writes ballast files into the test volume (engine filler.rs): only the editor and the file importer
   // (allowSteps) take it, never the assistant. No other sweep kind is accepted here.
@@ -99,26 +109,44 @@ export function validProfile(value: unknown, options: { allowSteps?: boolean } =
   if (value.pts !== undefined || value.dev_skip_quiet_gate !== undefined) {
     if (!allowSteps) return false;
     const p = value.pts;
-    if (p !== undefined && (!object(p) || !keys(p, ["test", "class", "qd", "threads", "continue_past_max", "cell_secs", "active_range_gib"]) || !choice(["iops", "throughput_128k", "throughput_1024k", "latency", "wsat", "host_idle_recovery", "cross_stimulus_recovery", "composite_block_size", "dirth"])(p.test) || !optional(p.class, choice(["enterprise", "client"])) || !optional(p.qd, (x) => integer(x, 1, 1024)) || !optional(p.threads, (x) => integer(x, 1, 256)) || !optional(p.continue_past_max, bool) || !optional(p.cell_secs, (x) => integer(x, 1, Number.MAX_SAFE_INTEGER)) || !optional(p.active_range_gib, (x) => typeof x === "number" && Number.isFinite(x) && x > 0))) return false;
+    if (p !== undefined && (!object(p) || !keys(p, ["test", "class", "strict", "report_fields", "wsat_max_hours", "wipc_cap_secs", "access_bs", "access_read_pct", "qd", "threads", "continue_past_max", "cell_secs", "active_range_gib"]) || !choice(["iops", "throughput_128k", "throughput_1024k", "latency", "wsat", "host_idle_recovery", "cross_stimulus_recovery", "composite_block_size", "dirth"])(p.test) || !optional(p.class, choice(["enterprise", "client"])) || !optional(p.qd, (x) => integer(x, 1, 1024)) || !optional(p.threads, (x) => integer(x, 1, 256)) || !optional(p.continue_past_max, bool) || !optional(p.cell_secs, (x) => integer(x, 1, Number.MAX_SAFE_INTEGER)) || !optional(p.active_range_gib, (x) => typeof x === "number" && Number.isFinite(x) && x > 0))) return false;
+    if (p !== undefined && (!optional(p.strict, bool) || !optional(p.report_fields, fields => object(fields) && Object.entries(fields).every(([k,v]) => /^[a-z_]{1,40}$/.test(k) && typeof v === "string" && v.length <= 256))
+      || !["wsat_max_hours","wipc_cap_secs","access_bs"].every(key => optional(p[key], n => integer(n,1,Number.MAX_SAFE_INTEGER)))
+      || !optional(p.access_read_pct, uint(100)))) return false;
     if (!optional(value.dev_skip_quiet_gate, bool) || (value.dev_skip_quiet_gate !== undefined && p === undefined)) return false;
   }
-  if (!["warmup", "sync_q1", "sync_q1_auto", "per_entry_stamp", "sprandom"].every((k) => optional(value[k], bool))) return false;
+  if (!["no_retest", "warmup", "sync_q1", "sync_q1_auto", "per_entry_stamp", "sprandom"].every((k) => optional(value[k], bool))) return false;
   if (!optional(value.affinity_list, (x) => Array.isArray(x) && x.every(uint(4294967295)))) return false;
   if (!optional(value.spr_op, (x) => typeof x === "number" && Number.isFinite(x) && x >= .01 && x <= .99)) return false;
   if (!optional(value.allow_busy_drive, bool) || !optional(value.ds_standard_id, choice(["MapIO-DS-v1-8G", "MapIO-DS-v1-32G"]))) return false;
   if (value.tuning !== undefined) {
-    if (!object(value.tuning) || !keys(value.tuning, ["loop_mode", "stats", "clock", "priority", "open", "prealloc", "cycles", "engine", "registered", "poll", "submit_batch", "reap_min", "reap_max"])) return false;
+    if (!object(value.tuning) || !keys(value.tuning, ["loop_mode", "stats", "clock", "priority", "open", "prealloc", "cycles", "engine", "registered", "poll", "submit_batch", "reap_min", "reap_max", "rwf_hipri", "rwf_dsync", "rwf_nowait"])) return false;
     const t = value.tuning;
-    if (!optional(t.loop_mode, choice(["batch", "lookaside"])) || !optional(t.stats, choice(["full", "lean"])) || !optional(t.clock, choice(["submit", "batch"])) || !optional(t.priority, choice(["normal", "above_normal", "highest"])) || !optional(t.open, choice(["mapio", "diskspd"])) || !optional(t.prealloc, bool) || !optional(t.cycles, bool)) return false;
+    if (!optional(t.loop_mode, choice(["batch", "lookaside"])) || !optional(t.stats, choice(["full", "lean"])) || !optional(t.clock, choice(["submit", "batch"])) || !optional(t.priority, choice(["normal", "above_normal", "highest"])) || !optional(t.open, choice(["mapio", "diskspd"])) || !optional(t.prealloc, bool) || !optional(t.cycles, bool) || !["rwf_hipri", "rwf_dsync", "rwf_nowait"].every((k) => optional(t[k], bool))) return false;
   }
   if (!Array.isArray(value.rows)) return false;
   if (new Set(value.rows.map((r: unknown) => object(r) ? r.id : undefined)).size !== value.rows.length) return false;
   const rowsValid = value.rows.every((r: unknown) => {
-    if (!object(r) || !keys(r, ["id", "name", "seq", "bs", "read", "qd", "threads", "secs", "ramp", "stop", "stopVal", "cap", "pre", "delay_s", "flush", "split_bytes", "offset_mb", "range_mb", "align", "dist", "no_repeat", "disable_slat", "norandommap", "rate_iops", "rate_mbps", "steady_metric", "arrival", "refill_pct", "warm_source", "trim_mix_pct", "trim_opt_in", "size_mix", "burst", "burst_delay_us", "error_budget", "replay_trace", "replay_scale", "replay_idle_cap_ms", "record_trace", "trace_pending", "compress_pct", "dedupe_pct", "trim_pct", "think_us", "fsync_every", "fsync_at_close", "file_count", "repeat", "engine", "ds_format", "ds_destination", "ds_staging_mb", "ds_batch_size", "ds_queue_capacity", "ds_cpu_threads", "ds_sustained", "ds_submit_threads", "ds_access_pattern", "ds_compress_preset", "ds_workload_mode", "ds_vram_ring_mb", "ds_validate_spot_chunks", "step_kind", "spr_op", "spr_num_regions", "spr_cache_mb"])) return false;
+    if (!object(r) || !keys(r, ["id", "streams", "cipher", "shared_qd", "flush_bytes", "flush_ms", "name", "seq", "bs", "read", "qd", "threads", "secs", "ramp", "stop", "stopVal", "cap", "pre", "delay_s", "flush", "split_bytes", "offset_mb", "range_mb", "align", "dist", "no_repeat", "disable_slat", "norandommap", "rate_iops", "rate_mbps", "steady_metric", "arrival", "refill_pct", "warm_source", "trim_mix_pct", "trim_opt_in", "size_mix", "burst", "burst_delay_us", "error_budget", "replay_trace", "replay_scale", "replay_idle_cap_ms", "record_trace", "trace_pending", "compress_pct", "dedupe_pct", "trim_pct", "think_us", "fsync_every", "fsync_at_close", "file_count", "repeat", "engine", "ds_format", "ds_destination", "ds_staging_mb", "ds_batch_size", "ds_queue_capacity", "ds_cpu_threads", "ds_sustained", "ds_submit_threads", "ds_access_pattern", "ds_compress_preset", "ds_workload_mode", "ds_vram_ring_mb", "ds_validate_spot_chunks", "step_kind", "spr_op", "spr_num_regions", "spr_cache_mb", ...(own ? ["ds_archive_path"] : [])])) return false;
+    if (own && !optional(r.ds_archive_path, (x) => typeof x === "string" && (x === "" || r.engine === "dstorage"))) return false;
     const stepKind = r.step_kind;
     // The fresh-vs-used preset may carry its own TRIM step and no other kind (its TRIM opt-in is still needed on the row).
     if (stepKind !== undefined && (!(allowSteps || (value.id === FRESH_TRIM_PRESET && stepKind === "trim")) || !choice(["workload", "sprandom", "trim", "idle"])(stepKind))) return false;
     const stepRow = stepKind !== undefined && stepKind !== "workload";
+    if (r.cipher !== undefined && (stepRow || !choice(["xts128","xts256","gcm128","gcm256","cha_cha20_poly1305"])(r.cipher)
+      || r.read !== 0 || r.qd !== 1 || r.threads !== 1 || !value.sync_q1 || !value.unbuffered || value.pattern !== "random"
+      || r.engine === "dstorage" || Number(r.bs) % 4096 !== 0 || r.streams || r.size_mix || r.replay_trace || r.trim_pct || r.trim_mix_pct)) return false;
+    if (!["shared_qd","flush_bytes","flush_ms"].every(key => optional(r[key], n => !stepRow && integer(n,1,Number.MAX_SAFE_INTEGER)))) return false;
+    if (r.flush_ms != null && r.flush_bytes != null) return false;
+    if (r.streams !== undefined) {
+      if (stepRow || r.engine === "dstorage" || r.size_mix || r.split_bytes || r.replay_trace || !Array.isArray(r.streams) || !r.streams.length) return false;
+      if (r.read === 100 && r.streams.some(st => !object(st) || st.read_pct !== 100)) return false;
+      if (!r.streams.every(st => object(st) && keys(st, ["name", "seq", "read_pct", "bs", "threads", "qd", "rate_mbps"])
+        && typeof st.name === "string" && bool(st.seq) && integer(st.read_pct, 0, 100)
+        && integer(st.bs, 512, Number(value.size_mb) * 1048576) && Number(st.bs) % 512 === 0
+        && integer(st.qd, 1, 65536) && integer(st.threads, 1, 65536)
+        && optional(st.rate_mbps, n => typeof n === "number" && n > 0 && n <= 1e9))) return false;
+    }
     if (stepKind !== "sprandom" && (r.spr_op !== undefined || r.spr_num_regions !== undefined || r.spr_cache_mb !== undefined)) return false;
     // A step runs as its own engine entry: never on an external engine, never with stop rules, and never with verify for
     // SPRandom or TRIM (the same gates as stepRefusal in benchProfile.ts).
@@ -146,7 +174,7 @@ export function validProfile(value: unknown, options: { allowSteps?: boolean } =
     if (typeof r.range_mb === "number" && (r.range_mb * 1048576 < (r.bs as number) || r.range_mb * 1048576 > sizeBytes - offsetBytes)) return false;
     if (!["compress_pct", "dedupe_pct"].every((k) => optional(r[k], uint(100))) || !optional(r.trim_pct, (x) => (stepKind === "trim" ? integer(x, 1, 100) : allowSteps && (r.trim_opt_in === true || value.trim_prealloc_opt_in === true) ? integer(x, 0, 100) : x === 0))) return false;
     if (!optional(r.rate_mbps, (x) => typeof x === "number" && Number.isFinite(x) && x >= 0)) return false;
-    if (!optional(r.dist, (x) => typeof x === "string" && /^(uniform|(?:zipf|pareto|normal):(?:\d+\.?\d*|\.\d+)|zoned:\d{1,2}\/\d{1,2}(?::\d{1,2}\/\d{1,2}){0,7})$/.test(x))) return false;
+    if (!optional(r.dist, (x) => typeof x === "string" && /^(uniform|paired-copy|(?:shuffle|chunk):[1-9]\d{0,9}|sequential:(?:[1-9]\d?|100)|(?:zipf|pareto|normal):(?:\d+\.?\d*|\.\d+)|zoned:\d{1,2}\/\d{1,2}(?::\d{1,2}\/\d{1,2}){0,7})$/.test(x))) return false;
     if (!optional(r.engine, choice(["win32", "dstorage"])) || !optional(r.ds_format, choice(["uncompressed", "gpugdeflate", "cpugdeflate", "gpuzstd", "cpuzstd", "gpugacl", "cpugacl"])) || !optional(r.ds_destination, choice(["memory", "gpu"])) || !optional(r.ds_staging_mb, uint(4294967295)) || !optional(r.ds_batch_size, uint(4294967295)) || !optional(r.ds_queue_capacity, uint(65535)) || !optional(r.ds_cpu_threads, uint()) || !optional(r.ds_sustained, bool) || !optional(r.ds_submit_threads, uint()) || !optional(r.ds_access_pattern, choice(["sequential", "random", "mixed_game"])) || !optional(r.ds_compress_preset, choice(["raw_assets", "game_mix", "high_entropy"])) || !optional(r.ds_workload_mode, choice(["sustained", "level_load", "open_world_random", "sustained_thermal"])) || !optional(r.ds_vram_ring_mb, uint(4294967295)) || !optional(r.ds_validate_spot_chunks, uint())) return false;
     const dsFields = ["ds_format", "ds_destination", "ds_staging_mb", "ds_batch_size", "ds_queue_capacity", "ds_cpu_threads", "ds_sustained", "ds_submit_threads", "ds_access_pattern", "ds_compress_preset", "ds_workload_mode", "ds_vram_ring_mb", "ds_validate_spot_chunks"];
     if (dsFields.some((k) => r[k] !== undefined) && r.engine !== "dstorage") return false;

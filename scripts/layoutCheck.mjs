@@ -1,6 +1,6 @@
 // Layout check: renders the new meter, result-trust, comparison and pre-run-summary components with the app's real stylesheets
 // in a headless Edge or Chrome, at several container widths in both themes, and fails on horizontal scroll, clipped text, or
-// anything sticking out of its container. No new dependency: esbuild ships with Vite, and the browser is already installed.
+// anything sticking out of its container. Uses the same Vite dependency as the desktop frontend and the system browser.
 //
 //   npm run layout
 //   env MAPIO_CHROMIUM=<path to msedge.exe / chrome.exe>      (when the browser is not in a standard place)
@@ -9,7 +9,7 @@
 // How the result gets back: the script serves the test page from a local port on 127.0.0.1 and the page POSTs its measurements
 // to it. (Reading the browser's stdout does not work reliably with Edge on Windows.)
 // Exit code: 0 all clear, 1 a layout problem (or a broken checker), 2 no browser or no result.
-import { build } from "esbuild";
+import { build } from "vite";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -56,17 +56,27 @@ if (!browser) {
 }
 
 // 1. Bundle the harness with the real components and stylesheets.
-await build({
-  entryPoints: [entry],
-  bundle: true,
-  outdir: work,
-  format: "iife",
-  jsx: "automatic",
-  absWorkingDir: root,
-  define: { "process.env.NODE_ENV": '"production"' },
-  loader: { ".png": "dataurl", ".jpg": "dataurl", ".gif": "dataurl", ".webp": "dataurl", ".svg": "dataurl", ".woff": "dataurl", ".woff2": "dataurl", ".ttf": "dataurl", ".otf": "dataurl" },
-  logLevel: "warning",
-});
+try {
+  await build({
+    root,
+    configFile: false,
+    publicDir: false,
+    logLevel: "warn",
+    define: { "process.env.NODE_ENV": '"production"' },
+    oxc: { jsx: { runtime: "automatic" } },
+    build: {
+      outDir: work,
+      emptyOutDir: false,
+      lib: {
+        entry, name: "MapioLayout", formats: ["iife"],
+        fileName: () => "harness.js", cssFileName: "harness",
+      },
+    },
+  });
+} catch (error) {
+  cleanup();
+  throw error;
+}
 writeFileSync(
   path.join(work, "harness.html"),
   '<!doctype html><html data-theme="dark"><head><meta charset="utf-8"><link rel="stylesheet" href="harness.css"></head><body style="margin:0;padding:8px"><div id="host" style="box-sizing:border-box"></div><pre id="mapio-layout-result">pending</pre><script src="harness.js"></script></body></html>',

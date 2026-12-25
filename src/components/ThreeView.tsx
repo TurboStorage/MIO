@@ -244,7 +244,8 @@ function homeCam(k: number): THREE.Vector3 {
  * Projects the footprint corners through the home camera and backs it off until all of them sit inside the
  * stage (NDC, with a 6% margin per side). The linear scale in homeScale ignores perspective, so this is the check.
  */
-function fitHomeK(cam: THREE.PerspectiveCamera, halfX: number, halfZ: number, start: number): number {
+function fitHomeK(liveCam: THREE.PerspectiveCamera, halfX: number, halfZ: number, start: number): number {
+  const cam = liveCam.clone();
   const corners = [
     [-halfX, 0, -halfZ], [halfX, 0, -halfZ], [-halfX, 0, halfZ], [halfX, 0, halfZ],
     [-halfX, 0.5, -halfZ], [halfX, 0.5, -halfZ], [-halfX, 0.5, halfZ], [halfX, 0.5, halfZ],
@@ -355,7 +356,8 @@ let lastFit = { w: 0, h: 0, maxW: 2, maxH: 2, behind: false, k: 0 };
  * Fits the home camera to the projected screen box of the folders: the smallest scale whose box fits the free band
  * (height) and the stage width less a 12 px margin on each side. The camera is left at that scale, centred in the band.
  */
-function fitBand(cam: THREE.PerspectiveCamera, pts: THREE.Vector3[], k0: number, band: Band, stageW: number): number {
+function fitBand(liveCam: THREE.PerspectiveCamera, pts: THREE.Vector3[], k0: number, band: Band, stageW: number): number {
+  const cam = liveCam.clone();
   const maxW = Math.max(0, 2 - 48 / Math.max(1, stageW));
   const maxH = Math.max(0, band.top - band.bottom);
   const t0 = TGT_HOME.clone();
@@ -1185,6 +1187,7 @@ export default function ThreeView(props: ThreeProps) {
       }
       if (firstRoot && cameraRef.current && controlsRef.current) {
         cameraRef.current.position.copy(homeCam(homeKRef.current));
+        controlsRef.current.target.copy(TGT_HOME);
         controlsRef.current.update();
       }
 
@@ -1596,11 +1599,10 @@ export default function ThreeView(props: ThreeProps) {
       }
       renderer.setSize(w, h);
       labelRenderer.setSize(w, h);
-      // Centring is in screen space, so a new aspect moves the scene: re-centre the home view (a resize is rare).
+      // Recompute the home fit scale for the new aspect/overlays using a cloned camera,
+      // without resetting the user's current orbit position or target.
       if (homePts.length) {
         homeKRef.current = fitBand(camera, homePts, homeBaseKRef.current, freeBand(host.closest<HTMLElement>(".m3d-wrap")), w);
-        controls.target.copy(TGT_HOME);
-        controls.update();
       }
     };
     // Deferred to the next frame: the handler can change the overlays' sizes (the short key), and resizing an observed

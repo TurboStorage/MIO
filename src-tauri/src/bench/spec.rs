@@ -32,6 +32,9 @@ pub(super) fn random_pattern() -> String {
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct StreamSpec {
+    /// Decimal MB/s shared by this stream's workers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rate_mbps: Option<f64>,
     pub name: String,
     pub bs: u64,
     pub qd: u32,
@@ -136,6 +139,10 @@ pub struct TestSpec {
     /// same mean, fio rate_process=poisson). Poisson needs a rate cap; `check_knobs` refuses it without one.
     #[serde(default)]
     pub arrival: Option<String>,
+    /// The engine a profile row asks for by name ("dstorage"). Rows run on MapIO's own engines; what ran is recorded on
+    /// the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
     /// Throughput cap in MB/s across all threads.
     #[serde(default)]
     pub rate_mbps: Option<f64>,
@@ -158,6 +165,16 @@ pub struct TestSpec {
     /// Call FlushFileBuffers every N writes (`flush: true` is equivalent to `Some(1)`).
     #[serde(default)]
     pub fsync_every: Option<u32>,
+    /// Per-worker periodic flush, checked at successful write boundaries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flush_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flush_ms: Option<u64>,
+    /// Optional row-wide budget of outstanding requests, shared dynamically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_qd: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cipher: Option<super::cipher_bench::Suite>,
     /// Sequential tests: the slot (block index in the active range) the first request uses, so a run of steps can
     /// continue where the last one stopped (SNIA PTS 2.0.2 8.2 2.4.1.5). None = the start of the range.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -195,7 +212,8 @@ pub struct TestSpec {
     pub refill_pct: Option<u32>,
     /// Whether each write touches every 64-byte line of its source just before it is sent, so the drive reads the source
     /// from the CPU cache (`worker::warms_source`). Only on tagged patterns (random, unique) with more than one request in
-    /// flight and no compress share. Absent = the measured default: on for Linux io_uring, off for Windows IOCP.
+    /// flight and no compress share. Absent = the measured default: on for Linux io_uring;
+    /// on Windows only when every request size of the row is 1 MiB or larger. Each stream of a stream row decides for itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warm_source: Option<bool>,
     /// TRIM in the mix, percent of the slots of a blocking QD1 row: on that share of turns the slot trims one block of
@@ -340,6 +358,8 @@ fn phase_step_keys_set(t: &TestSpec) -> Vec<&'static str> {
     let TestSpec {
         // Always allowed on every phase step (see `phase_step_allowed_keys`): never judged here.
         name: _, qd: _, threads: _, seq: _, read_pct: _, trim_opt_in: _, step_kind: _,
+        // The engine a row asks for by name: the profile refuses it on a step row, and the run marks what it did instead.
+        engine: _,
         // Built by the PTS plan only; a phase step never reads it.
         seq_start: _,
         // Built by the PTS plan only (CBW's sector), never a phase step key.
@@ -351,11 +371,13 @@ fn phase_step_keys_set(t: &TestSpec) -> Vec<&'static str> {
         // Judged: a key counts as set when it is `Some`, a flag is `true`, or `bs` is nonzero.
         bs, secs, ramp, min_ops, min_bytes, max_bytes, cap, steady, steady_metric, pre, delay_s, flush, split_bytes, offset_mb,
         range_mb, align, dist, no_repeat, rate_iops, arrival, rate_mbps, latency_target_us, compress_pct, dedupe_pct,
-        trim_pct, think_us, fsync_every, error_budget, replay_trace, replay_scale, replay_idle_cap_ms, record_trace,
+        trim_pct, think_us, fsync_every, flush_bytes, flush_ms, shared_qd, cipher, error_budget, replay_trace, replay_scale, replay_idle_cap_ms, record_trace,
         refill_pct, warm_source, trim_mix_pct, size_mix, burst, burst_delay_us, spr_op, spr_num_regions, spr_cache_mb, qd1_probe, streams,
         trim_space_pct, trim_io_pct, trim_and_settle_s, fsync_at_close, mmap_read, hot_shift_s, file_count, gpu_direct, disable_slat,
     } = t;
-    let set: [(&'static str, bool); 52] = [
+    let set: [(&'static str, bool); 56] = [
+        ("cipher", cipher.is_some()),
+        ("flush_bytes", flush_bytes.is_some()), ("flush_ms", flush_ms.is_some()), ("shared_qd", shared_qd.is_some()),
         ("bs", *bs != 0), ("secs", secs.is_some()), ("ramp", ramp.is_some()), ("min_ops", min_ops.is_some()),
         ("min_bytes", min_bytes.is_some()), ("max_bytes", max_bytes.is_some()), ("cap", cap.is_some()), ("steady", steady.is_some()),
         ("steady_metric", steady_metric.is_some()), ("pre", *pre), ("delay_s", delay_s.is_some()), ("flush", *flush),
@@ -495,6 +517,9 @@ pub struct BenchConfig {
     /// The ERASE confirmation (exact text) required for raw physical-disk writes; the drive is still named by `target`.
     #[serde(default)]
     pub confirm_token: Option<String>,
+    /// The erase a PTS run on a raw disk starts with. Never written to a saved profile: it is chosen with each confirmation.
+    #[serde(default, skip_serializing)]
+    pub erase: crate::purge::EraseChoice,
     /// The operator's TRIM opt-in for a drive map run's recovery gaps (idle + TRIM of the test file). Only the operator sets
     /// it; code never does. Without it a drive map run that burst-plans is refused before any I/O.
     #[serde(default)]
@@ -531,6 +556,9 @@ pub struct BenchConfig {
     /// (`BenchRun::category`). None = not set; configs saved before categories read as None.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// Ephemeral group identifiers. These are comparison hints, never authorization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell: Option<crate::cell::RunIdentity>,
     /// The reviewer method this run copies (a `method::methods()` id such as "cdm-8.0.4"). None = MapIO's own burst
     /// method; old runs read as "not recorded".
     #[serde(default, skip_serializing_if = "Option::is_none")]

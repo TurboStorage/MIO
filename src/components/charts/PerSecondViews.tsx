@@ -34,6 +34,7 @@ import type { DpTier } from "../../driveProfile";
 import Plot3D, { type Plot3DMark } from "../Plot3D";
 import SeriesChart from "./SeriesChart";
 import { ChartExport } from "../ChartExport";
+import { csvCell } from "../../export/chartRows";
 import "./perSecond.css";
 
 export type PerSecondSource =
@@ -50,7 +51,7 @@ const VIEWS: { id: View; label: string }[] = [
   { id: "latheat", label: "Latency buckets per second" },
   { id: "wa", label: "Write amplification" },
 ];
-const C_MBPS = "#22d3ee", C_TEMP = "#fb7185", C_WA = "#fbb024", C_MARK = "#e11d48", C_IOPS = "#a3e635";
+const C_MBPS = "#22d3ee", C_TEMP = "#ff895b", C_WA = "#fbb024", C_MARK = "#e11d48", C_IOPS = "#a3e635";
 
 /** Cool (blue) to hot (red) for a 0..1 position. */
 export function heat(f: number): string {
@@ -158,7 +159,23 @@ export default function PerSecondViews(props: { source: PerSecondSource; tiers?:
         {VIEWS.map((v) => (
           <button key={v.id} type="button" className="btn ps-tab" aria-pressed={view === v.id} onClick={() => setView(v.id)}>{v.label}</button>
         ))}
-        <ChartExport scope=".ps-views" title="Per-second chart" />
+        <ChartExport
+          scope=".ps-views"
+          title={`Per-second chart · ${view}`}
+          rows={() => {
+            if (!win) return { headers: ["Time (s)"], rows: [] };
+            const fields = win.fields.filter((f) => f.mean.length > 0);
+            return {
+              headers: ["Time (s)", "File", "View", ...fields.map((f) => f.name)],
+              rows: win.t_s.map((t, i) => [
+                csvCell(t),
+                win.file,
+                view,
+                ...fields.map((f) => csvCell(f.mean[i])),
+              ]),
+            };
+          }}
+        />
       </div>
       {err && <div className="ps-warn">Could not read the series: {err}</div>}
       {!err && !whole && file && <div className="ps-note">Reading {file}…</div>}

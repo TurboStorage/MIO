@@ -5,6 +5,7 @@
 import { useMemo } from "react";
 import "./flow.css";
 import type { ActivityRow } from "./sessionCalendarData";
+import { csvCell } from "../../../../export/chartRows";
 import { calendarCells, calendarTakeaway, CAL_MINUTES } from "./sessionCalendarData";
 import { fmtBytes, isUnresolvedGroup } from "./shared";
 import { ChartExport } from "../../../ChartExport";
@@ -25,11 +26,30 @@ export function SessionHeatCalendar({ rows, drives, endT, since }: { rows: Activ
     <figure className="viz-flow-fig" aria-label="Session activity calendar">
       <div className="cb-head">
         <figcaption className="viz-flow-cap">
-          <strong>Session activity by minute</strong> <span className="viz-flow-unit">read top, write bottom; color = bytes (sqrt scale to the busiest minute)</span>
+          <strong>Session activity by minute</strong> <span className="viz-flow-unit">read top, write bottom; color = bytes (sqrt scale, max {fmtBytes(cal.maxBytes)})</span>
           <p className="viz-flow-take">{calendarTakeaway(cal.cells, cal.totalUnknown)}</p>
         </figcaption>
-        <ChartExport />
+        <ChartExport
+          title="Session activity calendar"
+          rows={() => ({
+            headers: ["Drive", "Minute timestamp (ISO)", "Status", "Read (B)", "Write (B)", "Unknown ops"],
+            rows: cal.cells.map((c) => [
+              c.drive,
+              new Date(c.t).toISOString(),
+              c.status,
+              csvCell(c.read),
+              csvCell(c.write),
+              csvCell(c.unknown),
+            ]),
+          })}
+        />
       </div>
+      <ul className="viz-flow-legend" aria-label="Activity calendar legend">
+        <li><i style={{ background: "var(--read)" }} />Read (top half)</li>
+        <li><i style={{ background: "var(--write)" }} />Write (bottom half)</li>
+        <li><i style={{ background: "linear-gradient(90deg, rgba(128,128,128,0.12), var(--read))", width: 28 }} />0 → {fmtBytes(cal.maxBytes)}</li>
+        <li><i style={{ border: "1px dashed var(--muted)", background: "transparent" }} />Unknown bytes</li>
+      </ul>
       <div className="viz-flow-box">
         <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="Session activity heat calendar; the table below gives the same values" aria-describedby="viz-flow-cal-table">
           <defs>

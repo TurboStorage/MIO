@@ -196,6 +196,9 @@ pub struct DiskId {
     /// USB bridge `(VID, PID)` from PnP parent when `bus == "USB"`, used to gate vendor SCSI CDBs.
     #[serde(skip)]
     pub usb_vid_pid: Option<(u16, u16)>,
+    /// The storage driver that serves the disk and the route its own pages are read through.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub driver: Option<crate::drive_query::DriverInfo>,
 }
 
 /// Everything about one disk for the UI, once a second.
@@ -248,6 +251,9 @@ pub struct DiskAgg {
     /// Completions that arrived after their second was closed, so they are not in any second's counts (D7).
     late: AtomicU64,
     stop: AtomicBool,
+    /// Some drive's own health log gave no temperature, so Windows' reliability counters are asked too.
+    /// The disks whose temperature only Windows' own counters may give.
+    ask_windows: Mutex<Vec<u32>>,
     qpc_freq: f64,
 }
 
@@ -272,6 +278,7 @@ impl DiskAgg {
             events: AtomicU64::new(0),
             late: AtomicU64::new(0),
             stop: AtomicBool::new(false),
+            ask_windows: Mutex::new(Vec::new()),
             qpc_freq: if f > 0 { f as f64 } else { 10_000_000.0 },
         })
     }
@@ -692,7 +699,24 @@ pub fn start(names: Names) -> Result<DiskSession, String> {
 
     // Populate drive identity + link speeds immediately via Win32 IOCTLs + SetupAPI/CfgMgr32 (<10 ms)
     // so the UI gets all drives, link speeds, and temps on Frame 1 with zero startup PowerShell.
-    *agg.ids.lock() = identify();
+    // Only the listing is read here. The drivers can wait on a USB adapter's own answer, so they are read on a thread of
+    // their own, at once and then every half minute.
+    *agg.ids.lock() = identify_fast();
+    {
+        let a_ids = agg.clone();
+        let _ = std::thread::Builder::new().name("mapio-disk-ids".into()).spawn(move || {
+            while !a_ids.stop.load(Ordering::Relaxed) {
+                let found = identify();
+                *a_ids.ids.lock() = found;
+                for _ in 0..30 {
+                    if a_ids.stop.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }
+        });
+    }
     #[allow(clippy::type_complexity)] // the nested type is the stored shape; an alias would only move it
     let wmi_cache: Arc<Mutex<HashMap<u32, (f64, f64, f64)>>> = Arc::new(Mutex::new(HashMap::new()));
 
@@ -701,7 +725,24 @@ pub fn start(names: Names) -> Result<DiskSession, String> {
         let wc = wmi_cache.clone();
         let _ = std::thread::Builder::new().name("mapio-disk-wmi".into()).spawn(move || {
             while !a_wmi.stop.load(Ordering::Relaxed) {
-                let temps = query_storage_reliability_temps();
+                // Only for a drive whose own health log gave no temperature: this starts a PowerShell each time.
+                let wanted = a_wmi.ask_windows.lock().clone();
+                if wanted.is_empty() || crate::quiet::active() {
+                    std::thread::sleep(Duration::from_secs(1));
+                    continue;
+                }
+                let ids = a_wmi.ids.lock().clone();
+                let plan = counter_plan(&wanted, &ids, &left_alone);
+                let mut temps = plan.others.as_ref().map(|skip| query_storage_reliability_temps(skip)).unwrap_or_default();
+                // A USB disk is asked on its own, so that one that does not answer is known and left alone.
+                for n in plan.usb {
+                    if a_wmi.stop.load(Ordering::Relaxed) || crate::quiet::active() {
+                        break;
+                    }
+                    if let Some(answer) = crate::drive_query::adapter_outside(n, USB_COUNTER_LIMIT, || query_usb_reliability(n)) {
+                        temps.extend(answer);
+                    }
+                }
                 if !temps.is_empty() {
                     *wc.lock() = temps;
                 }
@@ -715,45 +756,33 @@ pub fn start(names: Names) -> Result<DiskSession, String> {
         });
     }
 
-    // Identity, counters and health on their own thread (no blocking PowerShell calls).
-    let a4 = agg.clone();
-    let wc4 = wmi_cache;
-    let _ = std::thread::Builder::new().name("mapio-disk-info".into()).spawn(move || {
-        let mut pdh = Pdh::open();
-        let mut last_ids = Instant::now();
+    // Health has a thread of its own: a question to a drive can wait, and the live figures must not wait with it.
+    let a5 = agg.clone();
+    let wc5 = wmi_cache.clone();
+    let _ = std::thread::Builder::new().name("mapio-disk-health".into()).spawn(move || {
+        let (a4, wc4) = (a5, wc5);
         let mut last_health = Instant::now() - Duration::from_secs(60);
-        let mut last_log = Instant::now();
-        let log_path = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join(crate::APP_ID).join("disk.log"));
-        let ids0 = a4.ids.lock().clone();
-        let qf = a4.qpc_freq;
-        let write_log = move |line: String| {
-            if let Some(p) = &log_path {
-                use std::io::Write;
-                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
-                    let _ = writeln!(f, "{} {}", SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0), line);
-                }
-            }
-        };
-        write_log(format!("disk session started; qpc {} Hz; disks: {}", qf, ids0.iter().map(|d| format!("{} {} {} {:?}", d.n, d.bus, d.model, d.letters)).collect::<Vec<_>>().join(" | ")));
         while !a4.stop.load(Ordering::Relaxed) {
-            if last_ids.elapsed() > Duration::from_secs(30) {
-                *a4.ids.lock() = identify();
-                last_ids = Instant::now();
-            }
-            if last_health.elapsed() > Duration::from_secs(15) {
+            let hidden = crate::background::active() && !crate::background::recording();
+            if last_health.elapsed() > Duration::from_secs(15) && (!hidden || last_health.elapsed() > Duration::from_secs(55)) {
                 let ids = a4.ids.lock().clone();
                 let mut hm = HashMap::new();
                 let mut missing_temp: Vec<u32> = Vec::new();
+                let earlier = a4.health.lock().clone();
                 for id in &ids {
-                    if let Some(h) = disk_health(id) {
-                        if h.temp_c <= 0.0 {
-                            missing_temp.push(id.n);
-                        }
-                        hm.insert(id.n, h);
-                    } else {
+                    let busy = || id.bus == "USB" && crate::drive_query::adapter_busy(id.n);
+                    let was_busy = busy();
+                    let new = disk_health(id);
+                    let held = new.is_none() && (was_busy || busy());
+                    let health = kept_reading(new, held, earlier.get(&id.n));
+                    if !held && asks_windows(health.as_ref(), left_alone(id)) {
                         missing_temp.push(id.n);
                     }
+                    if let Some(h) = health {
+                        hm.insert(id.n, h);
+                    }
                 }
+                *a4.ask_windows.lock() = missing_temp.clone();
                 if !missing_temp.is_empty() {
                     let wmi = wc4.lock().clone();
                     for n in missing_temp {
@@ -784,6 +813,29 @@ pub fn start(names: Names) -> Result<DiskSession, String> {
                 *a4.health.lock() = hm;
                 last_health = Instant::now();
             }
+            std::thread::sleep(Duration::from_millis(1000));
+        }
+    });
+
+    // Identity log and counters on their own thread (no question to a drive).
+    let a4 = agg.clone();
+    let _ = std::thread::Builder::new().name("mapio-disk-info".into()).spawn(move || {
+        let mut pdh = Pdh::open();
+        let mut last_log = Instant::now();
+        let log_path = std::env::var_os("LOCALAPPDATA").map(|_| crate::bench::profile_guard::data_dir().join("disk.log"));
+        let ids0 = a4.ids.lock().clone();
+        let qf = a4.qpc_freq;
+        let write_log = move |line: String| {
+            if let Some(p) = &log_path {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+                    let _ = writeln!(f, "{} {}", SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0), line);
+                }
+            }
+        };
+        write_log(format!("disk session started; qpc {} Hz; disks: {}", qf, ids0.iter().map(|d| format!("{} {} {} {:?}", d.n, d.bus, d.model, d.letters)).collect::<Vec<_>>().join(" | ")));
+        while !a4.stop.load(Ordering::Relaxed) {
+            let hidden = crate::background::active() && !crate::background::recording();
             a4.tick();
             if last_log.elapsed() >= Duration::from_secs(60) {
                 last_log = Instant::now();
@@ -800,7 +852,7 @@ pub fn start(names: Names) -> Result<DiskSession, String> {
                 }
                 write_log(format!("{} disk events; {}", a4.events.load(Ordering::Relaxed), parts.join(" | ")));
             }
-            if let Some(p) = pdh.as_mut() {
+            if let Some(p) = pdh.as_mut().filter(|_| !hidden) {
                 *a4.pdh.lock() = p.sample();
             }
             std::thread::sleep(Duration::from_millis(1000));
@@ -831,6 +883,8 @@ pub fn identify_fast() -> Vec<DiskId> {
             let vendor = cstr_at(&buf, rd_u32(&buf, 12) as usize);
             let product = cstr_at(&buf, rd_u32(&buf, 16) as usize);
             id.model = [vendor, product].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" ");
+            // Some drivers put "NVMe" in front as if it were the maker.
+            id.model = drive_routes::pages::plain_model(&id.model, None).to_string();
             id.serial = cstr_at(&buf, rd_u32(&buf, 24) as usize);
             id.fw = cstr_at(&buf, rd_u32(&buf, 20) as usize);
             id.bus = bus_name(rd_u32(&buf, 28)).to_string();
@@ -907,6 +961,15 @@ pub fn identify() -> Vec<DiskId> {
     let mut out = identify_fast();
     let links = query_disk_links();
     apply_links(&mut out, &links);
+    crate::drive_query::keep_drivers(&out.iter().map(|d| d.n).collect::<Vec<_>>());
+    for disk in &mut out {
+        // Only a USB disk can be another one under the same listing: it is asked how it is plugged in.
+        let plugged = if disk.bus == "USB" { crate::drive_query::plugged_of(disk.n) } else { String::new() };
+        let seen = crate::drive_query::listing_key(&disk.model, &disk.serial, &disk.bus, disk.size, &plugged);
+        let Some(driver) = crate::drive_query::driver_of(disk.n, &seen) else { continue };
+        (disk.link, disk.protocol) = crate::drive_query::labels_behind_driver(&disk.bus, &driver, &disk.link, &disk.protocol);
+        disk.driver = Some(driver);
+    }
     out
 }
 
@@ -995,8 +1058,9 @@ fn query_disk_links() -> HashMap<u32, (String, String, Option<(u16, u16)>)> {
     };
 
     const PCI_FMTID: windows::core::GUID = windows::core::GUID::from_u128(0x3ab22e31_8264_4b4e_9af5_a8d2d8e33e62);
-    const DEVPKEY_PCI_MAX_LINK_SPEED: DEVPROPKEY = DEVPROPKEY { fmtid: PCI_FMTID, pid: 7 };
-    const DEVPKEY_PCI_MAX_LINK_WIDTH: DEVPROPKEY = DEVPROPKEY { fmtid: PCI_FMTID, pid: 8 };
+    // Numbers from pciprop.h. 7 and 8 are the payload sizes, not the link.
+    const DEVPKEY_PCI_MAX_LINK_SPEED: DEVPROPKEY = DEVPROPKEY { fmtid: PCI_FMTID, pid: 11 };
+    const DEVPKEY_PCI_MAX_LINK_WIDTH: DEVPROPKEY = DEVPROPKEY { fmtid: PCI_FMTID, pid: 12 };
     const DEVPKEY_PCI_CURRENT_LINK_SPEED: DEVPROPKEY = DEVPROPKEY { fmtid: PCI_FMTID, pid: 9 };
     const DEVPKEY_PCI_CURRENT_LINK_WIDTH: DEVPROPKEY = DEVPROPKEY { fmtid: PCI_FMTID, pid: 10 };
 
@@ -1197,14 +1261,14 @@ fn query_disk_links() -> HashMap<u32, (String, String, Option<(u16, u16)>)> {
     map
 }
 
-/// Universal Windows storage temperature IOCTL (`StorageDeviceTemperatureProperty` = 39).
+/// Universal Windows storage temperature IOCTL (`StorageDeviceTemperatureProperty` = 52).
 /// Works across NVMe, SATA, SAS, and USB UASP enclosures when supported by the controller/bridge.
 pub fn disk_temp_ioctl(n: u32) -> Option<f64> {
     let h = open_dev(&format!("\\\\.\\PhysicalDrive{n}"), GENERIC_READ | GENERIC_WRITE)
         .or_else(|| open_dev(&format!("\\\\.\\PhysicalDrive{n}"), GENERIC_READ))
         .or_else(|| open_dev(&format!("\\\\.\\PhysicalDrive{n}"), 0))?;
     let mut q = [0u8; 12];
-    q[0..4].copy_from_slice(&39u32.to_le_bytes()); // StorageDeviceTemperatureProperty
+    q[0..4].copy_from_slice(&52u32.to_le_bytes()); // StorageDeviceTemperatureProperty
     let mut out = [0u8; 512];
     let got = ioctl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, &mut out);
     unsafe {
@@ -1238,12 +1302,12 @@ fn parse_temp_descriptor(out: &[u8]) -> Option<f64> {
     None
 }
 
-/// Fallback WMI reliability counter query for drives whose IOCTL temperature failed (e.g. SATA/RAID/USB bridges).
-fn query_storage_reliability_temps() -> HashMap<u32, (f64, f64, f64)> {
+/// The PowerShell that reads Windows' reliability counters of the disks `which` lets through.
+fn reliability_script(which: &str) -> String {
     let script = r#"
 $ErrorActionPreference='SilentlyContinue'
 $res = @()
-Get-PhysicalDisk | ForEach-Object {
+Get-PhysicalDisk | Where-Object { WHICH } | ForEach-Object {
   $r = $_ | Get-StorageReliabilityCounter
   if ($r -and ($r.Temperature -gt 0 -or $r.Wear -gt 0 -or $r.PowerOnHours -gt 0)) {
     $res += [PSCustomObject]@{ n=[int]$_.DeviceId; t=[double]($r.Temperature); w=[double]($r.Wear); p=[double]($r.PowerOnHours) }
@@ -1251,7 +1315,52 @@ Get-PhysicalDisk | ForEach-Object {
 }
 $res | ConvertTo-Json -Compress
 "#;
-    let out = crate::winapi::output_within(crate::winapi::powershell().args(["-NoProfile", "-NonInteractive", "-Command", script]), std::time::Duration::from_secs(30));
+    script.replace("WHICH", which)
+}
+
+/// Every disk that is not behind USB and not numbered in `skip`.
+fn others_filter(skip: &[u32]) -> String {
+    let skip = skip.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    format!("$_.BusType -ne 'USB' -and @({skip}) -notcontains [int]$_.DeviceId")
+}
+
+/// One disk by its number.
+fn one_filter(n: u32) -> String {
+    format!("[int]$_.DeviceId -eq {n}")
+}
+
+/// How long one USB disk's counters may take, the start of PowerShell included.
+const USB_COUNTER_LIMIT: Duration = Duration::from_secs(30);
+
+/// Which disks Windows' counters are asked about.
+#[derive(Debug, PartialEq)]
+struct CounterPlan {
+    /// The disks behind no USB adapter, asked together: those to skip. None when none of them needs it.
+    others: Option<Vec<u32>>,
+    /// The USB disks that need it, each asked on its own.
+    usb: Vec<u32>,
+}
+
+fn counter_plan(wanted: &[u32], ids: &[DiskId], silent: &dyn Fn(&DiskId) -> bool) -> CounterPlan {
+    let needed: Vec<&DiskId> = ids.iter().filter(|d| wanted.contains(&d.n) && !silent(d)).collect();
+    let usb = needed.iter().filter(|d| d.bus == "USB").map(|d| d.n).collect();
+    let others = needed.iter().any(|d| d.bus != "USB").then(|| ids.iter().filter(|d| d.bus == "USB").map(|d| d.n).collect());
+    CounterPlan { others, usb }
+}
+
+/// Windows' reliability counters for drives whose IOCTL temperature failed (e.g. SATA and RAID).
+fn query_storage_reliability_temps(skip: &[u32]) -> HashMap<u32, (f64, f64, f64)> {
+    reliability_counters(&others_filter(skip), std::time::Duration::from_secs(30))
+}
+
+/// The same for one USB disk.
+fn query_usb_reliability(n: u32) -> HashMap<u32, (f64, f64, f64)> {
+    reliability_counters(&one_filter(n), USB_COUNTER_LIMIT)
+}
+
+fn reliability_counters(which: &str, limit: std::time::Duration) -> HashMap<u32, (f64, f64, f64)> {
+    let script = reliability_script(which);
+    let out = crate::winapi::output_within(crate::winapi::powershell().args(["-NoProfile", "-NonInteractive", "-Command", &script]), limit);
     let Some(out) = out else { return HashMap::new() };
     let text = String::from_utf8_lossy(&out.stdout);
     let Ok(val) = serde_json::from_str::<serde_json::Value>(text.trim()) else { return HashMap::new() };
@@ -1273,38 +1382,63 @@ $res | ConvertTo-Json -Compress
     map
 }
 
+/// The order of the health questions to one disk. `silent` says whether its USB adapter is to be left alone; it is asked
+/// again before every further question, because any answer can have been the slow one.
+fn ask_health(silent: &dyn Fn() -> bool, nvme: impl FnOnce() -> Option<Health>, temperature: &dyn Fn() -> Option<f64>, sata: impl FnOnce() -> Option<(f64, f64)>) -> Option<Health> {
+    if silent() {
+        return None;
+    }
+    if let Some(mut h) = nvme() {
+        if h.temp_c <= 0.0 && !silent() {
+            if let Some(t) = temperature() {
+                h.temp_c = t;
+            }
+        }
+        return Some(h);
+    }
+    if silent() {
+        return None;
+    }
+    let (temp_c, power_on_hours) = temperature().map(|t| (t, 0.0)).or_else(|| if silent() { None } else { sata() })?;
+    Some(Health { temp_c, used_pct: 0.0, read_bytes: 0.0, written_bytes: 0.0, power_on_hours, spare_pct: 0.0 })
+}
+
+/// Whether Windows' own reliability counters are asked about a disk: one that gave no temperature, and never one whose
+/// adapter is left alone.
+fn asks_windows(health: Option<&Health>, silent: bool) -> bool {
+    !silent && health.is_none_or(|h| h.temp_c <= 0.0)
+}
+
+/// The reading to show for a disk: the new one, or the earlier one while its adapter is busy with another question.
+fn kept_reading(new: Option<Health>, busy: bool, earlier: Option<&Health>) -> Option<Health> {
+    new.or_else(|| earlier.filter(|_| busy).cloned())
+}
+
+/// Whether the disk's USB adapter was slow or silent.
+fn left_alone(id: &DiskId) -> bool {
+    id.bus == "USB" && crate::drive_query::adapter_silent(id.n)
+}
+
 /// Combined health & temperature probe for any physical drive (NVMe SMART, USB-NVMe SCSI pass-through, or temperature IOCTL).
 pub fn disk_health(id: &DiskId) -> Option<Health> {
-    if id.bus == "NVMe" {
-        if let Some(mut h) = nvme_health(id.n) {
-            if h.temp_c <= 0.0 {
-                if let Some(t) = disk_temp_ioctl(id.n) {
-                    h.temp_c = t;
-                }
+    let usb = id.bus == "USB";
+    ask_health(
+        &|| left_alone(id),
+        || {
+            // Behind a RAID or VMD driver Windows may give the disk another bus name.
+            if matches!(id.bus.as_str(), "NVMe" | "RAID" | "SCSI") {
+                crate::drive_query::learn_route(id.n);
+                nvme_health(id.n)
+            } else if usb {
+                usb_nvme_health(id.n)
+            } else {
+                None
             }
-            return Some(h);
-        }
-    } else if id.bus == "USB" {
-        if let Some(mut h) = usb_nvme_health(id.n, id.usb_vid_pid) {
-            if h.temp_c <= 0.0 {
-                if let Some(t) = disk_temp_ioctl(id.n) {
-                    h.temp_c = t;
-                }
-            }
-            return Some(h);
-        }
-    }
-    if let Some(t) = disk_temp_ioctl(id.n) {
-        return Some(Health {
-            temp_c: t,
-            used_pct: 0.0,
-            read_bytes: 0.0,
-            written_bytes: 0.0,
-            power_on_hours: 0.0,
-            spare_pct: 0.0,
-        });
-    }
-    None
+        },
+        // Windows' temperature query can reach the adapter too, so for a USB disk it is timed like every other question.
+        &|| if usb { crate::drive_query::adapter_paced(id.n, || disk_temp_ioctl(id.n)) } else { disk_temp_ioctl(id.n) },
+        || matches!(id.bus.as_str(), "SATA" | "ATA" | "RAID" | "USB").then(|| crate::drive_query::sata_health(id.n)).flatten(),
+    )
 }
 
 /// The six health-strip fields of a SMART / Health log page (02h). The decode is `probe::smart_log::parse_smart_log`
@@ -1385,7 +1519,8 @@ fn scsi_pass_through_in(h: HANDLE, cdb: &[u8; 16], data: &mut [u8]) -> bool {
         )
     }
     .is_ok();
-    ok && buf.spt.scsi_status == 0
+    // A short answer is no answer: what did not come would read as zeros.
+    ok && buf.spt.scsi_status == 0 && buf.spt.data_transfer_length as usize >= data.len()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1458,7 +1593,8 @@ pub(crate) fn usb_nvme_cdb_for_bridge(bridge: UsbNvmeBridge, data_len: u16) -> [
 
 /// The bridge a vendor CDB may be sent to, decided by `probe::usb_bridge::bridge_to_use`: a row not verified on
 /// hardware (everything but the RTL9210) is refused unless `allow_unverified` is set; JMicron is always refused.
-/// Production never sets `allow_unverified`, so only the Realtek RTL9210 is ever sent a vendor CDB.
+/// The other bridges are read through `drive_query`, which checks the drive's own page first and marks the route
+/// experimental.
 pub(crate) fn usb_nvme_bridge_to_use(vid: u16, pid: u16, allow_unverified: bool) -> Option<UsbNvmeBridge> {
     use crate::probe::usb_bridge::BridgeKind;
     match crate::probe::usb_bridge::bridge_to_use(vid, pid, allow_unverified)? {
@@ -1468,22 +1604,55 @@ pub(crate) fn usb_nvme_bridge_to_use(vid: u16, pid: u16, allow_unverified: bool)
     }
 }
 
-/// NVMe SMART / health log (log page 2) tunneled over the Realtek RTL9210 USB-NVMe bridge (the only hardware-verified one).
-fn usb_nvme_health(n: u32, usb_vid_pid: Option<(u16, u16)>) -> Option<Health> {
-    let (vid, pid) = usb_vid_pid?;
-    let bridge = usb_nvme_bridge_to_use(vid, pid, false)?;
-    let h = open_dev(&format!("\\\\.\\PhysicalDrive{n}"), GENERIC_READ | GENERIC_WRITE)?;
-    let mut data = [0u8; 512];
-    let cdb = usb_nvme_cdb_for_bridge(bridge, data.len() as u16);
-    let health = if scsi_pass_through_in(h, &cdb, &mut data) {
-        parse_nvme_smart_log(&data)
-    } else {
-        None
-    };
-    unsafe {
-        let _ = CloseHandle(h);
+/// The health log sent by hand to the adapter that is on the disk now: its own USB number picks the command, and it goes
+/// out only when the handle still leads to that adapter. `adapter` is None for a disk without a listed one.
+fn adapter_health<H>(
+    adapter: Option<(u16, u16)>,
+    routed: impl FnOnce() -> Option<Health>,
+    open: impl FnOnce() -> Option<H>,
+    still_there: impl FnOnce() -> bool,
+    send: impl FnOnce(H, UsbNvmeBridge) -> Option<Health>,
+) -> Option<Health> {
+    let (vid, pid) = adapter?;
+    crate::probe::usb_bridge::lookup(vid, pid)?;
+    let Some(bridge) = usb_nvme_bridge_to_use(vid, pid, false) else { return routed() };
+    let handle = open()?;
+    if !still_there() {
+        return None;
     }
-    health
+    send(handle, bridge)
+}
+
+/// NVMe SMART / health log (log page 2) tunneled over the Realtek RTL9210 USB-NVMe bridge (the only hardware-verified one).
+fn usb_nvme_health(n: u32) -> Option<Health> {
+    let drive = crate::drive_query::open(n).ok()?;
+    adapter_health(
+        drive.driver.usb,
+        || {
+            let (_, page) = crate::drive_query::read(n, drive_routes::Command::Log { id: 2, length: 512 }).ok()?;
+            parse_nvme_smart_log(&page)
+        },
+        || open_dev(&format!("\\\\.\\PhysicalDrive{n}"), GENERIC_READ | GENERIC_WRITE).map(OwnedDevice),
+        || drive.still_there(),
+        |handle, bridge| {
+            let mut data = [0u8; 512];
+            let cdb = usb_nvme_cdb_for_bridge(bridge, data.len() as u16);
+            // The same rule as for the other adapter reads: its turn, and nothing more to a slow or silent adapter.
+            drive_routes::bridge::paced(&drive.driver, || scsi_pass_through_in(handle.0, &cdb, &mut data).then_some(()).ok_or(drive_routes::Failure::Refused)).ok()?;
+            parse_nvme_smart_log(&data)
+        },
+    )
+}
+
+/// A device handle, closed when dropped.
+struct OwnedDevice(HANDLE);
+impl Drop for OwnedDevice {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from a successful open and is closed only here.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
 }
 
 /// NVMe SMART / health log (log page 2) through the storage protocol pass-through query.
@@ -1519,6 +1688,20 @@ pub fn nvme_identify_controller(n: u32) -> Option<(String, String, String)> {
 /// One storage-protocol query on `PhysicalDrive<n>` (NVMe): `data_type` 1 = Identify, 2 = log page; `value` is the CNS or
 /// the log page id. The handle is opened with no access rights, then read-only, never for write.
 fn nvme_protocol_query(n: u32, data_type: u32, value: u32, len: usize, min_len: usize, lsi: u32) -> Option<Vec<u8>> {
+    use drive_routes::Command;
+    let routed = |command| crate::drive_query::read(n, command).ok().map(|(_, page)| page).filter(|page| page.len() >= min_len);
+    // Intel's RST driver answers Windows' Identify query with the namespace page, so that page always takes the checked route.
+    if data_type == 1 && value == 1 {
+        return routed(Command::IdentifyController);
+    }
+    windows_query(n, data_type, value, len, min_len, lsi).or_else(|| match u8::try_from(value) {
+        Ok(id) if data_type == 2 && lsi == 0 && len <= 4096 && len.is_multiple_of(4) => routed(Command::Log { id, length: len }),
+        _ => None,
+    })
+}
+
+/// Windows' own query for the disk, sent as it is.
+fn windows_query(n: u32, data_type: u32, value: u32, len: usize, min_len: usize, lsi: u32) -> Option<Vec<u8>> {
     let path = format!("\\\\.\\PhysicalDrive{n}");
     let h = open_dev(&path, 0).or_else(|| open_dev(&path, GENERIC_READ))?;
     // STORAGE_PROPERTY_QUERY header (PropertyId = StorageDeviceProtocolSpecificProperty 50, QueryType 0),
@@ -1540,7 +1723,7 @@ fn nvme_protocol_query(n: u32, data_type: u32, value: u32, len: usize, min_len: 
         w(&mut q, 36, 1);
     }
     let mut out = vec![0u8; q.len()];
-    let got = ioctl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, &mut out);
+    let got = crate::drive_query::usb_paced(n, || ioctl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, &mut out));
     unsafe {
         let _ = CloseHandle(h);
     }
@@ -1901,5 +2084,78 @@ mod tests {
         // Each allowlisted bridge builds only its own vendor CDB opcode.
         assert_eq!(usb_nvme_cdb_for_bridge(UsbNvmeBridge::Realtek, 512)[0], 0xE4);
         assert_eq!(usb_nvme_cdb_for_bridge(UsbNvmeBridge::Asmedia, 512)[0], 0xE6);
+    }
+}
+
+#[cfg(test)]
+mod health_poll {
+    use super::*;
+    use std::cell::Cell;
+
+    fn health(temp_c: f64) -> Health {
+        Health { temp_c, used_pct: 0.0, read_bytes: 0.0, written_bytes: 0.0, power_on_hours: 0.0, spare_pct: 0.0 }
+    }
+
+    #[test]
+    fn a_busy_adapter_keeps_the_earlier_reading() {
+        let earlier = health(33.0);
+        assert_eq!(kept_reading(None, true, Some(&earlier)).map(|h| h.temp_c), Some(33.0));
+        assert!(kept_reading(None, false, Some(&earlier)).is_none());
+        assert_eq!(kept_reading(Some(health(40.0)), true, Some(&earlier)).map(|h| h.temp_c), Some(40.0));
+    }
+
+    #[test]
+    fn a_usb_disk_is_asked_for_its_counters_on_its_own_and_only_when_it_needs_it() {
+        let disk = |n: u32, bus: &str| DiskId { n, bus: bus.into(), ..Default::default() };
+        let ids = [disk(0, "NVMe"), disk(1, "USB"), disk(2, "SATA"), disk(3, "USB"), disk(4, "USB")];
+        let plan = |wanted: &[u32]| counter_plan(wanted, &ids, &|d| d.n == 4);
+        assert_eq!(plan(&[1, 4]), CounterPlan { others: None, usb: vec![1] });
+        assert_eq!(plan(&[2, 3]), CounterPlan { others: Some(vec![1, 3, 4]), usb: vec![3] });
+        assert!(reliability_script(&others_filter(&[1, 3])).contains("$_.BusType -ne 'USB' -and @(1,3) -notcontains"));
+        assert!(reliability_script(&one_filter(3)).contains("Where-Object { [int]$_.DeviceId -eq 3 }"));
+    }
+
+    #[test]
+    fn the_adapter_on_the_disk_now_picks_the_command_and_is_checked_after_opening() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let note = |what: &'static str| asked.borrow_mut().push(what);
+        let run = |adapter, there: bool| {
+            asked.borrow_mut().clear();
+            adapter_health(adapter, || { note("routed"); None }, || { note("open"); Some(()) }, || { note("check"); there }, |(), _| { note("send"); Some(health(30.0)) }).map(|h| h.temp_c)
+        };
+        assert_eq!((run(Some((0x0BDA, 0x9210)), true), asked.borrow().clone()), (Some(30.0), vec!["open", "check", "send"]));
+        assert_eq!((run(Some((0x0BDA, 0x9210)), false), asked.borrow().clone()), (None, vec!["open", "check"]));
+        // Another chip in its place never gets the Realtek command.
+        assert_eq!((run(Some((0x174C, 0x2362)), true), asked.borrow().clone()), (None, vec!["routed"]));
+        assert_eq!((run(Some((0x1234, 0x5678)), true), asked.borrow().clone()), (None, vec![]));
+        assert_eq!((run(None, true), asked.borrow().clone()), (None, vec![]));
+    }
+
+    #[test]
+    fn after_a_slow_or_silent_answer_nothing_more_is_asked() {
+        let silent = Cell::new(false);
+        // The first question goes unanswered.
+        let got = ask_health(&|| silent.get(), || { silent.set(true); None }, &|| panic!("temperature asked"), || panic!("SATA asked"));
+        assert!(got.is_none() && !asks_windows(got.as_ref(), silent.get()));
+        // It is answered, late and without a temperature.
+        silent.set(false);
+        let got = ask_health(&|| silent.get(), || { silent.set(true); Some(health(0.0)) }, &|| panic!("temperature asked"), || panic!("SATA asked"));
+        assert_eq!(got.as_ref().map(|h| h.temp_c), Some(0.0));
+        assert!(!asks_windows(got.as_ref(), silent.get()));
+        // The temperature question is the slow one.
+        silent.set(false);
+        let got = ask_health(&|| silent.get(), || None, &|| { silent.set(true); None }, || panic!("SATA asked"));
+        assert!(got.is_none() && !asks_windows(got.as_ref(), silent.get()));
+        // An adapter that is already left alone gets no question at all.
+        assert!(ask_health(&|| true, || panic!("asked"), &|| panic!("asked"), || panic!("asked")).is_none());
+    }
+
+    #[test]
+    fn a_disk_that_answers_is_asked_in_turn_and_windows_fills_a_missing_temperature() {
+        let got = ask_health(&|| false, || None, &|| None, || Some((31.0, 5.0)));
+        assert_eq!(got.map(|h| (h.temp_c, h.power_on_hours)), Some((31.0, 5.0)));
+        assert!(asks_windows(None, false) && asks_windows(Some(&health(0.0)), false) && !asks_windows(Some(&health(40.0)), false));
+        assert!(reliability_script(&others_filter(&[3, 5])).contains("@(3,5) -notcontains"));
+        assert!(reliability_script(&others_filter(&[])).contains("@() -notcontains"));
     }
 }

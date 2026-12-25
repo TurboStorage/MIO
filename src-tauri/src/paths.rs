@@ -54,7 +54,9 @@ fn parse_mountinfo(data: &str) -> Mounts {
         let Some(path) = decode_mount(field) else { return Mounts::default() };
         let Some(fs) = after.split_whitespace().next() else { return Mounts::default() };
         if !path.starts_with('/') { return Mounts::default(); }
-        let pseudo = matches!(fs, "proc" | "sysfs" | "tmpfs" | "devtmpfs" | "devpts" | "cgroup" | "cgroup2" | "debugfs" | "tracefs" | "securityfs" | "pstore" | "bpf" | "nsfs" | "fusectl" | "configfs" | "mqueue" | "hugetlbfs");
+        // Keep the document portal in the mount tree so children never inherit
+        // a parent volume. Its FUSE view is not a storage target and can deny statvfs.
+        let pseudo = matches!(fs, "fuse.portal" | "proc" | "sysfs" | "tmpfs" | "devtmpfs" | "devpts" | "cgroup" | "cgroup2" | "debugfs" | "tracefs" | "securityfs" | "pstore" | "bpf" | "nsfs" | "fusectl" | "configfs" | "mqueue" | "hugetlbfs");
         mounts.push((path, !pseudo));
     }
     Mounts(mounts)
@@ -96,6 +98,17 @@ pub(crate) fn volume_key(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn portal_is_not_a_drive_or_a_fallback_to_its_parent() {
+        let mounts = parse_mountinfo("1 0 8:1 / / rw - ext4 /dev/root rw\n\
+2 1 0:46 / /run/user/1000/doc rw - fuse.portal portal rw\n\
+3 1 7:0 / /mnt/fixture rw - ext4 /dev/loop0 rw\n");
+        assert_eq!(mounts.find("/run/user/1000/doc"), None);
+        assert_eq!(mounts.find("/run/user/1000/doc/grant/file"), None);
+        assert_eq!(mounts.find("/run/user/1000/documents"), Some("/"));
+        assert_eq!(mounts.find("/mnt/fixture/file"), Some("/mnt/fixture"));
+    }
 
     #[test]
     fn mount_inventory_uses_longest_case_sensitive_boundary_and_decodes_escapes() {

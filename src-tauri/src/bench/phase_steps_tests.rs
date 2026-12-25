@@ -247,7 +247,7 @@ fn a_trim_step_marks_later_read_rows_and_the_file_contents_unknown() {
 
 #[test]
 fn trim_answer_is_the_os_reply_and_never_says_trimmed() {
-    let rec = TrimRecord { pct: 50, bytes_requested: 4096, method: "FSCTL_FILE_LEVEL_TRIM".into(), ranges_processed: Some(1) };
+    let rec = TrimRecord { pct: 50, bytes_requested: 4096, method: "FSCTL_FILE_LEVEL_TRIM".into(), ranges_processed: Some(1), idle_wait: None };
     let text = trim_os_answer(&rec);
     assert!(text.starts_with("TRIM sent, OS returned FSCTL_FILE_LEVEL_TRIM"), "{text}");
     assert!(!text.to_lowercase().contains("trimmed"));
@@ -256,7 +256,7 @@ fn trim_answer_is_the_os_reply_and_never_says_trimmed() {
 #[test]
 fn a_zero_byte_trim_share_says_no_trim_was_sent() {
     // trim_share returns 0 bytes and method "none: ..." when the share rounds to no whole 4 KiB unit (offsets are not touched).
-    let none = TrimRecord { pct: 1, bytes_requested: 0, method: "none: the share rounds to no whole 4 KiB unit".into(), ranges_processed: None };
+    let none = TrimRecord { pct: 1, bytes_requested: 0, method: "none: the share rounds to no whole 4 KiB unit".into(), ranges_processed: None, idle_wait: None };
     let text = trim_os_answer(&none);
     assert!(text.starts_with("no TRIM sent"), "{text}");
     assert!(!text.contains("OS returned"), "no OS answer exists for a share that sent nothing: {text}");

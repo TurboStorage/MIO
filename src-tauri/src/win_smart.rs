@@ -50,9 +50,12 @@ pub fn read_smart(physical_drive: u32) -> Option<Smart> {
     let h = open_dev(&format!(r"\\.\PhysicalDrive{physical_drive}"), 0)?;
     let q = smart_query();
     let mut out = vec![0u8; q.len()];
-    let got = ioctl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, &mut out);
+    let got = crate::drive_query::usb_paced(physical_drive, || ioctl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, &mut out));
     unsafe { let _ = CloseHandle(h); }
-    parse_smart(log_bytes(&out, got?)?)
+    if let Some(log) = got.and_then(|got| log_bytes(&out, got)) { return parse_smart(log); }
+    // A driver that refuses Windows' query may have its own way to the drive.
+    let command = drive_routes::Command::Log { id: LOG_HEALTH_INFO as u8, length: LOG_BYTES };
+    parse_smart(&crate::drive_query::read(physical_drive, command).ok()?.1)
 }
 
 pub fn snapshot(physical_drive: u32, now_ms: u64) -> Option<crate::bench_schema::SmartSnapshot> {

@@ -2,6 +2,7 @@
 pub(crate) const APP_ID: &str = "com.eyesonflash.mapio";
 
 pub mod bench;
+pub mod cell;
 pub mod parity_stats;
 pub mod ref_engines;
 pub(crate) mod target_identity;
@@ -16,6 +17,8 @@ mod assistant_process_windows;
 mod assistant_process_linux;
 #[cfg(any(feature = "gui", test))]
 mod assistant_interlock;
+#[cfg(feature = "gui")]
+mod drive_prep;
 #[cfg(feature = "gui")]
 mod assistant_service;
 #[cfg(feature = "gui")]
@@ -35,11 +38,22 @@ pub mod dstorage;
 pub mod probe;
 pub mod bench_group;
 pub mod phases;
+pub mod drive_query;
+#[cfg(any(feature = "gui", test))]
+mod drive_stack;
 pub mod drive_state;
 pub mod drive_temp;
 pub mod drive_thermal;
 pub mod link_ceiling;
 pub mod quiet;
+#[cfg(any(feature = "gui", all(unix, test)))]
+#[cfg_attr(not(windows), allow(dead_code))] // Linux has no once-a-second memory and graphics reading to judge alerts on
+mod background;
+#[cfg(all(windows, feature = "gui"))]
+mod nvml;
+#[cfg(all(windows, feature = "gui"))]
+mod proc_table;
+pub mod redact;
 // Std-only modules not wired into the engine or UI yet.
 #[allow(dead_code)]
 mod bench_store;
@@ -58,7 +72,7 @@ pub mod win_smart;
 #[cfg(target_os = "linux")]
 pub mod linux_smart;
 pub mod pts;
-#[cfg(all(feature = "gui", windows))]
+#[cfg(all(feature = "gui", any(windows, target_os = "linux")))]
 mod export_save;
 pub mod purge;
 #[cfg(any(feature = "gui", test))]
@@ -425,9 +439,34 @@ fn bench_engine_status(tool_paths: std::collections::BTreeMap<String, String>) -
 #[tauri::command]
 fn bench_physical_cores() -> usize { bench::physical_core_count() }
 
+#[tauri::command]
+fn bench_is_win11_plus() -> bool { bench::is_win11_plus() }
+
 /// Read-only identity of a physical drive number for the raw-target lock (model, serial, size). Opens nothing for writing.
 #[tauri::command]
 fn bench_raw_identity(disk_number: u32) -> Result<bench::RawIdentity, String> { bench::raw_identity(disk_number) }
+
+/// Read-only list of all physical disks (\\.\PhysicalDrive0..31) with their link and driver, independent of live ETW
+/// capture, so it also works without administrator rights.
+#[tauri::command]
+async fn physical_disks() -> Vec<disk::DiskId> {
+    if local_fixture::enabled() {
+        return Vec::new();
+    }
+    tauri::async_runtime::spawn_blocking(disk::identify).await.unwrap_or_default()
+}
+
+/// The filter drivers, host memory and links of one drive (its number), for its details. Reads only.
+#[tauri::command]
+async fn drive_stack(app: AppHandle, target: String, model: String, serial: String) -> Result<drive_stack::DriveStack, String> {
+    if local_fixture::enabled() {
+        return Err("Test data has no drive to read.".into());
+    }
+    let expected = drive_stack::Expected { model, serial };
+    // A run that kept live tracking on is a running benchmark too.
+    let running = move || quiet::active() || app.state::<Ctx>().bench_stop.lock().as_ref().is_some_and(bench::benchmark_worker_active);
+    tauri::async_runtime::spawn_blocking(move || drive_stack::read(&target, &expected, &running)).await.map_err(|e| e.to_string())?
+}
 
 /// The reviewer methods (what each copies and what it differs in). Lists only; starts nothing.
 #[tauri::command]
@@ -491,10 +530,11 @@ async fn bench_start(app: AppHandle, ctx: State<'_, Ctx>, mut config: bench::Ben
             let log_dir = path.parent().map(std::path::Path::to_path_buf);
             let _drain = DrainOfflineFailures(log_dir);
             let recorder = bench_store::Recorder::new(path.parent().unwrap_or(std::path::Path::new(".")));
-            bench::run(config, stop, move |ev| {
+            bench::run(config, stop, move |mut ev| {
                 if let Err(e) = recorder.on_event(&ev) {
                     let _ = app.emit("bench-save-error", &e);
                     let _ = app.notification().builder().title("MapIO history").body(format!("Cannot save benchmark: {e}")).show();
+                    bench_store::attach_save_fault(&mut ev, &e);
                 }
                 let _ = app.emit("bench", ev);
             });
@@ -522,10 +562,11 @@ async fn start_fixture_bench(app: AppHandle, ctx: State<'_, Ctx>, config: bench:
     std::thread::Builder::new().name("mapio-fixture-bench".into()).spawn(move || {
         let _lease = lease;
         let recorder = bench_store::Recorder::new(path.parent().unwrap_or(std::path::Path::new(".")));
-        bench_fixture::run_job(stop, bench_fixture::Outcome::Complete, move |event| {
+        bench_fixture::run_job(stop, bench_fixture::Outcome::Complete, move |mut event| {
             if let Err(e) = recorder.on_event(&event) {
                 let _ = app.emit("bench-save-error", &e);
                 let _ = app.notification().builder().title("MapIO history").body(format!("Cannot save benchmark: {e}")).show();
+                bench_store::attach_save_fault(&mut event, &e);
             }
             let _ = app.emit("bench", event);
         });
@@ -561,7 +602,7 @@ async fn drive_profile_start(app: AppHandle, ctx: State<'_, Ctx>, target: String
     std::thread::Builder::new().name("mapio-drive-profile".into()).spawn(move || {
         let _lease = lease;
         let _quiet = guard;
-        bench::profile_run::run_for_gui_raw(&target, raw, fills, recovery.unwrap_or(false), &settings, qd1_probe.unwrap_or(false), power_log, start_state, confirmed, token, &stop, save_dir, |v| { let _ = app.emit("drive_profile", v); });
+        bench::profile_run::run_for_gui_raw(&target, raw, fills, recovery.unwrap_or(false), &settings, qd1_probe.unwrap_or(false), power_log, start_state, confirmed, token, &stop, save_dir, move |v| { let _ = app.emit("drive_profile", v); });
     }).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -611,10 +652,11 @@ async fn bench_start_multi(
         let _quiet = quiet;
         let _drain = DrainOfflineFailures(path.parent().map(std::path::Path::to_path_buf));
         let report = app.clone();
-        let emit: Arc<dyn Fn(bench::BenchEvent) + Send + Sync> = Arc::new(move |ev| {
+        let emit: Arc<dyn Fn(bench::BenchEvent) + Send + Sync> = Arc::new(move |mut ev| {
             if let Err(notice) = bench_group::save_terminal(&path, &ev) {
                 let _ = app.emit("bench-save-error", &notice);
                 let _ = app.notification().builder().title("MapIO benchmark").body(&notice).show();
+                bench_store::attach_save_fault(&mut ev, &notice);
             }
             let _ = app.emit("bench", ev);
         });
@@ -644,6 +686,12 @@ fn protected_processes() -> Vec<&'static str> {
 #[tauri::command]
 fn notify(app: AppHandle, title: String, body: String) {
     let _ = app.notification().builder().title(&title).body(&body).show();
+}
+
+/// The page says whether a workload is being recorded and sends the memory and graphics alert limits.
+#[tauri::command]
+fn set_background_needs(recording: bool, alerts: background::AlertCfg) {
+    background::set_needs(recording, alerts);
 }
 
 #[tauri::command]
@@ -723,28 +771,10 @@ async fn bench_series(ctx: State<'_, Ctx>, run_id: u64, file: String, from_s: Op
     tauri::async_runtime::spawn_blocking(move || bench::series_read::read_in_dir(&dir, &file, from_s, to_s, max_points, lines.as_deref())).await.map_err(|e| e.to_string())?
 }
 
-/// A run's series CSV, streamed from each pass's series file to the path the Save dialog returns (`bench::series_csv`):
-/// any run length exports whole, and the webview never holds the rows. Resolves to the saved path, or null on cancel.
+/// A run's series CSV, saved where the Save dialog says (`export_save::save_series`).
 #[tauri::command]
 async fn save_series_csv(app: tauri::AppHandle, ctx: State<'_, Ctx>, run_id: u64, name: String, folder: Option<String>) -> Result<Option<String>, String> {
-    let dir = ctx.bench_path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
-    let run = bench_store::RunStore::new(&dir).get(run_id)?.ok_or("That run is not in history.")?;
-    let run: bench::BenchRun = serde_json::from_value(run).map_err(|e| format!("The run record could not be read: {e}"))?;
-    let series_dir = bench_store::telemetry_dir(&ctx.bench_path);
-    let Some(target) = export_save::ask_save_path(&app, &name, "csv", folder.as_deref()).await? else {
-        return Ok(None);
-    };
-    let shown = target.display().to_string();
-    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        history_io::save_atomic_with(&target, |f| {
-            let mut out = std::io::BufWriter::with_capacity(1 << 20, f);
-            bench::series_csv::write_csv(&run, series_dir.as_deref(), &mut out).map(|_| ())
-        }).map_err(|e| format!("writing {} failed: {e}", target.display()))?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    Ok(Some(shown))
+    export_save::save_series(&app, &ctx.bench_path, run_id, &name, folder.as_deref()).await
 }
 
 /// The same read for a file at an absolute path the user picked (an audit folder, an imported drive-profile run).
@@ -780,9 +810,10 @@ async fn verify_and_bring_online(serial: String) -> Result<String, String> {
 }
 
 /// The current LBA format of a drive, for the Drives view's "Change sector size" panel; none for a system disk or a drive whose Identify cannot be read.
+/// An error is why the drive was not asked.
 #[tauri::command]
-async fn sector_change_state(disk_number: u32, serial: String) -> Option<bench::sector_change::SectorState> {
-    tauri::async_runtime::spawn_blocking(move || bench::sector_change::state(disk_number, &serial)).await.ok().flatten()
+async fn sector_change_state(disk_number: u32, serial: String) -> Result<Option<bench::sector_change::SectorState>, String> {
+    tauri::async_runtime::spawn_blocking(move || bench::sector_change::state(disk_number, &serial)).await.map_err(|e| e.to_string())?
 }
 
 /// "Change sector size (LBA format)" for the chosen drive (ERASE confirmation, never the system disk): the PTS purge's own path (guard offline, hold, Format, read-back,
@@ -790,6 +821,24 @@ async fn sector_change_state(disk_number: u32, serial: String) -> Option<bench::
 #[tauri::command]
 async fn change_sector_size(disk_number: u32, serial: String, confirm_token: String, target_lbaf: u8) -> Result<bench::sector_change::SectorChangeReport, String> {
     tauri::async_runtime::spawn_blocking(move || bench::sector_change::change_sector_size(disk_number, &serial, &confirm_token, target_lbaf)).await.map_err(|e| e.to_string())?
+}
+
+/// The NVMe secure erases the chosen drive offers. Read only.
+#[tauri::command]
+async fn erase_options(disk_number: u32, serial: String) -> Result<purge::EraseOptions, String> {
+    tauri::async_runtime::spawn_blocking(move || bench::secure_erase::options(disk_number, &serial)).await.map_err(|e| e.to_string())?
+}
+
+/// Runs one NVMe secure erase on the chosen drive (ERASE confirmation, never the system disk). Progress lines go out as "secure_erase_progress".
+#[tauri::command]
+async fn secure_erase(app: AppHandle, ctx: State<'_, Ctx>, disk_number: u32, serial: String, erase: purge::EraseChoice, confirm_token: String) -> Result<bench::secure_erase::EraseReport, String> {
+    if ctx.bench_stop.lock().as_ref().is_some_and(bench::benchmark_worker_active) {
+        return Err("A benchmark is running. Stop it before you erase a drive.".into());
+    }
+    let say = move |text: &str| {
+        let _ = app.emit("secure_erase_progress", text);
+    };
+    tauri::async_runtime::spawn_blocking(move || bench::secure_erase::erase(disk_number, &serial, &confirm_token, erase, say)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1065,6 +1114,83 @@ fn start_capture(ctx: &Ctx, tx: crossbeam_channel::Sender<capture::RawEv>) {
     }
 }
 
+/// True while the window is shown and not minimized.
+fn can_be_seen(h: windows::Win32::Foundation::HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
+    // SAFETY: both only read the state of a window; a window that is gone reads as not visible.
+    unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() }
+}
+
+/// Tells the page whether it is on screen. Off, it draws nothing and its timers slow down; events still reach it.
+fn switch_page(app: &AppHandle, on: bool) {
+    if let Some(w) = app.get_webview_window("main") {
+        // SAFETY: called on the window's own thread with its live controller.
+        let _ = w.with_webview(move |v| unsafe {
+            let _ = v.controller().SetIsVisible(on);
+        });
+    }
+}
+
+/// Switches the page on at once when the window comes back, without waiting for the emitter's next look.
+fn wake_page(app: &AppHandle) {
+    if background::active() && app.get_webview_window("main").and_then(|w| w.hwnd().ok()).is_some_and(|h| can_be_seen(windows::Win32::Foundation::HWND(h.0))) {
+        switch_page(app, true);
+    }
+}
+
+/// Whether the window can be seen, asked from Windows directly (the app framework's own question goes through the main
+/// thread every time).
+struct Shown {
+    hwnd: Option<isize>,
+    page_on: bool,
+}
+
+impl Shown {
+    fn new(app: &AppHandle) -> Shown {
+        Shown { hwnd: app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as isize), page_on: true }
+    }
+
+    /// Notes whether the app is in the background (window not to be seen, and nothing `busy` that needs the page), and switches the
+    /// page's own drawing and timers off and on with it. Returns whether the window can be seen.
+    fn update(&mut self, app: &AppHandle, busy: bool) -> bool {
+        use windows::Win32::Foundation::HWND;
+        let Some(h) = self.hwnd else {
+            *self = Shown { page_on: self.page_on, ..Shown::new(app) };
+            return false;
+        };
+        let visible = can_be_seen(HWND(h as *mut std::ffi::c_void));
+        let page_on = visible || busy;
+        background::set(!page_on);
+        if page_on != self.page_on {
+            self.page_on = page_on;
+            switch_page(app, page_on);
+        }
+        visible
+    }
+}
+
+/// What the tray shows, so it is changed only when the picture or the text changes.
+#[derive(Default)]
+struct Tray {
+    icon: Vec<u8>,
+    text: String,
+}
+
+impl Tray {
+    fn show(&mut self, tray: &tauri::tray::TrayIcon, rates: (u64, u64)) {
+        let icon = meter_icon(rates.0, rates.1);
+        if icon.rgba() != self.icon.as_slice() {
+            self.icon = icon.rgba().to_vec();
+            let _ = tray.set_icon(Some(icon));
+        }
+        let text = format!("MapIO\nRead {}\nWrite {}", fmt_rate(rates.0), fmt_rate(rates.1));
+        if text != self.text {
+            let _ = tray.set_tooltip(Some(text.as_str()));
+            self.text = text;
+        }
+    }
+}
+
 fn spawn_emitter(app: AppHandle) {
     std::thread::Builder::new()
         .name("mapio-emit".into())
@@ -1073,14 +1199,22 @@ fn spawn_emitter(app: AppHandle) {
             let mut feed_since = 0u64;
             let mut last_slow = Instant::now() - Duration::from_secs(2);
             let mut tick = 0u64;
+            let mut shown = Shown::new(&app);
+            let mut tray_now = Tray::default();
+            let mut last_page = Instant::now();
             // Test hook, compiled only with the `ui-test-hook` feature (never in a default or shipped build): a
             // ui-cmd.txt in the data folder holding "layout:<name>", "snap" or "quit" is run once and deleted. The folder
             // is user-writable, so an unelevated process could otherwise make MapIO quit.
             #[cfg(feature = "ui-test-hook")]
             let cmd_file = ctx.db.with_file_name("ui-cmd.txt");
             loop {
-                std::thread::sleep(Duration::from_millis(33));
+                std::thread::sleep(if background::active() { Duration::from_millis(200) } else { Duration::from_millis(33) });
                 tick += 1;
+                let was_hidden = background::active();
+                // A running test keeps the page going, and so does Cell in its own window: it talks to the page.
+                let busy = ctx.bench_stop.lock().as_ref().is_some_and(bench::benchmark_worker_active) || app.get_webview_window("cell").is_some();
+                let visible = shown.update(&app, busy);
+                let back = was_hidden && !background::active();
                 if quiet::active() { continue; } // a benchmark is measuring: no frames, no disk-stat polling
                 #[cfg(feature = "ui-test-hook")]
                 {
@@ -1106,24 +1240,32 @@ fn spawn_emitter(app: AppHandle) {
                     }
                 }
                 let deep = ctx.engine.lock().view.depth >= 3;
-                let visible = app.get_webview_window("main").map(|w| w.is_visible().unwrap_or(true) && !w.is_minimized().unwrap_or(false)).unwrap_or(false);
                 if visible && (!deep || tick.is_multiple_of(2)) {
                     let frame = ctx.engine.lock().frame(&ctx.counters, &mut feed_since);
                     let _ = app.emit("frame", frame);
                 }
-                if last_slow.elapsed() >= Duration::from_millis(1000) {
+                if back || last_slow.elapsed() >= Duration::from_millis(1000) {
                     last_slow = Instant::now();
+                    // In the background the page gets every second's numbers together, every few seconds.
+                    let page_due = !background::active() || last_page.elapsed() >= background::SLOW;
+                    if page_due {
+                        last_page = Instant::now();
+                    }
                     let (tops, ticks, alerts, rates, alerts_on) = {
                         let mut e = ctx.engine.lock();
-                        (e.tops(), e.take_ticks(), e.take_alerts(), e.last_rates(), e.settings.alerts)
+                        (visible.then(|| e.tops()), if page_due { e.take_ticks() } else { Vec::new() }, e.take_alerts(), e.last_rates(), e.settings.alerts)
                     };
-                    if visible {
+                    if let Some(tops) = tops {
                         let _ = app.emit("tops", tops);
                     }
-                    let _ = app.emit("ticks", ticks);
+                    if !ticks.is_empty() {
+                        let _ = app.emit("ticks", ticks);
+                    }
                     let disks = ctx.capture.lock().as_ref().and_then(|c| c.disks());
                     if let Some(d) = disks {
-                        let _ = app.emit("disks", d.frames());
+                        if page_due || background::recording() {
+                            let _ = app.emit("disks", d.frames());
+                        }
                         let rows = d.take_closed();
                         if !rows.is_empty() {
                             let tx = ctx.engine.lock().history_tx();
@@ -1142,8 +1284,7 @@ fn spawn_emitter(app: AppHandle) {
                         let _ = app.emit("alert", a);
                     }
                     if let Some(tray) = app.tray_by_id("mapio-tray") {
-                        let _ = tray.set_icon(Some(meter_icon(rates.0, rates.1)));
-                        let _ = tray.set_tooltip(Some(format!("MapIO\nRead {}\nWrite {}", fmt_rate(rates.0), fmt_rate(rates.1))));
+                        tray_now.show(&tray, rates);
                     }
                 }
             }
@@ -1188,7 +1329,7 @@ async fn phison_info_read(disk: u32, opt_in: bool) -> Result<crate::probe::phiso
 
 #[tauri::command]
 async fn probe_drive(target: String, disk: Option<String>) -> Result<crate::bench::probe_record::ProbeSnapshot, String> {
-    tauri::async_runtime::spawn_blocking(move || match disk { Some(d) => crate::bench::probe_record::take_disk_arg(&d), None => crate::bench::probe_record::take_snapshot(&target) }).await.map_err(|e| format!("Probe task failed: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || crate::bench::probe_record::view_drive(&target, disk.as_deref())).await.map_err(|e| format!("Probe task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -1329,10 +1470,13 @@ pub fn run() {
             if !local_fixture::enabled() {
                 let h = app.handle().clone();
                 let sys_tx = h.state::<Ctx>().engine.lock().history_tx();
-                let sys_tick = std::sync::atomic::AtomicU64::new(0);
+                let alert_to = app.handle().clone();
+                // One history row every 10 s, whatever the pace of the frames.
+                let last_row = std::sync::atomic::AtomicU64::new(0);
                 sysmon::spawn(move |f| {
-                    let tick = sys_tick.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if tick.is_multiple_of(10) {
+                    let row_due = f.t.saturating_sub(last_row.load(std::sync::atomic::Ordering::Relaxed)) >= 9_500;
+                    if row_due {
+                        last_row.store(f.t, std::sync::atomic::Ordering::Relaxed);
                         let mut by_name: HashMap<String, history::SysProcSnap> = HashMap::new();
                         for p in &f.procs {
                             let e = by_name.entry(p.name.clone()).or_insert_with(|| history::SysProcSnap { name: p.name.clone(), ws: 0, priv_b: 0, vram: 0, gpu_util: 0.0 });
@@ -1376,6 +1520,8 @@ pub fn run() {
                         }));
                     }
                     let _ = h.emit("sys", f);
+                }, move |active| {
+                    let _ = alert_to.emit("sys-alerts", active);
                 });
             }
 
@@ -1408,6 +1554,9 @@ pub fn run() {
                 let _ = window.app_handle().emit("cell-window-closed", ());
             }
             if window.label() == "main" {
+                if matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(true)) {
+                    wake_page(window.app_handle());
+                }
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     let to_tray = window.app_handle().state::<Ctx>().engine.lock().settings.close_to_tray;
                     if to_tray {
@@ -1428,6 +1577,10 @@ pub fn run() {
             assistant_service::assistant_ack_external_quiescence,
             assistant_service::assistant_model_destination,
             assistant_service::assistant_download_model,
+            assistant_service::assistant_cancel_download,
+            assistant_service::assistant_download_runtime,
+            assistant_service::assistant_set_api_key,
+            assistant_service::assistant_has_api_key,
             assistant_service::assistant_save_settings,
             assistant_service::assistant_history_list,
             assistant_service::assistant_history_load,
@@ -1472,18 +1625,27 @@ pub fn run() {
             end_process,
             protected_processes,
             notify,
+            set_background_needs,
             sys_history,
             sys_proc_history,
             fs_list,
             fs_dir_sizes,
             bench_engine_status,
             bench_physical_cores,
+            bench_is_win11_plus,
             bench_raw_identity,
+            physical_disks,
+            drive_stack,
+            drive_prep::drive_prep_info,
+            drive_prep::drive_prep_clean,
+            drive_prep::drive_prep_format,
             bench_methods,
             bench_method_config,
             bench_trim_effect,
             bench_install_tool,
             bench_start,
+            crate::cell::cell_action,
+            crate::cell::cell_find,
             drive_profile_plan,
             drive_profile_start,
             archive_percentile_report,
@@ -1501,6 +1663,8 @@ pub fn run() {
             verify_and_bring_online,
             sector_change_state,
             change_sector_size,
+            erase_options,
+            secure_erase,
             history_compact,
             health,
             bench_delete,

@@ -416,10 +416,8 @@ pub fn check_run(entry: &Entry, cfg: &super::BenchConfig) -> Result<(), String> 
         Some("separate buffers")
     } else if cfg.seed.is_some() {
         Some("a fixed random-offset seed")
-    } else if cfg.write_through && tool != Tool::DiskSpd {
+    } else if cfg.write_through && tool != Tool::DiskSpd && cfg.tests.iter().any(|t| t.read_pct < 100) {
         Some("write-through (only DiskSpd has a matching switch)")
-    } else if cfg.headline_policy != super::HeadlinePolicy::Peak {
-        Some("the median headline policy (external passes currently select peak throughput)")
     } else {
         None
     };
@@ -829,9 +827,15 @@ mod tests {
             no_retest: true,
             ..cfg_with(Some("fio-windowsaio"), false)
         };
-        assert!(check_run(find("fio-windowsaio").unwrap(), &wt_fio)
+        let mut written = wt_fio.clone();
+        written.tests = vec![TestSpec { read_pct: 0, ..row(4) }];
+        assert!(check_run(find("fio-windowsaio").unwrap(), &written)
             .unwrap_err()
             .contains("write-through"));
+        // It says nothing about a run that only reads, as the short file-read check of the setup page.
+        let mut only_read = wt_fio;
+        only_read.tests = vec![TestSpec { read_pct: 100, ..row(4) }];
+        assert_eq!(check_run(find("fio-windowsaio").unwrap(), &only_read), Ok(()));
         let affinity = super::super::BenchConfig {
             affinity: super::super::Affinity::RoundRobin,
             no_retest: true,

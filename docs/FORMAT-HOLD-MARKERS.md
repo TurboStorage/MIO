@@ -70,7 +70,7 @@ Windows takes the disk offline (`OfflineGuard`) and has no exclusive namespace h
 instead of the `/proc` scan. `OfflineGuard::with_format_hold` runs `pre_send_check` right before the Format round. The purge hands
 that gate to `win::format_user_data`, whose body is `format_on`: the gate runs after the identify, check and info rounds and the
 second check round, and right before the first Format byte. A refusal there is `format_sent: false` with the message ending "No
-Format was sent.". `sector_change`, `profile_run` and `runner` all pass their gate through `purge_user_data_at`, so they reach it.
+Format was sent.". `secure_erase`, `sector_change`, `profile_run` and `runner` all pass their gate through `purge_user_data_at`, so they reach it.
 The check reads only (no command is sent to the drive):
 
 - `DiskBackend::find(serial, strict)` must return the held disk number. A serial now on another number refuses, and so does none;
@@ -81,9 +81,8 @@ The check reads only (no command is sent to the drive):
   ERROR_NOT_READY (21), the extent is unknown even on removable media. An empty card reader can block a run.
 
 A missing guard refuses the purge. Both Format and Sanitize repeat the check immediately before sending.
-The Windows drive-profile CLI requires explicit `--allow-sanitize` with `--purge-first` to permit
-whole-subsystem block erase on a Format refusal. Saved settings cannot supply that permission.
-Other Windows callers refuse when Format is unavailable.
+The caller names the erase: `format`, `format_crypto`, `sanitize_block` or `sanitize_crypto` (`--erase` with `--purge-first` in the drive-profile CLI).
+A refused erase is never replaced by another one, and the choice is never written to saved settings.
 
 The readback check runs inside the hold: the Windows `with_format_hold` calls the caller's `check` on the purge's `Ok` result before
 the hold is released, as the Linux hold does. A failed check is a sent failure (`format_sent: true`): the hold stays and the disk
@@ -127,7 +126,7 @@ A stale marker is cleared automatically only when all of these hold, checked und
 4. The Identify serial, LBA format and data size match the want, and NSZE times the block size equals the capacity the device
    reports.
 
-Sanitize and unknown holds are never cleared automatically.
+Sanitize and unknown holds are never cleared automatically: a Sanitize waits for the user's Verify (below).
 
 The clear removes exactly the file it checked (`FileMarkers::remove_at`), not every spelling of the serial. The order is fixed:
 
@@ -144,8 +143,8 @@ the marker is still to be removed by hand.
 
 ## Manual step (markers that cannot clear automatically)
 
-When a marker has no want, or is a Sanitize or unknown hold, the lock refuses, and the message says a Format may have been sent
-and nothing could prove its state. The drive must be checked by hand before the marker is removed:
+An unknown hold (a marker that cannot be read) is not cleared by Verify either. The drive must be checked by hand before the
+marker is removed:
 
 1. Confirm no MapIO process is running and the writer pid is gone.
 2. Read the drive's Identify and the signature scan of the first and last MiB and of each partition, and compare them with the
@@ -172,22 +171,32 @@ partition re-read, the capacity, the Identify data, the audit of mounts and hold
 a request: it may fail, and the readback does not depend on it. A failed rescan is caught by the NSZE and size check, which
 compares NSZE times the block size with the capacity the device reports. A readback that fails after a send keeps the hold.
 
-## Sanitize on Linux: refused, design note only
+## Sanitize on Linux
 
-Sanitize is refused on Linux (`SANITIZE_REFUSAL`, `bench/format_hold.rs`). The run stops and nothing is sent.
-This is a known parity gap, and it is not built.
+A Sanitize runs under the same hold as a Format, with the same checks right before the send and the same readback after it.
 
-Why it is not built in this round:
+- **Scope.** A Sanitize acts on the whole controller. The gate allows a drive with one namespace only (NN == 1), a controller that is
+  not shared (CMIC) and a local PCIe drive; the run holds that one namespace with `O_EXCL`.
+- **The send.** NVMe Sanitize (84h, SANACT 2 or 4, nothing else set) through `NVME_IOCTL_ADMIN_CMD`. The call returns once the drive
+  has started; the Sanitize Status log (81h) decides the end, through the judge both systems share (`purge/sanitize.rs`).
+- **A blank drive.** When the last Sanitize was the same one and nothing was written since, a fast erase could leave the log
+  unchanged. One 4 KiB block is written at 1 MiB first, as an NVMe Write and Flush on the held descriptor.
+- **The marker** holds the action and the log reading from before the command, so a later check can tell this Sanitize from an older one.
+- **Not proven** (stuck, failed, unknown): the marker and the hold stay, raw writes are refused, and the drive is asked nothing more.
+- **Page cache.** Before the readback's signature check the kernel's cached pages of the disk are dropped (`BLKFLSBUF`): the erase went
+  past them, and they still hold the old partition table.
 
-1. **Scope.** A Sanitize acts on the whole controller, not one namespace. An exclusive hold on one namespace covers the controller
-   only when it is the only namespace (NN == 1). The design gates on NN == 1 and holds the namespace `O_EXCL` for the whole command.
-2. **Readback is not verified.** The Sanitize Status log (81h) layout must be decoded from the NVMe Base Specification, not from
-   memory. That check has not been done. The decode is the first step, with fixtures.
-3. **Marker policy.** A Sanitize marker is never cleared automatically, so every Sanitize run would leave a marker that needs the
-   manual step above. The operator procedure for that must be written before the path is enabled.
-4. **Firmware continues.** A Sanitize continues in the drive after the host stops. A host crash during the poll does not stop it,
-   so the marker must be written before the send and kept until the Sanitize Status log reports completion.
-5. **Test target.** Use synthetic fixtures for automated tests. Hardware tests require a dedicated disposable device and explicit operator consent.
+## The user's Verify (Linux)
 
-Proposed next steps: decode 81h from the NVMe Base Specification (Flash Library copy, cited by edition), write the fixture tests
-for the decode, then add the send path with the NN == 1 gate and the poll, and the readback in the same order as the Format path.
+The Verify button in the Drives view, or `mapio-bench format-check --serial <serial>`, checks a disk with a Format or Sanitize marker:
+
+1. The hold this process kept is used, or a new one is taken when the run that wrote the marker is proven gone.
+2. After a Sanitize the log decides: running or failed keeps the marker. A log that does not show MapIO's own Sanitize passes, and
+   the result says NOT PROVEN. A Format leaves nothing on the drive that shows it ran, so its result always says NOT PROVEN (on
+   Windows too).
+3. The pre-send checks, the namespace id, the Identify serial and the size must fit, and a Format that recorded what it asked for must
+   show it.
+4. The decision is logged in `recovery.log`, the marker is removed, and the disk is free. The next benchmark on it first waits until
+   the drive is quiet.
+
+An unreadable marker still needs the manual step.

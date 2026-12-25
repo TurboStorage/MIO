@@ -313,7 +313,7 @@ export const BENCH_HELP = {
   },
   warmSource: {
     title: "Warm write source",
-    text: "Touches every 64-byte line of a write source before sending it. Applies to random and unique patterns with more than one request in flight and no compress share. Default: on for Linux, off for Windows.",
+    text: "Touches every 64-byte line of a write source before sending it. Applies to random and unique patterns with more than one request in flight and no compress share. Default: on for Linux. On Windows, on only when every request size in the row is 1 MiB or larger; each stream of a stream row decides for itself.",
     sources: ["repo: src-tauri/src/bench/worker.rs warms_source"],
   },
   freshData: {

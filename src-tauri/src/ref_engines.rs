@@ -277,6 +277,10 @@ fn untranslated_shape_knobs(spec: &TestSpec) -> Vec<&'static str> {
         on(spec.range_mb.is_some_and(|v| v > 0), "range_mb"),
         on(spec.align.is_some_and(|v| v > 0), "align"),
         on(spec.fsync_every.is_some_and(|v| v > 0), "fsync_every"),
+        on(spec.flush_bytes.is_some(), "flush_bytes"),
+        on(spec.flush_ms.is_some(), "flush_ms"),
+        on(spec.shared_qd.is_some(), "shared_qd"),
+        on(spec.cipher.is_some(), "cipher"),
         on(spec.mmap_read, "mmap_read"),
         on(spec.gpu_direct, "gpu_direct"),
         on(spec.replay_trace.as_deref().is_some_and(|v| !v.trim().is_empty()), "replay_trace"),
@@ -294,7 +298,7 @@ pub fn translate(tool: Tool, spec: &TestSpec, c: &Ctx) -> Result<Translation, St
     let threads = spec.threads.max(1);
     match tool {
         Tool::Fio => {
-            t.args.extend([s("--name=mapio"), format!("--filename={}", c.target), format!("--size={}M", c.size_mb)]);
+            t.args.extend([s("--name=mapio"), format!("--filename={}", crate::bench::fio_filename(std::path::Path::new(&c.target))), format!("--size={}M", c.size_mb)]);
             let (rw, mix) = if spec.trim_pct == Some(100) { (if spec.seq { "trim".to_string() } else { "randtrim".to_string() }, None) } else { fio_rw(spec) };
             t.add("seq/read_pct", "exact", &[format!("--rw={rw}")]);
             if let Some(m) = mix { t.add("read_pct", "exact", &[format!("--rwmixread={m}")]); }
@@ -309,6 +313,9 @@ pub fn translate(tool: Tool, spec: &TestSpec, c: &Ctx) -> Result<Translation, St
             t.add("qd", "exact", &[format!("--iodepth={}", spec.qd)]);
             t.add("threads", "exact", &[format!("--numjobs={threads}"), s("--group_reporting")]);
             t.add("backend", if c.ioengine.is_empty() { "approximate" } else { "exact" }, &[format!("--ioengine={}", if c.ioengine.is_empty() { "psync" } else { &c.ioengine })]);
+            if c.ioengine.eq_ignore_ascii_case("windowsaio") {
+                t.args.push(s("--thread"));
+            }
             t.add("unbuffered", "exact", &[format!("--direct={}", c.unbuffered as u8)]);
             if c.write_through { t.add("write_through", "exact", &[s("--sync=1")]); }
             t.add("runtime", "exact", &[format!("--runtime={}", c.secs), s("--time_based"), format!("--ramp_time={}", c.ramp_s)]);
@@ -378,8 +385,9 @@ pub fn translate(tool: Tool, spec: &TestSpec, c: &Ctx) -> Result<Translation, St
             t.add("qd", "exact", &[format!("--iodepth={}", spec.qd)]);
             if !spec.seq { t.add("seq", "exact", &[s("--rand")]); }
             if c.unbuffered { t.add("unbuffered", "exact", &[s("--direct")]); }
-            t.add("runtime", "exact", &[format!("-s{}M", c.size_mb), format!("--timelimit={}", c.secs)]);
-            t.add("percentiles", "exact", &[s("--lat"), s("--latpercent")]);
+            if c.ioengine == "io_uring" { t.add("backend", "exact", &[s("--iouring")]); }
+            t.add("runtime", "exact", &[format!("-s{}M", c.size_mb), s("--infloop"), format!("--timelimit={}", c.secs)]);
+            t.add("percentiles", "exact", &[s("--lat"), s("--latpercent"), s("--latpercent9s=3")]);
             for (k, on) in [("size_mix", spec.size_mix.as_ref().is_some_and(|m| !m.is_empty())), ("trim_pct", spec.trim_pct.unwrap_or(0) > 0), ("dist", spec.dist.as_deref().is_some_and(|d| !d.trim().is_empty() && d.trim() != "uniform")), ("compress_pct", spec.compress_pct.unwrap_or(0) > 0), ("dedupe_pct", spec.dedupe_pct.unwrap_or(0) > 0), ("verify", c.verify != "off"), ("affinity_list", !c.affinity_list.is_empty()), ("write_through", c.write_through), ("ramp", c.ramp_s > 0)] {
                 if on { t.unsupported(k, "not translated for elbencho"); }
             }
@@ -485,6 +493,57 @@ pub fn parse_diskspd_xml(xml: &str) -> Result<RefResult, String> {
     }
     let at = |q: f64| pcts.iter().find(|(p, _)| (*p - q).abs() < 1e-6).map(|(_, t)| *t);
     Ok(RefResult { mbps: bytes / secs / 1e6, iops: ios / secs, lat_avg_us: lat * 1000.0, p50_us: at(50.0), p99_us: at(99.0), p999_us: at(99.9), p9999_us: at(99.99), ops: ios as u64 })
+}
+
+fn json_num(v: &serde_json::Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok())).filter(|x| x.is_finite())
+}
+
+/// Reads `elbencho --jsonfile` NDJSON output (validated against elbencho 3.4-3): numeric fields are encoded as strings
+/// in `last_done`. When `want_read` is given, picks the matching `READ`/`WRITE` phase; otherwise uses the last phase.
+pub fn parse_elbencho_json(text: &str, want_read: Option<bool>) -> Result<RefResult, String> {
+    let mut phases: Vec<serde_json::Value> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') { continue; }
+        let v: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| format!("elbencho JSON: {e}"))?;
+        if v.get("phase_type").is_some() && v.get("last_done").is_some() {
+            phases.push(v);
+        }
+    }
+    if phases.is_empty() {
+        return Err("No phase records found in elbencho JSON output.".into());
+    }
+    let chosen = match want_read {
+        Some(true) => phases.iter().rev().find(|p| p["phase_type"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("READ"))),
+        Some(false) => phases.iter().rev().find(|p| p["phase_type"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("WRITE"))),
+        None => None,
+    }
+    .unwrap_or_else(|| phases.last().unwrap());
+    let ld = &chosen["last_done"];
+    let iops = json_num(&ld["iops"]).filter(|x| *x > 0.0).ok_or("elbencho completed no I/O.")?;
+    let bytes_per_s = json_num(&ld["bytes/s"]).unwrap_or(0.0);
+    let bytes = json_num(&ld["bytes"]).unwrap_or(0.0);
+    let bs = json_num(&chosen["config"]["block_size"]).unwrap_or(0.0);
+    let ops = if bs > 0.0 && bytes > 0.0 { (bytes / bs).round() as u64 } else { 0 };
+    let lat = &ld["latency"]["IO"];
+    let lat_avg_us = json_num(&lat["avg_us"]).unwrap_or(0.0);
+    let pct_map = lat["percentiles_us"].as_object();
+    let pct = |want: f64| -> Option<f64> {
+        pct_map?.iter()
+            .find(|(k, _)| k.parse::<f64>().is_ok_and(|p| (p - want).abs() < 1e-6))
+            .and_then(|(_, v)| json_num(v))
+    };
+    Ok(RefResult {
+        mbps: bytes_per_s / 1e6,
+        iops,
+        lat_avg_us,
+        p50_us: pct(50.0),
+        p99_us: pct(99.0),
+        p999_us: pct(99.9),
+        p9999_us: pct(99.99),
+        ops,
+    })
 }
 
 #[cfg(test)]
@@ -636,13 +695,45 @@ mod tests {
         assert!(parse_diskspd_xml("<Results/>").is_err());
     }
 
+    #[test]
+    fn elbencho_json_is_read_in_micro_units() {
+        let ndjson = concat!(
+            r#"{"phase_type":"WRITE","config":{"block_size":"4096","version":"3.4-3"},"last_done":{"elapsed_time_ms":"284","iops":"57544","bytes/s":"235702920","bytes":"67108864","latency":{"IO":{"min_us":"11","avg_us":"544","max_us":"110741","percentiles_us":{"1":"168","50":"214","75":"224","99":"452"}}}}}"#,
+            "\n\n",
+            r#"{"phase_type":"READ","config":{"block_size":"4096","version":"3.4-3"},"last_done":{"elapsed_time_ms":"32","iops":"507779","bytes/s":"2079863137","bytes":"67108864","latency":{"IO":{"min_us":"20","avg_us":"60","max_us":"214","percentiles_us":{"1":"42","50":"52","75":"72","99":"134"}}}}}"#
+        );
+        let r = parse_elbencho_json(ndjson, Some(true)).unwrap();
+        assert_eq!(r.iops, 507779.0);
+        assert!((r.mbps - 2079.863137).abs() < 1e-6);
+        assert_eq!(r.lat_avg_us, 60.0);
+        assert_eq!((r.p50_us, r.p99_us, r.p999_us, r.p9999_us), (Some(52.0), Some(134.0), None, None));
+        assert_eq!(r.ops, 16384);
+        let w = parse_elbencho_json(ndjson, Some(false)).unwrap();
+        assert_eq!(w.iops, 57544.0);
+        assert_eq!(w.p99_us, Some(452.0));
+        assert!(parse_elbencho_json("not json", None).is_err());
+    }
+
     /// Manual: runs the real fio on a RAM-backed file and reads its JSON. `MAPIO_FIO=/usr/bin/fio MAPIO_DIR=/dev/shm`.
     #[test]
     #[ignore = "runs the fio binary named in MAPIO_FIO for 2 s on a file in MAPIO_DIR: needs fio installed on the host"]
     fn live_fio_round_trip() {
         let (fio, dir) = (std::env::var("MAPIO_FIO").unwrap(), std::env::var("MAPIO_DIR").unwrap_or_else(|_| "/dev/shm".into()));
-        let target = format!("{dir}/mapio-ref-{}.tmp", std::process::id());
-        let c = Ctx { target: target.clone(), size_mb: 64, secs: 2, ramp_s: 0, unbuffered: false, write_through: false, seed: 7, affinity_list: vec![], ioengine: "psync".into(), verify: "off".into(), verify_algo: "crc32c".into() };
+        let target = std::path::Path::new(&dir)
+            .join(format!("mapio-ref-{}.tmp", std::process::id()))
+            .to_string_lossy()
+            .into_owned();
+        // Pre-create the 64 MiB read file so read-only fio does not fail with ENOENT.
+        let file = std::fs::File::create(&target).unwrap();
+        file.set_len(64 * 1024 * 1024).unwrap();
+        drop(file);
+        // fio parses ':' as a multi-file separator on Windows unless escaped as '\:'.
+        let fio_target = if cfg!(windows) {
+            target.replace('\\', "/").replace(':', "\\:")
+        } else {
+            target.clone()
+        };
+        let c = Ctx { target: fio_target, size_mb: 64, secs: 2, ramp_s: 0, unbuffered: false, write_through: false, seed: 7, affinity_list: vec![], ioengine: if cfg!(windows) { "windowsaio".into() } else { "psync".into() }, verify: "off".into(), verify_algo: "crc32c".into() };
         let t = translate(Tool::Fio, &TestSpec { bs: 4096, qd: 1, threads: 1, seq: false, read_pct: 100, ..Default::default() }, &c).unwrap();
         let out = std::process::Command::new(fio).args(&t.args).output().unwrap();
         let _ = std::fs::remove_file(&target);

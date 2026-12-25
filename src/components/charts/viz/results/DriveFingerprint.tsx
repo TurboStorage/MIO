@@ -1,6 +1,7 @@
 // Drive fingerprint: one compact radial glyph per run/drive, on fixed scales so a grid compares at a glance.
 // Spokes: p50 .. p99.9999 (log latency, clockwise) and IOPS (log). A gap is a dashed spoke, never a zero.
 import type { BenchResult } from "../../../../types";
+import { csvCell } from "../../../../export/chartRows";
 import { fingerprint, glyphPath } from "./fingerprintData";
 import { VizFrame, isDarkTheme, tableStyle, cellStyle, headStyle } from "./vizCommon";
 import { fmtNum, fmtUs, nLabel } from "./vizMath";
@@ -52,7 +53,20 @@ function Glyph({ rows, idx, title, dark }: { rows: BenchResult; idx: number; tit
           <br />
           <span style={{ color: "var(--muted)" }}>{`${f.complete}/${f.total} measures  #${idx + 1}`}</span>
         </figcaption>
-        <ChartExport />
+        <ChartExport
+          title={`Fingerprint · ${title}`}
+          rows={() => ({
+            headers: ["Run", "Rank", "Measure", "Value", "Unit", "Normalized radius (0..1)"],
+            rows: f.spokes.map((s) => [
+              rows.name,
+              idx + 1,
+              s.label,
+              csvCell(s.raw),
+              s.label === "IOPS" ? "IOPS" : "µs",
+              csvCell(s.r),
+            ]),
+          })}
+        />
       </div>
     </figure>
   );
@@ -104,6 +118,21 @@ export function DriveFingerprint({ rows, title = "Drive fingerprint", dark }: { 
       caveat="fixed scales, outward = better on every spoke: latency log10 us over 1 us to 10 s (inverted); IOPS log10 over 100 to 10 million"
       summary={summary}
       table={table}
+      rows={() => ({
+        headers: ["Run", "Measures complete", "Measures total", "IOPS", "p50 (µs)", "p99 (µs)", "p99.9999 (µs)"],
+        rows: list.map((r) => {
+          const gf = fingerprint(r);
+          return [
+            r.name,
+            gf.complete,
+            gf.total,
+            csvCell((r as unknown as { iops?: number }).iops),
+            csvCell(gf.spokes[0]?.raw),
+            csvCell(gf.spokes[2]?.raw),
+            csvCell(gf.spokes[6]?.raw),
+          ];
+        }),
+      })}
     >
       <div style={{ display: "grid", gridTemplateColumns: `repeat(auto-fill, minmax(${S + 12}px, 1fr))`, gap: "var(--sp-2)" }}>
         {list.map((r, i) => (

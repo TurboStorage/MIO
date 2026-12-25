@@ -6,6 +6,7 @@ import { appendLinuxMemorySample, linuxMemorySeries, type LinuxMemorySample } fr
 import { LineChart, cssVar } from "./AxisChart";
 import EndDialog, { type Victim } from "./EndProcess";
 import { ChartExport } from "./ChartExport";
+import { lineSeriesRows } from "../export/chartRows";
 
 const size = (value: number | null) => value == null ? "Unavailable" : fmtBytes(value);
 const rate = (value: number | null, unit: string) => value == null ? "Unavailable" : `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value)} ${unit}`;
@@ -49,13 +50,30 @@ export default function LinuxMemoryView() {
       <div className="stats linux-memory-stats">{values.map(([label, value]) => <span className="stat" key={label}><b>{size(value)}</b> {label}</span>)}</div>
       <h3>Memory history · last 2 minutes · 2 s samples</h3>
       <div className="dk-grid">
-        <section className="dk-box"><div className="cb-head"><div className="dk-sub">Available and file cache</div><ChartExport /></div>
+        <section className="dk-box"><div className="cb-head"><div className="dk-sub">Available and file cache</div><ChartExport
+          title="Linux available and file cache"
+          rows={() => lineSeriesRows({
+            stepS: 2,
+            unitLabel: "B",
+            series: [
+              { label: "available", values: linuxMemorySeries(history, "available") },
+              { label: "file cache", values: linuxMemorySeries(history, "cached") },
+            ],
+          })}
+        /></div>
           <LineChart title="Available and file cache" height={145} stepS={2} yfmt={fmtBytes} series={[
             { values: linuxMemorySeries(history, "available"), color: cssVar("--accent", "#22d3ee"), label: "available", noFill: true },
             { values: linuxMemorySeries(history, "cached"), color: cssVar("--read", "#60a5fa"), label: "file cache", noFill: true },
           ]} />
         </section>
-        <section className="dk-box"><div className="cb-head"><div className="dk-sub">Swap used</div><ChartExport /></div>
+        <section className="dk-box"><div className="cb-head"><div className="dk-sub">Swap used</div><ChartExport
+          title="Linux swap used"
+          rows={() => lineSeriesRows({
+            stepS: 2,
+            unitLabel: "B",
+            series: [{ label: "swap used", values: linuxMemorySeries(history, "swapUsed") }],
+          })}
+        /></div>
           <LineChart title="Swap used" height={145} stepS={2} yfmt={fmtBytes} series={[
             { values: linuxMemorySeries(history, "swapUsed"), color: cssVar("--write", "#f59e0b"), label: "swap used", noFill: true },
           ]} />
@@ -70,13 +88,30 @@ export default function LinuxMemoryView() {
         <span className="stat"><b>{rate(vmstat.major_faults_per_second, "/s")}</b> Major faults</span>
       </div>
       <div className="dk-grid">
-        <section className="dk-box"><div className="cb-head"><div className="dk-sub">Paging throughput</div><ChartExport /></div>
+        <section className="dk-box"><div className="cb-head"><div className="dk-sub">Paging throughput</div><ChartExport
+          title="Linux paging throughput"
+          rows={() => lineSeriesRows({
+            stepS: 2,
+            unitLabel: "KiB/s",
+            series: [
+              { label: "page-in", values: linuxMemorySeries(history, "pageInKiBPerSecond") },
+              { label: "page-out", values: linuxMemorySeries(history, "pageOutKiBPerSecond") },
+            ],
+          })}
+        /></div>
           <LineChart title="Paging throughput" height={145} stepS={2} yfmt={(v) => `${v.toFixed(0)} KiB/s`} series={[
             { values: linuxMemorySeries(history, "pageInKiBPerSecond"), color: cssVar("--read", "#60a5fa"), label: "page-in", noFill: true },
             { values: linuxMemorySeries(history, "pageOutKiBPerSecond"), color: cssVar("--write", "#f59e0b"), label: "page-out", noFill: true },
           ]} />
         </section>
-        <section className="dk-box"><div className="cb-head"><div className="dk-sub">Page faults</div><ChartExport /></div>
+        <section className="dk-box"><div className="cb-head"><div className="dk-sub">Page faults</div><ChartExport
+          title="Linux page faults"
+          rows={() => lineSeriesRows({
+            stepS: 2,
+            unitLabel: "/s",
+            series: [{ label: "faults", values: linuxMemorySeries(history, "faultsPerSecond") }],
+          })}
+        /></div>
           <LineChart title="Page faults" height={145} stepS={2} yfmt={(v) => `${v.toFixed(0)} /s`} series={[
             { values: linuxMemorySeries(history, "faultsPerSecond"), color: cssVar("--accent", "#22d3ee"), label: "faults", noFill: true },
           ]} />

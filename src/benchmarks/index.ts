@@ -1,5 +1,6 @@
 // Registry of built-in benchmarks. Each benchmark is its own module under <lane>/<id>.ts and exports `benchmark`.
 // To add one: create the file, import it here, add it to the lane's list. Order here is the order in the picker.
+import { consumerWorkloads } from "./consumer/workloads";
 import { LANES, type Benchmark, type Lane } from "./kit";
 
 import { benchmark as cdmReadWrite } from "./consumer/cdm-read-write";
@@ -46,7 +47,7 @@ export { LANES };
 export type { Benchmark, Lane };
 
 export const BENCHMARKS: Benchmark[] = [
-  cdmReadWrite, cdmMix, quickCheck, llmLoadCold,
+  cdmReadWrite, cdmMix, quickCheck, llmLoadCold, ...consumerWorkloads,
   tailLatency, steadyStateRandomWrite, ...PTS_BENCHMARKS, swordfishMixed, vectorDbDiskann, mlperfCheckpoint8b, tomCheckpointPilot, tomCheckpoint8b, tomCheckpoint70b, mlperfKvCache, mlperfTrainingReads,
   writeToReadRecovery, idleRecovery, databasePatterns, aiCheckpointSmall, loaderComparison, kvCacheSpill, moeStreaming, iometer4k, iometer128k, fioRandrw, jesd219Enterprise, poissonOfferedLoad, ssdiqZipfWrite, sqliteWalDurability, localityResponseFingerprint, fullnessSweep, qd1DuringFill, freshVsUsed, driveMapStandard, driveMapFine,
   empty,

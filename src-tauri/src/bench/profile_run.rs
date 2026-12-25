@@ -274,7 +274,7 @@ struct RawSetup {
 #[cfg(not(windows))]
 fn raw_setup(raw: &profile::RawTargetCfg, ident: &DriveIdent, pass: u64, flush_timeout_s: Option<u64>) -> Result<RawSetup, String> {
     let dev = raw.device.as_deref().ok_or("Refused: a Linux raw run names its namespace with --raw-device /dev/nvme<C>n<N>.")?;
-    let index = ident.disk_number.ok_or("Refused: the namespace has no disk index in the disk list.")?;
+    let index = ident.disk_number.ok_or("Refused: the namespace has no controller number.")?;
     let name = ident.disk.clone();
     let info = sys::physical_info_namespace(&name, index)?;
     let controller = ident.controller.clone().ok_or("Refused: the namespace has no NVMe controller to read its Identify serial from.")?;
@@ -292,9 +292,10 @@ fn raw_setup(raw: &profile::RawTargetCfg, ident: &DriveIdent, pass: u64, flush_t
     let lock = sys::lock_and_dismount_namespace(&name, &info.serial, raw.purge_first)?;
     let mut purge = None;
     if raw.purge_first {
-        let plan = crate::purge::plan_purge(index, Some(&info.serial), None).map_err(|e| format!("The purge before the run could not be planned: {}", e.msg))?;
+        let plan = crate::purge::plan_purge(index, Some(&info.serial), None, raw.erase).map_err(|e| format!("The secure erase before the run could not be planned: {}", e.msg))?;
         let bound = lock.bound_namespace();
-        let initial = if plan.method == crate::purge::Method::Sanitize { super::offline::HoldReason::SanitizeUnverified } else { super::offline::HoldReason::FormatUnverified };
+        let initial = if plan.method.is_sanitize() { super::offline::HoldReason::SanitizeUnverified } else { super::offline::HoldReason::FormatUnverified };
+        lock.plan_sanitize(plan.armed);
         let run = |gate: &crate::bench::format_hold::SendGate<'_>| crate::purge::purge_user_data_at(index, Some(&info.serial), None, true, bound.as_deref(), &plan, gate);
         let rec = lock
             .with_format_hold(
@@ -304,7 +305,7 @@ fn raw_setup(raw: &profile::RawTargetCfg, ident: &DriveIdent, pass: u64, flush_t
                 |e| e.format_sent,
                 |r| r.sector_bytes_after > 0,
                 |msg| crate::purge::PurgeError { msg, format_sent: false, sanitize: false },
-                |msg| crate::purge::PurgeError { msg, format_sent: true, sanitize: false },
+                |msg| crate::purge::PurgeError { msg, format_sent: true, sanitize: plan.method.is_sanitize() },
                 |rec| {
                     // Inside the hold: a mismatch here keeps the hold and refuses raw writes, the same as a readback failure.
                     if rec.sector_bytes_after > 0 {
@@ -316,7 +317,7 @@ fn raw_setup(raw: &profile::RawTargetCfg, ident: &DriveIdent, pass: u64, flush_t
                 },
             )
             .map_err(|e| {
-                format!("The purge before the run did not complete; no data was written by the run. {} {}", if e.format_sent { "A Format may have reached the drive; the namespace is not opened." } else { "No Format was sent." }, e.msg)
+                format!("The secure erase before the run did not complete; the run wrote nothing. {} {}", if e.format_sent { "The erase command may have reached the drive; the namespace is not opened." } else { "No erase command was sent." }, e.msg)
             })?;
         purge = Some(rec);
     }
@@ -324,7 +325,7 @@ fn raw_setup(raw: &profile::RawTargetCfg, ident: &DriveIdent, pass: u64, flush_t
     sys::set_flush_limit(&port, flush_timeout_s);
     let mut notes = vec![format!("raw whole-disk run on {dev} ({}, serial {}); no partition mounted; opened exclusively", info.model, info.serial)];
     if let Some(rec) = &purge {
-        notes.push(format!("purged before the fills: {} in {:.1} s", rec.method, rec.seconds));
+        notes.push(format!("erased before the fills: {} in {:.1} s{}", rec.method, rec.seconds, rec.experimental.as_ref().map(|e| format!(". {e}")).unwrap_or_default()));
     }
     Ok(RawSetup { port, lock: Some(lock), purge, notes })
 }
@@ -334,9 +335,10 @@ fn raw_setup(raw: &profile::RawTargetCfg, ident: &DriveIdent, pass: u64, flush_t
 #[cfg(windows)]
 fn raw_setup(raw: &profile::RawTargetCfg, ident: &DriveIdent, pass: u64, flush_timeout_s: Option<u64>) -> Result<RawSetup, String> {
     let n = raw.disk_number;
+    super::profile_guard::raw_serial_named(raw)?;
     let info = sys::physical_info(n)?;
     let snap = super::probe_record::take_disk_snapshot(n);
-    let wser = super::probe_record::resolve_chosen_serial(&snap, &info.serial, &super::runner::chosen_or_live_serial(&raw.serial, &info.serial))?;
+    let wser = super::probe_record::resolve_chosen_serial(&snap, &info.serial, &raw.serial)?;
     super::runner::check_raw_gate(&info, true, &wser, raw.confirm_token.as_deref())?;
     if info.size < pass {
         return Err(format!("Refused: PhysicalDrive{n} is {} bytes, smaller than the planned pass of {pass} bytes.", info.size));
@@ -346,23 +348,24 @@ fn raw_setup(raw: &profile::RawTargetCfg, ident: &DriveIdent, pass: u64, flush_t
     let mut purge = None;
     if raw.purge_first {
         let not_owned = lock.guard_not_owned();
-        let plan = crate::purge::plan_windows_purge(n, Some(&ident.serial), None, raw.allow_sanitize).map_err(|e| format!("The purge before the run could not be planned: {}", e.msg))?;
+        let plan = crate::purge::plan_purge(n, Some(&ident.serial), None, raw.erase).map_err(|e| format!("The secure erase before the run could not be planned: {}", e.msg))?;
         let run = |gate: &crate::bench::format_hold::SendGate<'_>| crate::purge::purge_user_data_at(n, Some(&ident.serial), None, true, None, &plan, gate);
-        let initial = if plan.method == crate::purge::Method::Sanitize { super::offline::HoldReason::SanitizeUnverified } else { super::offline::HoldReason::FormatUnverified };
+        let initial = if plan.method.is_sanitize() { super::offline::HoldReason::SanitizeUnverified } else { super::offline::HoldReason::FormatUnverified };
+        lock.plan_sanitize(plan.armed);
         let res = match super::runner::purge_blocked_by_users_offline(not_owned) {
             Some(msg) => Err(crate::purge::PurgeError::from(msg)),
-            None => lock.with_format_hold(initial, plan.want.clone(), run, |e| e.format_sent, |r| r.sector_bytes_after > 0, |msg| crate::purge::PurgeError { msg, format_sent: false, sanitize: false }, |msg| crate::purge::PurgeError { msg, format_sent: true, sanitize: plan.method == crate::purge::Method::Sanitize }, |rec| plan.check_record(rec)),
+            None => lock.with_format_hold(initial, plan.want.clone(), run, |e| e.format_sent, |r| r.sector_bytes_after > 0, |msg| crate::purge::PurgeError { msg, format_sent: false, sanitize: false }, |msg| crate::purge::PurgeError { msg, format_sent: true, sanitize: plan.method.is_sanitize() }, |rec| plan.check_record(rec)),
         };
         match res {
             Ok(rec) => {
                 if rec.sector_bytes_after > 0 {
                     return Err("The purge changed the LBA format, which a drive profile never asks for; the disk is kept offline.".into());
                 }
-                notes.push(format!("purged before the fills: {} in {:.1} s", rec.method, rec.seconds));
+                notes.push(format!("erased before the fills: {} in {:.1} s{}", rec.method, rec.seconds, rec.experimental.as_ref().map(|e| format!(". {e}")).unwrap_or_default()));
                 purge = Some(rec);
             }
             Err(e) => {
-                return Err(format!("The purge before the run did not complete; no data was written by the run. {} {}", if e.format_sent { "A Format may have reached the drive; the disk is kept offline." } else { "No Format was sent." }, e.msg));
+                return Err(format!("The secure erase before the run did not complete; the run wrote nothing. {} {}", if e.format_sent { "The erase command may have reached the drive; the disk is kept offline." } else { "No erase command was sent." }, e.msg));
             }
         }
         let after = sys::physical_info(n)?;
@@ -380,7 +383,7 @@ pub fn token_extra(plan: &Plan) -> String {
     if !plan.raw {
         return String::new();
     }
-    let suffix = if plan.allow_sanitize { "|allow_sanitize=1" } else { "" };
+    let suffix = if plan.purge_first && plan.erase.sanitize().is_some() { format!("|erase={}", plan.erase.id()) } else { String::new() };
     format!("raw|purge={}{suffix}", plan.purge_first as u8)
 }
 
@@ -410,7 +413,7 @@ fn plan_raw_with(drive: &dyn DriveAccess, cfg: &ProfileConfig, raw: &profile::Ra
         return Err(gate(format!("Refused: raw mode targets {named}; the target given (\"{t}\") is not that disk.")));
     }
     let ident = drive.identify_raw(raw).map_err(gate)?;
-    guard::check_identity(&ident).map_err(gate)?;
+    guard::check_identity(&ident, true).map_err(gate)?;
     match &raw.device {
         // Linux: the namespace path is the identity; the disk-list index it answered as is not the controller number.
         Some(dev) => {
@@ -432,16 +435,14 @@ fn plan_raw_with(drive: &dyn DriveAccess, cfg: &ProfileConfig, raw: &profile::Ra
     plan.wear = Some(ledger.check(plan.planned_bytes, log.data_units_written, &endurance, &also).map_err(gate)?);
     plan.raw = true;
     plan.purge_first = raw.purge_first;
-    plan.allow_sanitize = raw.purge_first && raw.allow_sanitize && raw.device.is_none();
+    plan.erase = raw.erase;
     plan.settle_after_purge_s = if raw.purge_first { cfg.settle_after_purge_s } else { 0 };
     plan.wear_note = format!(
         "WHOLE DISK: every byte of {} ({}, serial {}) is overwritten and its partition table and data are destroyed{}. {}",
         ident.disk,
         ident.model,
         ident.serial,
-        if plan.allow_sanitize {
-            "; if NVMe Format is refused, Sanitize may erase the entire NVM subsystem"
-        } else if raw.purge_first { "; an NVMe Format erases it first so the run starts from a purged drive" } else { "" },
+        if raw.purge_first { format!("; {} runs first, so the run starts from an erased drive", raw.erase.label()) } else { String::new() },
         plan.wear_note
     );
     plan.token = Some(guard::plan_token_with(&ident, plan.fills, plan.byte_budget, plan.planned_bytes, &token_extra(&plan)));
@@ -461,12 +462,12 @@ pub fn plan_with(drive: &dyn DriveAccess, cfg: &ProfileConfig, target: &str, sta
     guard::check_target_syntax(target, cfg!(windows)).map_err(gate)?;
     super::check_not_in_run_folder(Path::new(target)).map_err(gate)?;
     let ident = drive.identify(target).map_err(gate)?;
-    guard::check_identity(&ident).map_err(gate)?;
+    guard::check_identity(&ident, false).map_err(gate)?;
     // The health log must be readable now: temperature, Critical Warning and Media Errors are the run's stop rules.
     let log = health_gate(drive, &ident)?;
     drive.trim_ready(&ident).map_err(gate)?;
     let endurance = drive.read_endurance(&ident).map_err(|e| gate(format!("Refused: the wear cap cannot be set: {e}.")))?;
-    let free = sys::free_bytes(&ident.target).ok_or_else(|| gate(format!("cannot read the free space of {}", ident.target)))?;
+    let free = drive.available(&ident.target).ok_or_else(|| gate(format!("cannot read the free space of {}", ident.target)))?;
     let mut plan = profile::plan(cfg, &ident.target, free, super::profile_cli::volume_total_bytes(&ident.target), ident.on_system_disk, true, start_state_known)?;
     let ledger = Ledger::load(&ledger_path_of(cfg, &ident.serial), &ident.serial, &ident.model).map_err(gate)?;
     let also = guard::floor_ledgers(&ledger.path, cfg.wear_ledger.is_some(), &data_dir_of(cfg), None, &ident.serial, &ident.model).map_err(gate)?;
@@ -481,12 +482,28 @@ pub fn run_drive_profile(cfg: &ProfileConfig, target: &str, start_state: Option<
     run_with(Arc::new(RealDrive), cfg, target, start_state, stop, on_sample)
 }
 
+/// A read-only handle that bypasses the system cache; None when the target cannot be opened that way.
+fn open_unbuffered(p: &Path) -> Option<std::fs::File> {
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(windows)]
+    o.custom_flags(0x2000_0000); // FILE_FLAG_NO_BUFFERING
+    #[cfg(unix)]
+    o.custom_flags(libc::O_DIRECT);
+    o.open(p).ok()
+}
+
 struct Shared {
     latest: Option<Log02>,
     misses: u32,
     last_ok: Instant,
     identity_changed: Option<String>,
     byte_mismatch: Option<String>,
+    space_low: Option<u64>,
 }
 
 /// Stops the health monitor on every way out of the run, a panic included.
@@ -564,6 +581,9 @@ pub fn run_with(drive: Arc<dyn DriveAccess>, cfg: &ProfileConfig, target: &str, 
         };
         if plan.planned_bytes > confirmed {
             let fills = (plan.fills as u64 + cfg.recovery_gaps_s.len() as u64).max(1);
+            if cfg.fill_overrun_pct > 0.0 {
+                return Err("The planned write grew after confirmation. Review the new pass and overrun budget.".into());
+            }
             let per = (confirmed / fills) / cfg.bs.max(1) * cfg.bs.max(1);
             if per == 0 {
                 return Err("Refused: the confirmed amount is smaller than one request per pass; review the plan and confirm again.".into());
@@ -672,7 +692,7 @@ pub fn run_with(drive: Arc<dyn DriveAccess>, cfg: &ProfileConfig, target: &str, 
     let port = port0;
 
     // The health monitor: its own thread, so a stuck drive query can never hold the write loop (or the end of the run).
-    let shared = Arc::new(Mutex::new(Shared { latest: Some(before_log.clone()), misses: 0, last_ok: Instant::now(), identity_changed: None, byte_mismatch: None }));
+    let shared = Arc::new(Mutex::new(Shared { latest: Some(before_log.clone()), misses: 0, last_ok: Instant::now(), identity_changed: None, byte_mismatch: None, space_low: None }));
     let mon_stop = Arc::new(AtomicBool::new(false));
     let _stop_monitor = StopOnDrop(mon_stop.clone());
     let completed_a = Arc::new(AtomicU64::new(0));
@@ -681,6 +701,8 @@ pub fn run_with(drive: Arc<dyn DriveAccess>, cfg: &ProfileConfig, target: &str, 
     let media_base = before_log.media_errors;
     let monitor = {
         let (shared, mon_stop, completed_a, issued_a, drive, ident) = (shared.clone(), mon_stop.clone(), completed_a.clone(), issued_a.clone(), drive.clone(), ident.clone());
+        // The free space of the system drive is watched too: other programs write there while the test file takes its room.
+        let kept_free = (ident.on_system_disk && cfg.raw.is_none()).then(|| profile::reserve_for(cfg.reserve_bytes, true, super::profile_cli::volume_total_bytes(&ident.target)));
         let (every, lag, base_duw) = (cfg.byte_check_every_bytes, Duration::from_millis(cfg.byte_check_lag_ms), before_log.data_units_written);
         std::thread::Builder::new().name("mapio-dp-health".into()).spawn(move || {
             let mut hist: VecDeque<(Instant, u64)> = VecDeque::new();
@@ -689,6 +711,9 @@ pub fn run_with(drive: Arc<dyn DriveAccess>, cfg: &ProfileConfig, target: &str, 
                 hist.push_back((t_call, completed_a.load(Ordering::SeqCst)));
                 while hist.len() > 2 && hist.get(1).is_some_and(|(t, _)| t_call.saturating_duration_since(*t) > lag + tick) {
                     hist.pop_front();
+                }
+                if let Some(free) = kept_free.and_then(|reserve| drive.available(&ident.target).filter(|free| profile::space_low(*free, reserve))) {
+                    shared.lock().unwrap_or_else(|e| e.into_inner()).space_low = Some(free);
                 }
                 let r = drive.read_log02(&ident);
                 let t_ret = Instant::now();
@@ -770,7 +795,7 @@ pub fn run_with(drive: Arc<dyn DriveAccess>, cfg: &ProfileConfig, target: &str, 
         let qd1_safe_bytes = Arc::new(AtomicU64::new(0));
         let qd1_stop = Arc::new(AtomicBool::new(false));
         let qd1_lats: Arc<Mutex<Vec<f64>>> = Arc::new(Mutex::new(Vec::new()));
-        let qd1_handle = if cfg.qd1_probe {
+        let mut qd1_handle = if cfg.qd1_probe {
             let p = if cfg.raw.is_some() { PathBuf::from(&ident.target) } else { cleaner.file.clone() };
             let sb = Arc::clone(&qd1_safe_bytes);
             let st = Arc::clone(&qd1_stop);
@@ -837,9 +862,9 @@ pub fn run_with(drive: Arc<dyn DriveAccess>, cfg: &ProfileConfig, target: &str, 
 
         macro_rules! health_sample {
             ($now:expr, $mbps:expr, $iops:expr, $lat:expr, $fill:expr, $idle:expr) => {{
-                let (latest, misses, stale, idc, bm) = {
+                let (latest, misses, stale, idc, bm, space_low) = {
                     let s = shared.lock().unwrap_or_else(|e| e.into_inner());
-                    (s.latest.clone(), s.misses, $now.saturating_duration_since(s.last_ok), s.identity_changed.clone(), s.byte_mismatch.clone())
+                    (s.latest.clone(), s.misses, $now.saturating_duration_since(s.last_ok), s.identity_changed.clone(), s.byte_mismatch.clone(), s.space_low)
                 };
                 // A poll that never returns counts as missed too: three seconds without an answer is a lost link.
                 let misses = if stale >= Duration::from_secs(3) { misses.max(guard::MAX_HEALTH_MISSES) } else { misses };
@@ -872,6 +897,7 @@ pub fn run_with(drive: Arc<dyn DriveAccess>, cfg: &ProfileConfig, target: &str, 
                     health_misses: misses,
                     identity_changed: idc,
                     byte_mismatch: bm,
+                    space_low,
                     burst: cur_burst,
                     idle: $idle,
                     overrun: cur_burst.is_none() && !$idle && completed > pass * cfg.fills as u64,
@@ -893,32 +919,53 @@ pub fn run_with(drive: Arc<dyn DriveAccess>, cfg: &ProfileConfig, target: &str, 
             }};
         }
 
-        // The settle after the secure erase: when an NVMe Format ran first, the drive rests for the requested
-        // seconds before the first fill write. Nothing is written; the health monitor keeps polling and the safety stops keep
-        // their rules, as in a recovery idle. Without a purge the settle is skipped and the report says why.
+        // After a secure erase or a TRIM the drive has to go quiet before the first fill write. Nothing is written meanwhile; the
+        // health monitor keeps polling and the safety stops keep their rules, as in a recovery idle. Without one the settle is
+        // skipped and the report says why.
+        if let Some(rec) = &raw_purge {
+            super::idle_wait::owe(&[&rec.identify_serial, &ident.serial], rec.plain_name(), rec.estimate_left_s());
+        }
         settle_rec = profile::settle_for(cfg.settle_after_purge_s, raw_purge.is_some());
-        if let Some(st) = settle_rec.as_mut().filter(|st| st.skipped.is_none()) {
+        if let Some((what, left_s)) = super::idle_wait::owed_by(&ident.serial) {
+            use super::idle_wait::{Judge, Outcome, Probe, Rules};
+            let rules = Rules::new(cfg.settle_after_purge_s, left_s);
+            let target = if cfg.raw.is_some() { PathBuf::from(&ident.target) } else { cleaner.file.clone() };
+            let mut probe = Probe::new(open_unbuffered(&target), 0, pass, super::telemetry::log_source_for(&target).ok());
+            let mut judge = Judge::new(rules);
             let rest_from = Instant::now();
-            let rest_until = rest_from + Duration::from_secs(st.requested_s as u64);
-            while Instant::now() < rest_until {
-                let until = (Instant::now() + tick).min(rest_until);
+            let mut next_look = rest_from;
+            let end = loop {
+                let t = rest_from.elapsed().as_secs_f64();
+                if Instant::now() >= next_look {
+                    next_look = Instant::now() + Duration::from_secs_f64(rules.gap_s);
+                    if let Some(end) = judge.look(t, probe.burst().as_ref(), &probe.signals()) {
+                        break end;
+                    }
+                }
+                super::run_status::send(&super::run_status::Status { text: super::idle_wait::live_text(&what, judge.sign()), wait: Some(judge.left(t)) });
+                let until = Instant::now() + tick;
                 while Instant::now() < until && !stop.load(Ordering::Relaxed) {
                     std::thread::sleep(Duration::from_millis(20).min(tick));
                 }
                 if stop.load(Ordering::Relaxed) {
                     stop_reason.get_or_insert(StopReason::User);
-                    break;
+                    break (Outcome::Stopped, "Stopped by the user during the wait.".into());
                 }
                 let now = Instant::now();
                 let smp = health_sample!(now, 0.0, None, None, 0, true);
                 on_sample(&smp);
                 samples.push(smp);
                 if let Some(r) = profile::check_stop(&samples, cfg) {
+                    let why = format!("A safety stop ended the run during the wait: {r:?}.");
                     stop_reason = Some(r);
-                    break;
+                    break (Outcome::Stopped, why);
                 }
+            };
+            let wait = judge.finish(&what, rest_from.elapsed().as_secs_f64(), end);
+            if wait.outcome != Outcome::Stopped {
+                super::idle_wait::settle_debt(&ident.serial);
             }
-            st.ran_s = (Instant::now().saturating_duration_since(rest_from).as_secs() as u32).min(st.requested_s);
+            settle_rec = Some(profile::Settle { requested_s: wait.quiet_s, ran_s: wait.waited_s, skipped: None, wait: Some(wait) });
             // The first fill's samples are timed from here, not from the start of the settle.
             next_tick = Instant::now() + tick;
             iv_start = Instant::now();
@@ -1005,7 +1052,7 @@ pub fn run_with(drive: Arc<dyn DriveAccess>, cfg: &ProfileConfig, target: &str, 
                             stop_reason = profile::check_stop(&samples, cfg);
                         }
                         // A burst ends at its drop under the drop line, or after the probe when it started at or below the line.
-                        if let (Some(_), Some(c)) = (cur_burst, cache.as_ref()) {
+                        if let (Some(_), Some(c)) = (cur_burst.filter(|b| !cfg.recovery_full_pass || usize::from(*b) == cfg.recovery_gaps_s.len()), cache.as_ref()) {
                             let w: Vec<&Sample> = samples[burst_from..].iter().filter(|x| !x.idle).collect();
                             let m: Vec<f64> = w.iter().map(|x| x.mbps).collect();
                             let hot = profile::hot_mask(&w.iter().map(|x| x.temp_c).collect::<Vec<_>>(), cfg.thermal_limit_c);
@@ -1053,6 +1100,12 @@ pub fn run_with(drive: Arc<dyn DriveAccess>, cfg: &ProfileConfig, target: &str, 
                     notes.push("cache recovery skipped: the first fill gave no speed to judge a burst against".into());
                     break 'phases;
                 }
+            }
+            // Finish the read probe before the idle clock starts. Waiting for the
+            // outstanding read here keeps every recovery gap free of probe traffic.
+            if let Some(handle) = qd1_handle.take() {
+                qd1_stop.store(true, Ordering::SeqCst);
+                let _ = handle.join();
             }
             cur_burst = Some(next as u8 + 1);
             // Idle: nothing is written; the health monitor keeps polling and its rules (heat, warnings, link) still stop the run.
@@ -1185,6 +1238,9 @@ pub fn run_with(drive: Arc<dyn DriveAccess>, cfg: &ProfileConfig, target: &str, 
         notes.push(format!("the wear ledger could not be updated ({e}); add this run's {completed_total} bytes by hand"));
     }
     let mut result = result;
+    if result.settle.as_ref().and_then(|s| s.wait.as_ref()).is_some_and(|w| w.outcome.is_unproven()) {
+        result.flags.push(profile::FLAG_DRIVE_NOT_QUIET.into());
+    }
     if after_log.as_ref().is_some_and(|a| a.data_units_written < before_log.data_units_written) {
         if let Some(state) = result.drive_state.as_mut() {
             state.host_written_delta_bytes = crate::manifest::unknown("unavailable: the host-written counter decreased during the run");
@@ -1221,6 +1277,12 @@ pub fn write_outputs(dir: &Path, out: &RunOutput) -> std::io::Result<()> {
 /// `profile` (the old fixed numbers); a present one is used as given and refused only when it cannot run.
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
 pub struct DriveProfileSettings {
+    #[serde(default)]
+    pub write_qd: Option<u32>,
+    #[serde(default)]
+    pub recovery_full_pass: bool,
+    #[serde(default)]
+    pub max_profile_gib: Option<u64>,
     /// Idle gaps (seconds) of the recovery phase. Used only when the recovery checkbox is on.
     #[serde(default)]
     pub recovery_gaps_s: Option<Vec<u32>>,
@@ -1262,6 +1324,12 @@ impl DriveProfileSettings {
             return Err(format!("Refused: the settle after the secure erase must be 0..{} s (got {settle} s); it is not clamped.", profile::SETTLE_MAX_S));
         }
         cfg.recovery_gaps_s = if recovery { gaps } else { Vec::new() };
+        cfg.recovery_full_pass = recovery && self.recovery_full_pass;
+        cfg.max_profile_bytes = self.max_profile_gib.map(|n| n.checked_mul(1 << 30).ok_or("Profile budget overflow")).transpose()?;
+        if let Some(qd) = self.write_qd {
+            if !matches!(qd, 1..=4 | 8) { return Err("Choose QD1–4 or QD8.".into()); }
+            cfg.qd = qd;
+        }
         cfg.min_mbps = min_mbps;
         cfg.low_secs = low_secs;
         cfg.fill_overrun_pct = overrun;
@@ -1309,22 +1377,28 @@ pub fn start_refusal(history_allowed: bool, confirmed: bool, token: Option<&str>
 /// `{"kind":"done","result":..,"markdown":..}` or `{"kind":"failed","error":..}` (also when the run panics). The results
 /// are also saved to `save_dir`. `confirmed` is what the user ticked; `token` is the plan token the confirmation was for.
 #[allow(clippy::too_many_arguments)] // each argument is a separate input; a parameter struct would be a design change
-pub fn run_for_gui(target: &str, fills: u8, recovery: bool, start_state: Option<String>, confirmed: bool, token: Option<String>, stop: &Arc<AtomicBool>, save_dir: Option<PathBuf>, emit: impl Fn(serde_json::Value)) {
+pub fn run_for_gui(target: &str, fills: u8, recovery: bool, start_state: Option<String>, confirmed: bool, token: Option<String>, stop: &Arc<AtomicBool>, save_dir: Option<PathBuf>, emit: impl Fn(serde_json::Value) + 'static) {
     run_for_gui_with_opts(target, fills, recovery, false, None, start_state, confirmed, token, stop, save_dir, emit)
 }
 
 #[allow(clippy::too_many_arguments)] // each argument is a separate input; a parameter struct would be a design change
-pub fn run_for_gui_with_opts(target: &str, fills: u8, recovery: bool, qd1_probe: bool, power_log: Option<String>, start_state: Option<String>, confirmed: bool, token: Option<String>, stop: &Arc<AtomicBool>, save_dir: Option<PathBuf>, emit: impl Fn(serde_json::Value)) {
+pub fn run_for_gui_with_opts(target: &str, fills: u8, recovery: bool, qd1_probe: bool, power_log: Option<String>, start_state: Option<String>, confirmed: bool, token: Option<String>, stop: &Arc<AtomicBool>, save_dir: Option<PathBuf>, emit: impl Fn(serde_json::Value) + 'static) {
     run_for_gui_raw(target, None, fills, recovery, &DriveProfileSettings::default(), qd1_probe, power_log, start_state, confirmed, token, stop, save_dir, emit)
 }
 
 /// The same with an optional raw whole-disk target (Windows): `raw` turns raw mode on; the target text is then only checked
 /// against the disk number.
 #[allow(clippy::too_many_arguments)]
-pub fn run_for_gui_raw(target: &str, raw: Option<profile::RawTargetCfg>, fills: u8, recovery: bool, settings: &DriveProfileSettings, qd1_probe: bool, power_log: Option<String>, start_state: Option<String>, confirmed: bool, token: Option<String>, stop: &Arc<AtomicBool>, save_dir: Option<PathBuf>, emit: impl Fn(serde_json::Value)) {
+pub fn run_for_gui_raw(target: &str, raw: Option<profile::RawTargetCfg>, fills: u8, recovery: bool, settings: &DriveProfileSettings, qd1_probe: bool, power_log: Option<String>, start_state: Option<String>, confirmed: bool, token: Option<String>, stop: &Arc<AtomicBool>, save_dir: Option<PathBuf>, emit: impl Fn(serde_json::Value) + 'static) {
     let cfg = match settings.apply(ProfileConfig { fills, confirm_heavy_write: confirmed, plan_token: token, qd1_probe, power_log, raw, ..Default::default() }, recovery) {
         Ok(cfg) => cfg,
         Err(e) => return emit(serde_json::json!({ "kind": "failed", "error": e })),
+    };
+    // The erase and the wait after it have no speed to show: they are said as text.
+    let emit = std::rc::Rc::new(emit);
+    let _status = {
+        let emit = emit.clone();
+        super::run_status::set(move |s| emit(serde_json::json!({ "kind": "status", "text": s.text, "remaining_s": s.wait.map(|w| w.0) })))
     };
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run_drive_profile(&cfg, target, start_state.as_deref(), stop, |s| emit(serde_json::json!({ "kind": "sample", "sample": s })))
@@ -1682,6 +1756,23 @@ mod tests {
     }
 
     #[test]
+    fn a_system_drive_that_other_programs_fill_ends_the_run_and_the_file_is_deleted() {
+        let Some(r) = root("space") else { return };
+        let d = Arc::new(FixtureDrive { on_system_disk: true, available: Mutex::new(Some(1 << 40)), ..FixtureDrive::ok() });
+        let mut cfg = tiny(3, "space");
+        cfg.size_limit_bytes = Some(512 << 20);
+        fresh_ledger(&cfg);
+        let out = run_tok(d.clone(), &cfg, &r, Some("trimmed_empty"), &stop(), |s| {
+            if s.bytes_cum > 0 {
+                *d.available.lock().unwrap() = Some(1 << 30);
+            }
+        })
+        .expect("run");
+        assert!(out.result.end_reason.contains("were free on the drive the PC runs from"), "{}", out.result.end_reason);
+        assert!(out.result.cleanup.as_ref().unwrap().deleted && leftovers(&r).is_empty());
+    }
+
+    #[test]
     fn a_stuck_health_query_cannot_hold_the_end_of_the_run() {
         let Some(r) = root("hang") else { return };
         let d = fx();
@@ -1880,13 +1971,17 @@ mod tests {
         unconfirmed.confirm_heavy_write = false;
         assert!(run_tok(ok.clone(), &unconfirmed, &r, Some("trimmed_empty"), &stop(), |_| {}).unwrap_err().contains("--confirm-heavy-write"));
         assert!(run_tok(ok.clone(), &mk("refuses"), "/dev/nvme0n1", Some("x"), &stop(), |_| {}).is_err());
-        // no serial, a system disk, no readable health log, a critical warning, media errors already, no trim possible,
+        // no serial, no readable health log, a critical warning, media errors already, no trim possible,
         // a wrong plan token
         let other = Arc::new(FixtureDrive { serial: "".into(), ..FixtureDrive::ok() });
         let e = run_tok(other, &mk("refuses"), &r, Some("trimmed_empty"), &stop(), |_| {}).unwrap_err();
         assert!(e.contains("no serial number"), "{e}");
-        let sys = Arc::new(FixtureDrive { on_system_disk: true, ..FixtureDrive::ok() });
-        assert!(run_tok(sys, &mk("refuses"), &r, Some("trimmed_empty"), &stop(), |_| {}).unwrap_err().contains("system"));
+        // the system disk is no refusal for a file run: the plan says which drive it is
+        let sys = FixtureDrive { on_system_disk: true, ..FixtureDrive::ok() };
+        match plan_with(&sys, &mk("refuses"), &r, true) {
+            Ok(p) => assert!(p.wear_note.starts_with("This is the drive the PC runs from"), "{}", p.wear_note),
+            Err(e) => assert!(matches!(e, Refusal::NoSpace { .. }), "only the reserve may refuse it: {e}"),
+        }
         let blind = fx();
         blind.fail_from_call.store(0, SeqCst);
         assert!(run_tok(blind, &mk("refuses"), &r, Some("trimmed_empty"), &stop(), |_| {}).unwrap_err().contains("safety stops cannot be armed"));
@@ -1969,6 +2064,7 @@ mod tests {
         let d = guard::data_dir();
         assert!(d.is_absolute(), "{}", d.display());
         assert_eq!(d, guard::data_dir(), "deterministic");
+        assert_eq!(d, std::env::current_exe().unwrap().with_file_name("test-app-data"), "unit tests never use the account's folder");
         #[cfg(unix)]
         {
             use guard::unix_data_dir as u;
@@ -1980,7 +2076,7 @@ mod tests {
             assert_eq!(u(1000, None, None), PathBuf::from("/var/lib/mapio"), "no home: the writes fail and are recorded, never Temp");
         }
         #[cfg(windows)]
-        assert!(d.to_string_lossy().ends_with("com.eyesonflash.mapio"), "{}", d.display());
+        assert!(guard::account_data_dir().ends_with("com.eyesonflash.mapio"), "{}", guard::account_data_dir().display());
     }
 
     #[test]
@@ -2036,8 +2132,9 @@ mod tests {
 
     #[test]
     fn the_gui_entry_reports_a_failed_event_for_a_refusal() {
-        let evs = std::sync::Mutex::new(Vec::<serde_json::Value>::new());
-        run_for_gui("/dev/nvme0n1", 2, false, None, true, None, &stop(), None, |v| evs.lock().unwrap().push(v));
+        let evs = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let sink = evs.clone();
+        run_for_gui("/dev/nvme0n1", 2, false, None, true, None, &stop(), None, move |v| sink.lock().unwrap().push(v));
         let e = evs.lock().unwrap();
         assert_eq!(e.last().unwrap()["kind"], "failed");
         assert!(e.last().unwrap()["error"].as_str().unwrap().contains("raw device"));
@@ -2058,7 +2155,7 @@ mod tests {
     fn raw_cfg(tag: &str, confirm: Option<&str>, purge: bool) -> ProfileConfig {
         let mut c = tiny(1, tag);
         c.confirm_heavy_write = true;
-        c.raw = Some(profile::RawTargetCfg { disk_number: 7, serial: "FIXTURE-SERIAL-01".into(), confirm_token: confirm.map(Into::into), purge_first: purge, allow_sanitize: false, device: None });
+        c.raw = Some(profile::RawTargetCfg { disk_number: 7, serial: "FIXTURE-SERIAL-01".into(), confirm_token: confirm.map(Into::into), purge_first: purge, erase: Default::default(), device: None });
         c
     }
 
@@ -2080,11 +2177,11 @@ mod tests {
         let p = plan_with(&d, &raw_cfg("rawplan_b", Some("ERASE"), true), "", false).unwrap();
         assert!(p.raw && p.purge_first, "{p:?}");
         let mut opted = raw_cfg("rawplan_b", Some("ERASE"), true);
-        opted.raw.as_mut().unwrap().allow_sanitize = true;
+        opted.raw.as_mut().unwrap().erase = crate::purge::EraseChoice::SanitizeBlock;
         let sanitize_plan = plan_with(&d, &opted, "", false).unwrap();
-        assert!(sanitize_plan.wear_note.contains("entire NVM subsystem"));
+        assert!(sanitize_plan.wear_note.contains("Sanitize (block) runs first"), "{}", sanitize_plan.wear_note);
         assert_ne!(sanitize_plan.token, p.token);
-        assert!(p.wear_note.starts_with("WHOLE DISK") && p.wear_note.contains("NVMe Format"), "{}", p.wear_note);
+        assert!(p.wear_note.starts_with("WHOLE DISK") && p.wear_note.contains("NVMe secure erase (user data) runs first"), "{}", p.wear_note);
         let id = p.identity.clone().unwrap();
         assert_eq!(id.target, "\\\\.\\PhysicalDrive7");
         assert_eq!(p.capacity_bytes, id.size_bytes, "the whole disk is the capacity");
@@ -2139,6 +2236,20 @@ mod settings_tests {
         let base = ProfileConfig::default();
         let none = DriveProfileSettings::default();
         let seeded = none.apply(base.clone(), true).unwrap();
+        assert_eq!(seeded.qd, 8);
+        let bounded = DriveProfileSettings { recovery_full_pass: true, max_profile_gib: Some(1), ..Default::default() }.apply(base.clone(),true).unwrap();
+        assert!(bounded.recovery_full_pass);
+        assert_eq!(bounded.max_profile_bytes, Some(1 << 30));
+        let limited = ProfileConfig { reserve_bytes: 0, confirm_heavy_write: true, ..bounded };
+        let check = |cfg| profile::plan(cfg, "fixture", 2 << 30, Some(2 << 30), false, true, true);
+        assert!(matches!(check(&limited), Err(Refusal::Gate(msg)) if msg.contains("write limit")));
+        let too_many = ProfileConfig { recovery_gaps_s: vec![0; 256], max_profile_bytes: None, ..limited.clone() };
+        assert!(matches!(check(&too_many), Err(Refusal::Gate(msg)) if msg.contains("255")));
+        for depth in [1,2,3,4,8] {
+            let settings = DriveProfileSettings { write_qd: Some(depth), ..Default::default() };
+            assert_eq!(settings.apply(base.clone(), true).unwrap().qd, depth);
+        }
+        assert!(DriveProfileSettings { write_qd: Some(0), ..Default::default() }.apply(base.clone(), true).is_err());
         assert_eq!(seeded.recovery_gaps_s, profile::DEFAULT_RECOVERY_GAPS_S.to_vec(), "the recovery checkbox seeds the old 30 s / 1 min / 5 min / 30 min");
         assert_eq!((seeded.min_mbps, seeded.low_secs), (profile::DEFAULT_MIN_MBPS, profile::DEFAULT_LOW_SECS));
         assert!(none.apply(base.clone(), false).unwrap().recovery_gaps_s.is_empty(), "no recovery checkbox, no gaps");
@@ -2203,7 +2314,7 @@ mod linux_raw_gate_tests {
     use super::*;
 
     fn lin(device: &str) -> profile::RawTargetCfg {
-        profile::RawTargetCfg { disk_number: 1, serial: "SN-1".into(), confirm_token: None, purge_first: false, allow_sanitize: false, device: Some(device.into()) }
+        profile::RawTargetCfg { disk_number: 1, serial: "SN-1".into(), confirm_token: None, purge_first: false, erase: Default::default(), device: Some(device.into()) }
     }
 
     #[test]

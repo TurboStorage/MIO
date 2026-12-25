@@ -202,7 +202,9 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
          CREATE TABLE IF NOT EXISTS sys_proc(sec INTEGER NOT NULL, name TEXT NOT NULL,
              ws INTEGER, priv_b INTEGER, vram INTEGER, gpu_util REAL);
          CREATE INDEX IF NOT EXISTS sys_proc_sec ON sys_proc(sec);
-         CREATE INDEX IF NOT EXISTS sys_proc_name_sec ON sys_proc(name, sec);",
+         CREATE INDEX IF NOT EXISTS sys_proc_name_sec ON sys_proc(name, sec);
+         CREATE TABLE IF NOT EXISTS gone_paths(id INTEGER PRIMARY KEY);
+         CREATE TABLE IF NOT EXISTS gone_procs(id INTEGER PRIMARY KEY);",
     )?;
     // Databases written before unknown_ops existed: their rows were all known-bytes activity, so they read as 0 unknown.
     if !event_activity_has_unknown_ops(&c)? {
@@ -681,6 +683,9 @@ fn writer(db: PathBuf, rx: Receiver<Msg>, mut retention: u32, mut cap: u64, stat
     let mut last_prune: Option<Instant> = None;
     let mut pending = false;
     let mut minute = MinAcc::default();
+    if let Err(e) = drop_all_expired(&c, (now_ms() / 1000).saturating_sub(retention as u64 * 3600)) {
+        state.lock().error = Some(format!("history maintenance failed: {e}"));
+    }
     if let Err(e) = backfill_minutes(&c, now_ms() / 1000 / 60) {
         state.lock().error = Some(format!("history backfill: {e}"));
     }
@@ -800,13 +805,26 @@ pub struct Maint {
     pub done: bool,
 }
 
+/// Page cache of the writer's connection: SQLite's own default between runs, larger while old rows are deleted (each
+/// deleted row touches a page of every index, so a small cache reads the same pages again and again).
+const IDLE_CACHE_KIB: i64 = 2_000;
+const MAINT_CACHE_KIB: i64 = 64_000;
+
 /// Periodic upkeep within `budget`: delete rows older than the retention (in chunks), enforce the size limit (oldest
-/// first), drop `paths`/`procs` rows nothing refers to (once, after the limit), give every free page back to the file
-/// system, and checkpoint the WAL (trimmed to 64 MiB). Nothing at or after `keep_from_s` is deleted: the writer passes
-/// the start of the minute it is still summing in memory, whose path/proc ids must not be pruned (a pruned id can be
-/// handed to another path, which would credit the minute to the wrong path).
+/// first), drop the `paths`/`procs` rows those deletes left without a reference, give free pages back to the file
+/// system, and checkpoint the WAL (trimmed to 64 MiB). Work left over is done at the next run. Nothing at or after
+/// `keep_from_s` is deleted: the writer passes the start of the minute it is still summing in memory, whose path/proc
+/// ids must not be pruned (a pruned id can be handed to another path, which would credit the minute to the wrong path).
 pub fn maintain(c: &Connection, now_s: u64, retention_h: u32, cap_bytes: u64, keep_from_s: u64, budget: Duration) -> rusqlite::Result<Maint> {
-    let deadline = Instant::now() + budget;
+    c.pragma_update(None, "cache_size", -MAINT_CACHE_KIB)?;
+    let out = maintain_within(c, now_s, retention_h, cap_bytes, keep_from_s, Instant::now() + budget);
+    let back = c.pragma_update(None, "cache_size", -IDLE_CACHE_KIB).and_then(|()| c.execute_batch("PRAGMA shrink_memory;"));
+    let out = out?;
+    back?;
+    Ok(out)
+}
+
+fn maintain_within(c: &Connection, now_s: u64, retention_h: u32, cap_bytes: u64, keep_from_s: u64, deadline: Instant) -> rusqlite::Result<Maint> {
     let cutoff = now_s.saturating_sub(retention_h as u64 * 3600).min(keep_from_s);
     let mut done = delete_before(c, cutoff, deadline)?.1;
     let mut pruned = 0;
@@ -815,29 +833,74 @@ pub fn maintain(c: &Connection, now_s: u64, retention_h: u32, cap_bytes: u64, ke
         pruned = n;
         done = d;
     }
-    prune_unreferenced(c)?;
-    incremental_vacuum(c)?;
+    done = done && prune_gone(c, deadline)? && incremental_vacuum(c, deadline)?;
     c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
     Ok(Maint { pruned_rows: pruned, done })
 }
 
-/// Frees every page on the free list (PRAGMA incremental_vacuum returns a row per step: it must be stepped to the end).
-pub fn incremental_vacuum(c: &Connection) -> rusqlite::Result<()> {
-    let mut st = c.prepare("PRAGMA incremental_vacuum")?;
-    let mut rows = st.raw_query();
-    while rows.next()?.is_some() {}
-    Ok(())
+/// Gives the pages on the free list back, 4,000 at a time, until none is left or `deadline` passes. True when none is
+/// left. (PRAGMA incremental_vacuum returns a row per step: it must be stepped to the end.)
+fn incremental_vacuum(c: &Connection, deadline: Instant) -> rusqlite::Result<bool> {
+    if c.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))? != 2 {
+        return Ok(true);
+    }
+    loop {
+        if c.query_row("PRAGMA freelist_count", [], |r| r.get::<_, i64>(0))? == 0 {
+            return Ok(true);
+        }
+        {
+            let mut st = c.prepare("PRAGMA incremental_vacuum(4000)")?;
+            let mut rows = st.raw_query();
+            while rows.next()?.is_some() {}
+        }
+        // Checked after a step, so every run gets something done.
+        if Instant::now() >= deadline {
+            return Ok(c.query_row("PRAGMA freelist_count", [], |r| r.get::<_, i64>(0))? == 0);
+        }
+    }
 }
 
-/// Deletes rows older than `cutoff_s` from every time table, 20,000 rows at a time, until done or `deadline`.
+/// The tables whose rows name a path and a program.
+const REF_TABLES: [(&str, &str); 3] = [("io", "sec"), ("io_min", "min"), ("event_activity", "sec")];
+
+/// When every file row is older than the cutoff (the app was closed for longer than the retention), empties those
+/// tables and `paths`/`procs` whole. That takes seconds; deleting row by row takes many runs. True when it did.
+fn drop_all_expired(c: &Connection, cutoff_s: u64) -> rusqlite::Result<bool> {
+    let mut any = false;
+    for (t, col) in REF_TABLES {
+        let before = if col == "min" { cutoff_s as i64 / 60 } else { cutoff_s as i64 };
+        match c.query_row(&format!("SELECT MAX({col}) FROM {t}"), [], |r| r.get::<_, Option<i64>>(0))? {
+            Some(newest) if newest >= before => return Ok(false),
+            Some(_) => any = true,
+            None => {}
+        }
+    }
+    if any {
+        let tx = c.unchecked_transaction()?;
+        tx.execute_batch("DELETE FROM io; DELETE FROM io_min; DELETE FROM event_activity; DELETE FROM paths; DELETE FROM procs; DELETE FROM gone_paths; DELETE FROM gone_procs;")?;
+        tx.commit()?;
+    }
+    Ok(any)
+}
+
+/// Deletes rows older than `cutoff_s` from every time table, 20,000 rows at a time, until done or `deadline`. The path
+/// and program ids of deleted file rows are noted in `gone_paths`/`gone_procs` in the same transaction, for `prune_gone`.
 /// Returns (rows removed, done).
 fn delete_before(c: &Connection, cutoff_s: u64, deadline: Instant) -> rusqlite::Result<(u64, bool)> {
     let s = cutoff_s as i64;
     let mut n = 0;
     let jobs = [("io", "sec", s), ("event_activity", "sec", s), ("tp", "sec", s), ("disk", "sec", s), ("sys_sec", "sec", s), ("sys_proc", "sec", s), ("io_min", "min", s / 60)];
     for (t, col, v) in jobs {
+        let refs = REF_TABLES.iter().any(|r| r.0 == t);
+        let chunk = format!("SELECT rowid FROM {t} WHERE {col} < ?1 ORDER BY {col} LIMIT 20000");
         loop {
-            let k = c.execute(&format!("DELETE FROM {t} WHERE rowid IN (SELECT rowid FROM {t} WHERE {col} < ?1 LIMIT 20000)"), params![v])? as u64;
+            let tx = c.unchecked_transaction()?;
+            if refs {
+                tx.execute(&format!("INSERT OR IGNORE INTO gone_paths(id) SELECT path_id FROM {t} WHERE rowid IN ({chunk})"), params![v])?;
+                tx.execute(&format!("INSERT OR IGNORE INTO gone_procs(id) SELECT proc_id FROM {t} WHERE rowid IN ({chunk})"), params![v])?;
+            }
+            let k = tx.execute(&format!("DELETE FROM {t} WHERE rowid IN ({chunk})"), params![v])? as u64;
+            tx.commit()?;
             n += k;
             if k < 20000 {
                 break;
@@ -850,11 +913,37 @@ fn delete_before(c: &Connection, cutoff_s: u64, deadline: Instant) -> rusqlite::
     Ok((n, true))
 }
 
-/// Removes `paths` and `procs` rows that no history row refers to (NOT EXISTS on the path_id/proc_id indexes).
-/// Returns the rows removed.
+/// Condition for a `paths`/`procs` row that no history row refers to (probes the path_id/proc_id indexes).
+fn unreferenced(table: &str, col: &str) -> String {
+    REF_TABLES.map(|(t, _)| format!("NOT EXISTS (SELECT 1 FROM {t} WHERE {t}.{col} = {table}.id)")).join(" AND ")
+}
+
+/// Removes the `paths`/`procs` rows that deleted history rows named and nothing names any more, 5,000 ids at a time,
+/// until done or `deadline`. Only ids noted by `delete_before` are looked at. True when none is left to check.
+fn prune_gone(c: &Connection, deadline: Instant) -> rusqlite::Result<bool> {
+    for (table, gone, col) in [("procs", "gone_procs", "proc_id"), ("paths", "gone_paths", "path_id")] {
+        let chunk = format!("SELECT id FROM {gone} ORDER BY id LIMIT 5000");
+        loop {
+            let tx = c.unchecked_transaction()?;
+            tx.execute(&format!("DELETE FROM {table} WHERE id IN ({chunk}) AND {}", unreferenced(table, col)), [])?;
+            let k = tx.execute(&format!("DELETE FROM {gone} WHERE id IN ({chunk})"), [])?;
+            tx.commit()?;
+            if k < 5000 {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Removes every `paths` and `procs` row that no history row refers to. It checks all of them, so it runs only when the
+/// size limit is still exceeded with nothing else left to delete.
 pub fn prune_unreferenced(c: &Connection) -> rusqlite::Result<u64> {
-    let a = c.execute("DELETE FROM paths WHERE NOT EXISTS (SELECT 1 FROM io WHERE io.path_id = paths.id) AND NOT EXISTS (SELECT 1 FROM io_min WHERE io_min.path_id = paths.id) AND NOT EXISTS (SELECT 1 FROM event_activity WHERE event_activity.path_id = paths.id)", [])?;
-    let b = c.execute("DELETE FROM procs WHERE NOT EXISTS (SELECT 1 FROM io WHERE io.proc_id = procs.id) AND NOT EXISTS (SELECT 1 FROM io_min WHERE io_min.proc_id = procs.id) AND NOT EXISTS (SELECT 1 FROM event_activity WHERE event_activity.proc_id = procs.id)", [])?;
+    let a = c.execute(&format!("DELETE FROM paths WHERE {}", unreferenced("paths", "path_id")), [])?;
+    let b = c.execute(&format!("DELETE FROM procs WHERE {}", unreferenced("procs", "proc_id")), [])?;
     Ok((a + b) as u64)
 }
 
@@ -869,7 +958,7 @@ pub fn db_used_bytes(c: &Connection) -> rusqlite::Result<u64> {
 /// Keeps history data under `cap_bytes`: oldest first, each round drops the oldest tenth of the time span still held
 /// (at least one minute) from every time table, until the pages in use fit, `deadline` passes or `keep_from_s` is
 /// reached (it never deletes at or after it, even if still over). A cap of 0 means no limit. Returns (rows removed,
-/// done). Unreferenced paths/procs are pruned by the caller afterwards.
+/// done).
 pub fn enforce_cap(c: &Connection, cap_bytes: u64, keep_from_s: u64, deadline: Instant) -> rusqlite::Result<(u64, bool)> {
     if cap_bytes == 0 {
         return Ok((0, true));
@@ -877,11 +966,11 @@ pub fn enforce_cap(c: &Connection, cap_bytes: u64, keep_from_s: u64, deadline: I
     let mut removed = 0u64;
     for _ in 0..64 {
         // Pages freed by deletes stay counted as used by the paths/procs rows until pruned; prune when measuring.
-        prune_unreferenced(c)?;
+        let checked = prune_gone(c, deadline)?;
         if db_used_bytes(c)? <= cap_bytes {
             return Ok((removed, true));
         }
-        if Instant::now() >= deadline {
+        if !checked || Instant::now() >= deadline {
             return Ok((removed, false));
         }
         let span: (Option<i64>, Option<i64>) = c.query_row(
@@ -894,9 +983,13 @@ pub fn enforce_cap(c: &Connection, cap_bytes: u64, keep_from_s: u64, deadline: I
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let (Some(lo), Some(hi)) = span else { return Ok((removed, true)) };
+        let (Some(lo), Some(hi)) = span else {
+            prune_unreferenced(c)?;
+            return Ok((removed, true));
+        };
         let cut = ((lo + ((hi - lo) / 10).max(60)).max(0) as u64).min(keep_from_s);
         if cut as i64 <= lo {
+            prune_unreferenced(c)?;
             return Ok((removed, true));
         }
         let (n, done) = delete_before(c, cut, deadline)?;
@@ -2123,7 +2216,8 @@ mod tests {
         }
         std::fs::rename(&p, pre_compact_path(&p)).unwrap();
         std::fs::write(new_path(&p), b"half a copy").unwrap();
-        let (tx, st) = spawn_writer(p.clone(), 24 * 365 * 10, 1 << 30, None);
+        // The rows are dated 1970: a hundred years keeps them, where a shorter limit would delete them at the start.
+        let (tx, st) = spawn_writer(p.clone(), 24 * 365 * 100, 1 << 30, None);
         let t = Instant::now();
         while st.lock().status == "starting" && t.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(20));
@@ -2162,6 +2256,78 @@ mod tests {
         assert_eq!(wal, 0, "the WAL was checkpointed and truncated");
         drop(c);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn maintenance_checks_only_the_paths_of_deleted_rows() {
+        let mut c = open(Path::new(":memory:")).unwrap();
+        let (mut pa, mut pr, mut m) = (HashMap::new(), HashMap::new(), MinAcc::default());
+        write_batch(&mut c, &batch(1_000_000, "C:\\old.bin", 1, 1), &mut pa, &mut pr, &mut m).unwrap();
+        write_batch(&mut c, &batch(1_000_000, "C:\\both.bin", 1, 1), &mut pa, &mut pr, &mut m).unwrap();
+        write_batch(&mut c, &batch(1_100_000, "C:\\both.bin", 1, 1), &mut pa, &mut pr, &mut m).unwrap();
+        c.execute("INSERT INTO paths(path) VALUES ('C:\\untouched.bin')", []).unwrap();
+        let out = maintain(&c, 1_100_000, 1, 0, 1_100_000, Duration::from_secs(30)).unwrap();
+        assert!(out.done);
+        let names: Vec<String> = c.prepare("SELECT path FROM paths ORDER BY path").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
+        assert_eq!(names, vec!["C:\\both.bin", "C:\\untouched.bin"], "the old path went, the one still in use stayed, no other row was looked at");
+        assert_eq!(c.query_row("SELECT (SELECT COUNT(*) FROM gone_paths) + (SELECT COUNT(*) FROM gone_procs)", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    /// With no time at all each run still does one step, so the work ends, and the result equals one long run.
+    #[test]
+    fn maintenance_cut_short_goes_on_at_the_next_run() {
+        let mut c = open(Path::new(":memory:")).unwrap();
+        let (mut pa, mut pr, mut m) = (HashMap::new(), HashMap::new(), MinAcc::default());
+        for i in 0..300u64 {
+            let paths: Vec<String> = (0..100).map(|k| format!("C:\\f\\{i}-{k}.bin")).collect();
+            write_batch(&mut c, &many(1_000_000 + i * 60, &paths), &mut pa, &mut pr, &mut m).unwrap();
+        }
+        let now = 1_000_000 + 299 * 60;
+        let mut runs = 0;
+        while !maintain(&c, now, 1, 0, now, Duration::ZERO).unwrap().done {
+            runs += 1;
+            assert!(runs < 100, "maintenance never ends");
+        }
+        assert!(runs > 1, "one run did it all: the time limit was not kept");
+        let count = |t: &str| c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap();
+        // One hour at one second a minute, 100 files each. The cutoff falls inside the minute table's 61st minute.
+        assert_eq!(count("io"), 61 * 100);
+        assert_eq!(count("paths"), c.query_row("SELECT COUNT(DISTINCT path_id) FROM (SELECT path_id FROM io UNION ALL SELECT path_id FROM io_min)", [], |r| r.get::<_, i64>(0)).unwrap());
+        assert_eq!((count("gone_paths"), count("gone_procs")), (0, 0));
+        assert_eq!(c.query_row("PRAGMA freelist_count", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_history_older_than_the_retention_is_emptied_at_once() {
+        let mut c = open(Path::new(":memory:")).unwrap();
+        let (mut pa, mut pr, mut m) = (HashMap::new(), HashMap::new(), MinAcc::default());
+        assert!(!drop_all_expired(&c, 2_000_000).unwrap(), "nothing to drop");
+        for i in 0..50 {
+            write_batch(&mut c, &batch(1_000_000 + i, &format!("C:\\{i}.bin"), 1, 1), &mut pa, &mut pr, &mut m).unwrap();
+        }
+        assert!(!drop_all_expired(&c, 1_000_049).unwrap(), "the newest second is not older than the cutoff");
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM io", [], |r| r.get::<_, i64>(0)).unwrap(), 50);
+        assert!(drop_all_expired(&c, 1_000_200).unwrap());
+        for t in ["io", "io_min", "event_activity", "paths", "procs"] {
+            assert_eq!(c.query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get::<_, i64>(0)).unwrap(), 0, "{t}");
+        }
+    }
+
+    /// Times the upkeep of a copy of a real history. MAPIO_HISTORY_COPY names the copy, which is changed.
+    #[test]
+    #[ignore = "needs a copy of a large history.db in MAPIO_HISTORY_COPY"]
+    fn time_the_upkeep_of_a_history_copy() {
+        let p = PathBuf::from(std::env::var("MAPIO_HISTORY_COPY").expect("MAPIO_HISTORY_COPY"));
+        let c = open(&p).unwrap();
+        let now = now_ms() / 1000;
+        let t = Instant::now();
+        println!("emptied whole: {} in {:?}", drop_all_expired(&c, now - 24 * 3600).unwrap(), t.elapsed());
+        for i in 1..=200 {
+            let t = Instant::now();
+            let m = maintain(&c, now, 24, 2048 << 20, now, MAINT_BUDGET).unwrap();
+            println!("run {i}: {:?}, {m:?}, file {} MB", t.elapsed(), file_bytes(&p) >> 20);
+            if m.done { break; }
+        }
     }
 
     #[test]

@@ -19,6 +19,16 @@
 Var MapIOPawnIOCheckbox
 Var MapIOPawnIOChoice
 
+Function MapIOPawnIOIsInstalled
+  ; Returns "1" in $0 if the PawnIO device object already exists (same check as PawnHandle::open in Rust).
+  ExecWait 'powershell.exe -NoProfile -NonInteractive -Command "try { [IO.File]::Open(\"\\.\GLOBALROOT\Device\PawnIO\", \"Open\", \"Read\", \"ReadWrite\").Dispose(); exit 0 } catch { exit 1 }"' $0
+  ${If} $0 == 0
+    StrCpy $0 "1"
+  ${Else}
+    StrCpy $0 "0"
+  ${EndIf}
+FunctionEnd
+
 Function MapIOPawnIOPage
   ; The template's passive-mode flag is declared after this hook is included, so it is unknown here
   ; (makensis warning 6000). Read the /P switch from the command line instead.
@@ -28,6 +38,11 @@ Function MapIOPawnIOPage
   ${GetParameters} $0
   ${GetOptions} $0 "/P" $1
   ${IfNot} ${Errors}
+    Abort
+  ${EndIf}
+
+  Call MapIOPawnIOIsInstalled
+  ${If} $0 == "1"
     Abort
   ${EndIf}
 
@@ -80,6 +95,10 @@ Function MapIOInstallPawnIO
     FileOpen $2 "$INSTDIR\${MAPIO_PAWNIO_LOG}" a
     FileWrite $2 "PawnIO driver: installed (exit 0).$\r$\n"
     FileClose $2
+  ${ElseIf} $1 == 183
+    FileOpen $2 "$INSTDIR\${MAPIO_PAWNIO_LOG}" a
+    FileWrite $2 "PawnIO driver: already installed (exit 183).$\r$\n"
+    FileClose $2
   ${ElseIf} $1 == 3010
     FileOpen $2 "$INSTDIR\${MAPIO_PAWNIO_LOG}" a
     FileWrite $2 "PawnIO driver: installed, restart needed (exit 3010).$\r$\n"
@@ -94,6 +113,12 @@ Function MapIOInstallPawnIO
 FunctionEnd
 
 !macro NSIS_HOOK_PREFINISHPAGE
+  ; Every section and .onInit come after this point. The install folder stays under the key that 0.1.1 wrote,
+  ; whatever maker name is shown, so an update finds an installation in any folder.
+  !undef MANUPRODUCTKEY
+  !undef MANUKEY
+  !define MANUKEY "Software\eyesonflash"
+  !define MANUPRODUCTKEY "${MANUKEY}\${PRODUCTNAME}"
   Page custom MapIOPawnIOPage MapIOPawnIOLeave
 !macroend
 

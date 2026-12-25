@@ -4,6 +4,7 @@ import { api } from "../api";
 import type { DriveTick } from "../types";
 import { fmtRate, rgbCss, type Palette } from "../format";
 import { ChartExport } from "./ChartExport";
+import { csvCell } from "../export/chartRows";
 
 const RANGES: { label: string; sec: number; step: number }[] = [
   { label: "5 min", sec: 300, step: 1 },
@@ -251,7 +252,28 @@ export default function Timeline({ pal, playhead, onScrub, onLive, subscribeTick
         <button className={"live-btn" + (playhead == null ? " on" : "")} onClick={onLive} aria-pressed={playhead == null}>
           <span className="dot" /> Live
         </button>
-        <ChartExport title="Throughput timeline" />
+        <ChartExport
+          title="Throughput timeline"
+          rows={() => {
+            const { list, start, step } = bins();
+            const len = list[0]?.[1].r.length ?? 0;
+            const out: unknown[][] = [];
+            for (let i = 0; i < len; i++) {
+              const iso = new Date((start + i * step) * 1000).toISOString();
+              for (const [drive, v] of list) {
+                const r = v.r[i] ?? 0;
+                const w = v.w[i] ?? 0;
+                if (r > 0 || w > 0) {
+                  out.push([iso, RANGES[range].label, drive, csvCell(r), csvCell(w)]);
+                }
+              }
+            }
+            return {
+              headers: ["Timestamp (ISO)", "Range", "Drive", "Read (B/s)", "Write (B/s)"],
+              rows: out,
+            };
+          }}
+        />
       </header>
       <div
         className="tl-plot"

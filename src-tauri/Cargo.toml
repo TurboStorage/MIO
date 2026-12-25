@@ -48,12 +48,14 @@ gui = [
   "dep:reqwest",
   "dep:tokio",
   "dep:getrandom",
+  "dep:keyring",
 ]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+drive-routes = { path = "drive-routes" }
 tauri = { version = "2", features = ["tray-icon", "image-png"], optional = true }
 tauri-plugin-opener = { version = "2", optional = true }
 tauri-plugin-notification = { version = "2", optional = true }
@@ -67,12 +69,16 @@ rusqlite = { version = "0.43", features = ["bundled"], optional = true }
 png = { version = "0.17", optional = true }
 base64 = { version = "0.22", optional = true }
 sha2 = "0.10"
+aes = "0.9.4"
+xts-mode = "0.6"
+ring = "0.17.14"
 zstd = "0.13"
 memmap2 = "0.9.12"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls", "stream"], optional = true }
 tokio = { version = "1", features = ["macros", "rt", "time"], optional = true }
 getrandom = { version = "0.2", optional = true }
 zip = { version = "9.8.0", default-features = false, features = ["deflate"] }
+keyring = { version = "3", features = ["windows-native", "linux-native"], optional = true }
 
 [dev-dependencies]
 crossbeam-channel = "0.5"

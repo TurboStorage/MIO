@@ -1,5 +1,77 @@
 use super::*;
 
+/// Stateful, bounded per-worker locality. Parameters are MiB except for the sequential percentage.
+pub(super) enum Locality {
+    Shuffle { base: u64, left: u64, width: u64, slots: u64, map: NoRepeatMap },
+    Chunk { pos: u64, left: u64, width: u64, slots: u64 },
+    Mixed { pos: u64, pct: u64, slots: u64 },
+}
+
+impl Locality {
+    pub(super) fn new(raw: Option<&str>, slots: u64, step: u64, seed: u64) -> Option<Self> {
+        let (kind, n) = raw?.trim().split_once(':')?;
+        let n = n.parse::<u32>().ok()? as u64;
+        let width = ((n << 20) / step).clamp(1, slots);
+        match kind {
+            "shuffle" => Some(Self::Shuffle { base: 0, left: width, width, slots, map: NoRepeatMap::new(width, seed) }),
+            "chunk" => Some(Self::Chunk { pos: 0, left: 0, width, slots }),
+            "sequential" => Some(Self::Mixed { pos: 0, pct: n, slots }),
+            _ => None,
+        }
+    }
+
+    pub(super) fn next(&mut self, rng: &mut Xor) -> u64 {
+        match self {
+            Self::Shuffle { base, left, width, slots, map } => {
+                if *left == 0 {
+                    *base = (*base + map.n) % *slots;
+                    *left = (*width).min(*slots - *base);
+                    *map = NoRepeatMap::new(*left, rng.next());
+                }
+                *left -= 1;
+                *base + map.next()
+            }
+            Self::Chunk { pos, left, width, slots } => {
+                if *left == 0 {
+                    *pos = below(rng.next(), *slots - *width + 1);
+                    *left = *width;
+                }
+                *left -= 1;
+                *pos += 1;
+                *pos - 1
+            }
+            Self::Mixed { pos, pct, slots } => {
+                if below(rng.next(), 100) >= *pct { return below(rng.next(), *slots); }
+                let slot = *pos;
+                *pos = (*pos + 1) % *slots;
+                slot
+            }
+        }
+    }
+}
+
+#[test]
+fn consumer_locality_windows() {
+    let mut rng = Xor(17);
+    let mut shuffle = Locality::new(Some("shuffle:4"), 11, 1 << 20, 72).unwrap();
+    for _ in 0..2 {
+        for (start, len) in [(0, 4), (4, 4), (8, 3)] {
+            let mut actual: Vec<_> = (0..len).map(|_| shuffle.next(&mut rng)).collect();
+            actual.sort_unstable();
+            assert_eq!(actual, (start..start + len).collect::<Vec<_>>());
+        }
+    }
+    let mut chunk = Locality::new(Some("chunk:3"), 13, 1 << 20, 42).unwrap();
+    for _ in 0..100 {
+        let first = chunk.next(&mut rng);
+        assert!(first <= 10);
+        assert_eq!(chunk.next(&mut rng), first + 1);
+        assert_eq!(chunk.next(&mut rng), first + 2);
+    }
+    assert!(check_dist("shuffle:0").is_err());
+    assert!(check_dist("sequential:101").is_err());
+}
+
 /// Active byte range `[base_off, base_off + slots_n * step)` for `offset_mb`, `range_mb`, and `align`.
 pub(super) fn active_range(size: u64, bs: u64, offset_mb: Option<u64>, range_mb: Option<u64>, align: Option<u64>) -> (u64, u64, u64) {
     let step = align.unwrap_or(bs).max(512);
@@ -106,7 +178,15 @@ fn pick_zoned_multi(x: &mut Xor, slots_n: u64, zones: &[(u64, u64)]) -> u64 {
 /// Checks a non-uniform distribution the way `pick_dist` will read it: the kind is known, and the parameter is present, a
 /// number, and inside the range its generator takes. Nothing is replaced or clamped, so the run uses the value typed.
 pub(super) fn check_dist(raw: &str) -> Result<(), String> {
+    if raw == "paired-copy" { return Ok(()); }
     let (kind, arg) = raw.split_once(':').unwrap_or((raw, ""));
+    if matches!(kind, "shuffle" | "chunk" | "sequential") {
+        let max = if kind == "sequential" { 100 } else { u32::MAX };
+        return match arg.parse::<u32>() {
+            Ok(v) if v > 0 && v <= max => Ok(()),
+            _ => Err(format!("{kind} needs a whole number from 1 to {max}")),
+        };
+    }
     let kind_lc = kind.trim().to_ascii_lowercase();
     if kind_lc == "cbw" {
         return if arg.trim().is_empty() { Ok(()) } else { Err(format!("\"{raw}\" takes no argument; the CBW access ranges are fixed by SNIA PTS 13.2 Table 13-2: use cbw")) };
@@ -495,7 +575,7 @@ pub(super) fn run_sprandom_precondition(path: &Path, size: u64, o: &Opts, op: f6
     let total_est = spr.physical_size.max(bs);
     let port_arg = if let Some((disk_no, ref exp_ser)) = o.physical {
         // The sprandom precondition is not a benchmark row, so it has no open mode to honor: no hint, as before.
-        sys::open_physical_async(disk_no, true, o.unbuffered, o.write_through, false, exp_ser).map_err(|e| format!("Could not open PhysicalDrive{disk_no} for sprandom: {e}"))?
+        sys::open_physical_async(disk_no, true, o.unbuffered, o.write_through, false, exp_ser).map_err(|e| format!("Could not open {disk_name} for sprandom: {e}", disk_name = super::disk_label(disk_no)))?
     } else {
         let ident = o.ident.ok_or_else(|| "The test file was not prepared.".to_string())?;
         sys::open_async(path, true, o.unbuffered, o.write_through, ident).map_err(|e| format!("Could not open test file for sprandom: {e}"))?
@@ -792,6 +872,8 @@ mod cbw_engine_tests {
         let id = prepare(&file, size, &o, 77, &stop, &traffic, &|_| {}).unwrap();
         let o = Opts { flush_timeout_s: None, ident: Some(id), ..o };
         let p = crate::pts::PtsPlan {
+            strict: false,
+            report_fields: Default::default(),
             test: crate::pts::PtsTest::CompositeBlockSize,
             class: crate::pts::PtsClass::Enterprise,
             qd: None,

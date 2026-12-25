@@ -1,0 +1,9 @@
+/* A table of words, not of numbers: every column starts at its left edge. */
+.bn-table.idle-waits :is(caption, th, td) {
+  text-align: left;
+}
+
+.bn-table.idle-waits :is(th, td) {
+  padding-inline: var(--sp-2);
+  vertical-align: top;
+}

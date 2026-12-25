@@ -11,6 +11,7 @@ import { mixHex, luminance, rampAt } from "./color";
 import { readLiveTheme, useThemeTick } from "./hooks";
 import { recentRows } from "./series";
 import { ChartExport } from "../../ChartExport";
+import { csvCell } from "../../../export/chartRows";
 
 const DIV_MID = "#efefef";
 const DIV_POS = "#257de0";
@@ -80,7 +81,18 @@ export default function CorrelationMatrix({ rows, version }: { rows: readonly Sa
       </table>
       <div className="cb-head">
         <figcaption style={{ fontSize: "var(--fs-sm)", marginTop: "var(--sp-1)" }}>{caption}</figcaption>
-        <ChartExport />
+        <ChartExport
+          title="Spearman correlation matrix"
+          rows={() => ({
+            headers: ["Row metric", "Column metric", "Spearman rho", "Complete seconds (n)", "Excluded seconds"],
+            rows: data.ms.flatMap((a, i) =>
+              data.ms.map((b, j) => {
+                const c = data.cells[i][j];
+                return [a.label, b.label, csvCell(c.rho), c.n, c.excluded];
+              }),
+            ),
+          })}
+        />
       </div>
     </figure>
   );
@@ -146,7 +158,18 @@ export function QdSizeMatrix({ rows, version }: { rows: readonly Sample[]; versi
       </table>
       <div className="cb-head">
         <figcaption style={{ fontSize: "var(--fs-sm)", marginTop: "var(--sp-1)" }}>{caption}</figcaption>
-        <ChartExport />
+        <ChartExport
+          title={`Queue depth x size (${unit})`}
+          rows={() => ({
+            headers: ["Queue depth bin", "Request size bin", `Median (${unit})`, "Seconds (n)"],
+            rows: QD_BINS.flatMap((q, i) =>
+              SIZE_MATRIX_BINS.map((sz, j) => {
+                const c = cells[i][j];
+                return [q.label, sz.label, csvCell(c.median), c.n];
+              }),
+            ),
+          })}
+        />
       </div>
     </figure>
   );

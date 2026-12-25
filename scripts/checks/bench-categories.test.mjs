@@ -80,7 +80,7 @@ test("the Benchmark page: the pre-run refusal gates Start and the sections are h
   const runner = readFileSync(new URL("../../src/components/BenchRunner.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(runner, /ptsSerialRefusal|ptsRefusal/, "no serial-based PTS refusal: every drive is treated the same");
   const wiz = readFileSync(new URL("../../src/components/BenchSetupWizard.tsx", import.meta.url), "utf8");
-  assert.match(wiz, /id="bench-editor"[^>]*hidden=\{section !== "workloads"\}/);
+  assert.match(wiz, /id="bench-workload"[^>]*hidden=\{section !== "setup" && section !== "workloads"\}>[\s\S]*?id="bench-editor"[\s\S]*?<\/section>/);
 });
 
 test("a saved run from the removed cache-probe preset still opens in history: its label falls back to Custom, no throw", () => {

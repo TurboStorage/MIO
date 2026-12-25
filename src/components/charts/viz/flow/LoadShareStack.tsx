@@ -4,6 +4,7 @@
 import { useMemo, useRef } from "react";
 import "./flow.css";
 import type { ShareSample } from "./loadShareData";
+import { csvCell } from "../../../../export/chartRows";
 import { loadShare } from "./loadShareData";
 import { categoricalPalette, fmtBytes, isUnresolvedProgram, OTHER, programLabel } from "./shared";
 import { ChartExport } from "../../../ChartExport";
@@ -43,7 +44,27 @@ export function LoadShareStack({ samples, drive, fromT, toT, bucketMs = 5000, to
           <strong>Who is loading {drive}</strong> <span className="viz-flow-unit">100% = measured bytes in each {bucketMs / 1000} s bucket, stacked by program</span>
           <p className="viz-flow-take">{data.takeaway}</p>
         </figcaption>
-        <ChartExport />
+        <ChartExport
+          title={`Load share · ${drive}`}
+          rows={() => ({
+            headers: ["Timestamp (ISO)", "Drive", "Bucket (s)", "Program", "Bytes (B)", "Share (%)", "Unknown ops"],
+            rows: data.buckets.flatMap((b) =>
+              b == null
+                ? []
+                : b.parts.length
+                  ? b.parts.map((part) => [
+                      new Date(b.t).toISOString(),
+                      drive,
+                      bucketMs / 1000,
+                      part.prog,
+                      csvCell(part.bytes),
+                      csvCell(part.share * 100),
+                      b.unknownOps,
+                    ])
+                  : [[new Date(b.t).toISOString(), drive, bucketMs / 1000, "(unknown-byte ops)", "", "", b.unknownOps]],
+            ),
+          })}
+        />
       </div>
       <div className="viz-flow-box">
         <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="Load share by drive over time; the table below gives the same values" aria-describedby="viz-flow-load-table">

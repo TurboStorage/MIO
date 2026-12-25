@@ -201,7 +201,7 @@ function PurgePreflightPanel({ snapshot }: { snapshot: ProbeSnapshot }) {
         method,
         nsid,
         lbaf: flbasIdx,
-        sanicap: 0,
+        sanicap: id?.sanicap ?? 0,
         fna: 0,
         oacs: id?.oacs ?? 0,
         nn: id?.nn ?? 1,
@@ -225,7 +225,7 @@ function PurgePreflightPanel({ snapshot }: { snapshot: ProbeSnapshot }) {
 
   return (
     <details className="probe-purge-guard">
-      <summary>NVMe Format / Sanitize Preflight (Guarded)</summary>
+      <summary>NVMe erase preflight (guarded)</summary>
       <div className="probe-purge-body">
         <p className="probe-purge-warn">
           Evaluates all safety gates in <code>probe::purge::authorize()</code> (requires <code>MAPIO_PURGE_ENABLE=1</code>,{" "}
@@ -238,8 +238,8 @@ function PurgePreflightPanel({ snapshot }: { snapshot: ProbeSnapshot }) {
               <option value="sanitize_block">Sanitize — Block Erase (NSID 0)</option>
               <option value="sanitize_crypto">Sanitize — Crypto Erase (NSID 0)</option>
               <option value="sanitize_overwrite">Sanitize — Overwrite (NSID 0)</option>
-              <option value="format_user_data">Format NVM — User Data Erase</option>
-              <option value="format_crypto">Format NVM — Crypto Erase</option>
+              <option value="format_user_data">NVMe secure erase (user data)</option>
+              <option value="format_crypto">NVMe secure erase (crypto)</option>
             </select>
           </label>
           <label>

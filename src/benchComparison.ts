@@ -67,7 +67,7 @@ export function recordComparisonRun(plan: ComparisonPlan, index: number, run: Be
   if ((run.io_engine ?? "") !== arm.engine) return fail("Run engine does not match the comparison arm.");
   if (!!run.tracking_active !== !!arm.tracking || !!run.drive_telemetry !== !!arm.telemetry) return fail("Tracking or telemetry state does not match this comparison arm.");
   if (!run.results || run.results.length !== arm.profile.rows.length || run.results.some((result) => !result.test_spec)) return fail("Run is missing complete recorded row settings.");
-  const disqualifyingFlags = new Set(["cached_open_suspected", "quiet_gate_failed", "reads_may_be_synthetic", "collector_interference", "throttled", "link_downtrained", "above_link_ceiling", "engine_fallback", "ds_cpu_fallback", "stopped_partial", "partial_stopped", "errors_tolerated", "passthrough_not_overlapped"]);
+  const disqualifyingFlags = new Set(["cached_open_suspected", "quiet_gate_failed", "drive_not_quiet", "reads_may_be_synthetic", "collector_interference", "throttled", "link_downtrained", "above_link_ceiling", "engine_fallback", "ds_cpu_fallback", "stopped_partial", "partial_stopped", "errors_tolerated", "passthrough_not_overlapped"]);
   const invalidFlags = [...new Set(run.results.flatMap((result) => result.flags ?? []).filter((flag) => disqualifyingFlags.has(flag)))];
   if (invalidFlags.length) return fail(`Run has comparison-disqualifying validity flags: ${invalidFlags.join(", ")}.`);
   const cfg = toConfig(arm.profile, plan.target, expectedLabel);

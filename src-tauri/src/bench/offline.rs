@@ -137,6 +137,9 @@ pub struct Marker {
     /// The LBA format a Format was asked for (set with the hold, before the send).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub want: Option<Want>,
+    /// The Sanitize that was sent and the drive's log right before it (set with the hold, before the send).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sanitize: Option<crate::purge::sanitize::Armed>,
     /// The namespace id the hold was taken on (Linux). Recovery refuses a held namespace that is not this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nsid: Option<u32>,
@@ -275,7 +278,7 @@ impl FileMarkers {
         for path in self.paths_for(serial)? {
             match std::fs::read(&path) {
                 Ok(b) => {
-                    let unreadable = Marker { want: None, hold: Some("unknown".into()), serial: norm_serial(serial), model: String::new(), pid: 0, started_ms: 0, boot_ms: 0, tick_ms: 0, disk_number: 0, serial_hash: String::new(), nsid: None, boot_id: String::new(), proc_start: 0 };
+                    let unreadable = Marker { sanitize: None, want: None, hold: Some("unknown".into()), serial: norm_serial(serial), model: String::new(), pid: 0, started_ms: 0, boot_ms: 0, tick_ms: 0, disk_number: 0, serial_hash: String::new(), nsid: None, boot_id: String::new(), proc_start: 0 };
                     // A marker whose own serial is not the one its file name says is not trusted either.
                     let m = serde_json::from_slice::<Marker>(&b).ok().filter(|m| norm_serial(&m.serial) == norm_serial(serial)).unwrap_or(unreadable);
                     return Ok(Some((path, m)));
@@ -428,7 +431,7 @@ impl MarkerStore for FileMarkers {
             }
             let Some(serial) = p.file_stem().and_then(|s| s.to_str()).and_then(unhex) else { continue };
             let m = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<Marker>(&b).ok()).filter(|m| norm_serial(&m.serial) == norm_serial(&serial));
-            out.push(m.unwrap_or(Marker { want: None, hold: Some("unknown".into()), serial, model: String::new(), pid: 0, started_ms: 0, boot_ms: 0, tick_ms: 0, disk_number: 0, serial_hash: String::new(), nsid: None, boot_id: String::new(), proc_start: 0 }));
+            out.push(m.unwrap_or(Marker { sanitize: None, want: None, hold: Some("unknown".into()), serial, model: String::new(), pid: 0, started_ms: 0, boot_ms: 0, tick_ms: 0, disk_number: 0, serial_hash: String::new(), nsid: None, boot_id: String::new(), proc_start: 0 }));
         }
         Ok(out)
     }
@@ -551,6 +554,7 @@ struct Shared {
     hold: Mutex<Option<HoldReason>>,
     /// The LBA format the hold's Format was asked for; written to the marker with the hold.
     want: Mutex<Option<Want>>,
+    sanitize: Mutex<Option<crate::purge::sanitize::Armed>>,
     /// MapIO's own check (rescan, serial, sector size) passed: the format hold no longer forbids setting the disk online.
     verified: std::sync::atomic::AtomicBool,
     /// The per-serial lock: held as long as this disk is held offline (and a marker exists).
@@ -575,6 +579,7 @@ impl Shared {
         let want_format = cur.is_some_and(|r| r.is_media());
         if !want_format {
             *lock(&self.want) = None;
+            *lock(&self.sanitize) = None;
         }
         if !self.owns {
             return Ok(()); // the user's own offline: no marker of ours
@@ -584,7 +589,9 @@ impl Shared {
             Ok(Some(mut m)) => {
                 let new = if want_format { Some(kind.to_string()) } else if r.is_none() { None } else { m.hold.clone() };
                 let new_want = if want_format { lock(&self.want).clone() } else if r.is_none() { None } else { m.want.clone() };
-                if m.hold != new || m.want != new_want {
+                let new_sanitize = if want_format { *lock(&self.sanitize) } else if r.is_none() { None } else { m.sanitize };
+                if m.hold != new || m.want != new_want || m.sanitize != new_sanitize {
+                    m.sanitize = new_sanitize;
                     m.hold = new;
                     m.want = new_want;
                     self.store.put(&m).map_err(|e| format!("the offline marker could not be updated ({e})"))?;
@@ -752,7 +759,7 @@ impl Registry {
                 // The disk is not there to be checked: the marker stays so the next start (or the check) reports the unverified Format.
                 *done = Some(Ok(Was::Gone));
                 drop(done);
-                self.push_open_notice(s, &format!("is not present, and a Format or Sanitize may have changed it. {}", s.advice()));
+                self.push_open_notice(s, &format!("is not present, and a secure erase or Sanitize may have changed it. {}", s.advice()));
                 lock(&self.active).retain(|a| !Arc::ptr_eq(a, s));
                 Ok(Was::Gone)
             }
@@ -807,7 +814,7 @@ impl Registry {
         // Only a Format whose new size is waiting for the check (or one whose last check failed), with the run stopped and no worker
         // flag, may be brought online by the check.
         if !matches!(*lock(&s.hold), Some(HoldReason::FormatChanged | HoldReason::FormatUnverified | HoldReason::SanitizeUnverified)) {
-            return Err(format!("The disk with serial {want} is not waiting for MapIO's check (its hold is not a Format or Sanitize with no worker flag); it stays offline."));
+            return Err(format!("The disk with serial {want} is not waiting for MapIO's check (its hold is not a secure erase or Sanitize with no worker flag); it stays offline."));
         }
         if !s.run_over.load(std::sync::atomic::Ordering::Acquire) {
             return Err(format!("The run holding the disk with serial {want} has not stopped; MapIO's check does not run and the disk stays offline."));
@@ -888,7 +895,7 @@ pub fn sanitize_advice() -> &'static str {
 /// The closing instruction of an operator text: set the disk online only when no Format may have changed it unverified.
 pub fn online_advice(format_hold: bool) -> &'static str {
     if format_hold {
-        "Do not set this disk online yourself: a Format may have changed its sector size. Retry MapIO's verify-and-bring-online: the Verify and bring online button in MapIO's Drives view (or `mapio-bench format-check`) (MapIO's check is required)."
+        "Do not set this disk online yourself: a secure erase may have changed its sector size. Retry MapIO's verify-and-bring-online: the Verify and bring online button in MapIO's Drives view (or `mapio-bench format-check`) (MapIO's check is required)."
     } else {
         "Set it online in Disk Management or with `Set-Disk -IsOffline $false`, or restart Windows (the offline is not persistent)."
     }
@@ -898,10 +905,10 @@ pub fn hold_message(serial: &str, reason: HoldReason) -> String {
     match reason {
         HoldReason::Workers => format!("The disk with serial {serial} is left offline: a benchmark worker's I/O could not be confirmed finished, so it may still be writing. Set it online in Disk Management or restart Windows (the offline is not persistent)."),
         HoldReason::Panicked => format!("The disk with serial {serial} is left offline: the run panicked while workers may still be writing. Set it online in Disk Management or restart Windows (the offline is not persistent)."),
-        HoldReason::FormatUnverified => format!("The disk with serial {serial} is left offline: a Format may have changed its sector size and MapIO did not verify it. Do not set this disk online until its sector size and layout have been checked."),
+        HoldReason::FormatUnverified => format!("The disk with serial {serial} is left offline: a secure erase may have changed its sector size and MapIO did not verify it. Do not set this disk online until its sector size and layout have been checked."),
         HoldReason::SanitizeUnverified => format!("The disk with serial {serial} is left offline: a Sanitize may have run and MapIO did not verify the drive's state. Do not set this disk online until MapIO's check (the Verify and bring online button in MapIO's Drives view (or `mapio-bench format-check`)) has passed."),
         HoldReason::SanitizeWithWorkers => format!("The disk with serial {serial} is left offline: a Sanitize may have run and MapIO did not verify the drive's state, and a benchmark worker's I/O could not be confirmed finished, so it may still be writing. Do not set this disk online until MapIO's check (the Verify and bring online button in MapIO's Drives view (or `mapio-bench format-check`)) has passed."),
-        HoldReason::FormatWithWorkers => format!("The disk with serial {serial} is left offline: a Format may have changed its sector size and MapIO did not verify it, and a benchmark worker's I/O could not be confirmed finished, so it may still be writing. Do not set this disk online until its sector size and layout have been checked."),
+        HoldReason::FormatWithWorkers => format!("The disk with serial {serial} is left offline: a secure erase may have changed its sector size and MapIO did not verify it, and a benchmark worker's I/O could not be confirmed finished, so it may still be writing. Do not set this disk online until its sector size and layout have been checked."),
         HoldReason::FormatChanged => format!("The disk with serial {serial} is left offline: its sector size changed. MapIO checks it (rescan, serial, sector size) before bringing it back; do not set it online yourself."),
     }
 }
@@ -955,7 +962,7 @@ impl OfflineGuard {
             None => {}
             Some(m) if m.hold.is_some() => {
                 // After a reboot, offline or online: the Format state is still unverified. Only MapIO's check clears it.
-                return Err(refuse(format!("MapIO left a marker for this disk after a {}: state unverified; run MapIO's check (the Verify and bring online button in MapIO's Drives view (or `mapio-bench format-check`)) before any purge or raw run. {} The marker is kept", match m.hold.as_deref() { Some("sanitize") => "Sanitize", Some("format") => "Format", _ => "Format or Sanitize (the marker cannot be read)" }, if m.hold.as_deref() == Some("sanitize") { sanitize_advice() } else { online_advice(true) })));
+                return Err(refuse(format!("MapIO left a marker for this disk after a {}: state unverified; run MapIO's check (the Verify and bring online button in MapIO's Drives view (or `mapio-bench format-check`)) before any purge or raw run. {} The marker is kept", match m.hold.as_deref() { Some("sanitize") => "Sanitize", Some("format") => "secure erase", _ => "secure erase or Sanitize (the marker cannot be read)" }, if m.hold.as_deref() == Some("sanitize") { sanitize_advice() } else { online_advice(true) })));
             }
             Some(m) if earlier_boot(&m, boot) => {
                 let _ = store.remove(&serial);
@@ -970,12 +977,12 @@ impl OfflineGuard {
         if was_offline {
             // The user's own offline (or one that is not MapIO's to touch): nothing to change and nothing to restore, but the
             // per-serial lock stays held for the run, so two runs cannot raw-write the same disk at once.
-            let shared = Arc::new(Shared { want: Mutex::new(None), backend: backend.clone(), store, serial: serial.clone(), model: model.to_string(), serial_hash: serial_hash.to_string(), disk, owns: false, timing, done: Mutex::new(None), run_over: std::sync::atomic::AtomicBool::new(false), hold: Mutex::new(None), verified: std::sync::atomic::AtomicBool::new(false), _lock: lock });
+            let shared = Arc::new(Shared { sanitize: Mutex::new(None), want: Mutex::new(None), backend: backend.clone(), store, serial: serial.clone(), model: model.to_string(), serial_hash: serial_hash.to_string(), disk, owns: false, timing, done: Mutex::new(None), run_over: std::sync::atomic::AtomicBool::new(false), hold: Mutex::new(None), verified: std::sync::atomic::AtomicBool::new(false), _lock: lock });
             return Ok(Some(OfflineGuard { shared, reg: reg.clone(), finished: false }));
         }
-        let marker = Marker { want: None, hold: None, serial: serial.clone(), model: model.to_string(), pid: std::process::id(), started_ms: now_ms(), boot_ms: boot.wall_ms, tick_ms: boot.tick_ms, disk_number: disk, serial_hash: serial_hash.to_string(), nsid: None, boot_id: String::new(), proc_start: 0 };
+        let marker = Marker { sanitize: None, want: None, hold: None, serial: serial.clone(), model: model.to_string(), pid: std::process::id(), started_ms: now_ms(), boot_ms: boot.wall_ms, tick_ms: boot.tick_ms, disk_number: disk, serial_hash: serial_hash.to_string(), nsid: None, boot_id: String::new(), proc_start: 0 };
         store.put(&marker).map_err(|e| refuse(format!("could not record the offline state first ({e}); the disk was not changed")))?;
-        let shared = Arc::new(Shared { want: Mutex::new(None), backend: backend.clone(), store, serial: serial.clone(), model: model.to_string(), serial_hash: serial_hash.to_string(), disk, owns: true, timing, done: Mutex::new(None), run_over: std::sync::atomic::AtomicBool::new(false), hold: Mutex::new(None), verified: std::sync::atomic::AtomicBool::new(false), _lock: lock });
+        let shared = Arc::new(Shared { sanitize: Mutex::new(None), want: Mutex::new(None), backend: backend.clone(), store, serial: serial.clone(), model: model.to_string(), serial_hash: serial_hash.to_string(), disk, owns: true, timing, done: Mutex::new(None), run_over: std::sync::atomic::AtomicBool::new(false), hold: Mutex::new(None), verified: std::sync::atomic::AtomicBool::new(false), _lock: lock });
         if !was_offline {
             let set = backend.set_offline(disk, &serial, true);
             let now = backend.is_offline(disk, &serial);
@@ -1035,7 +1042,7 @@ impl OfflineGuard {
             // A disk the user had offline stays theirs; but a Format that may have changed it needs a notice: it must not be set online unchecked.
             if let Some(r) = hold.filter(|r| r.is_media()) {
                 let _ = self.shared.set_hold(Some(HoldReason::FormatUnverified));
-                let what = if r.is_sanitize() { "a Sanitize may have run" } else if r == HoldReason::FormatChanged { "a Format changed its sector size" } else { "a Format may have changed its sector size" };
+                let what = if r.is_sanitize() { "a Sanitize may have run" } else if r == HoldReason::FormatChanged { "a secure erase changed its sector size" } else { "a secure erase may have changed its sector size" };
                 let workers = if matches!(r, HoldReason::FormatWithWorkers | HoldReason::SanitizeWithWorkers) { " A benchmark worker's I/O could also not be confirmed finished, so it may still be writing." } else { "" };
                 let e = format!("The disk with serial {} was offline before this run, and {what}; MapIO did not bring it online and did not verify it.{workers} {}", self.shared.serial, if r.is_sanitize() { sanitize_advice() } else { online_advice(true) });
                 self.push_left_offline(&e);
@@ -1083,7 +1090,7 @@ impl OfflineGuard {
         *lock(&self.shared.want) = want;
         if let Err(e) = self.shared.set_hold(Some(initial)) {
             let _ = self.shared.set_hold(None);
-            return Err(fail(format!("The hold could not be recorded before the {} ({e}); nothing was sent.", if initial.is_sanitize() { "Sanitize" } else { "Format" })));
+            return Err(fail(format!("The hold could not be recorded before the {} ({e}); nothing was sent.", if initial.is_sanitize() { "Sanitize" } else { "secure erase" })));
         }
         let gate = || self.pre_send_check();
         let r = f(&gate); // a panic in here leaves the hold set: the guard's drop reports the format state
@@ -1095,6 +1102,11 @@ impl OfflineGuard {
             }
         }
         r
+    }
+
+    /// What tells the planned Sanitize from an older one. Written to the marker with the next hold, before the send.
+    pub fn plan_sanitize(&self, armed: Option<crate::purge::sanitize::Armed>) {
+        *lock(&self.shared.sanitize) = armed;
     }
 
     /// Record why the disk must not be restored (None: clear it). Exit and a panic then report this reason.
@@ -1254,22 +1266,51 @@ pub fn check_format_marker(reg: &Registry, store: &dyn MarkerStore, backend: &dy
     Ok(was)
 }
 
+/// What Verify may say about the erase itself. Only a Sanitize leaves a log; `log_note` is that log's text (`None`: proven).
+/// A Format leaves nothing on the drive that shows it ran: a matching sector size can be the old one.
+pub(crate) fn proof_note(hold: Option<&str>, log_note: Option<String>) -> Option<String> {
+    if hold == Some("sanitize") {
+        return log_note;
+    }
+    Some("NOT PROVEN: nothing on the drive shows that the secure erase ran. The old data may still be on the drive.".into())
+}
+
+/// What the wait after a verified hold is called in the results; `unproven` is the text of `sanitize_after_hold`.
+fn hold_wait_name(unproven: Option<&str>) -> &'static str {
+    if unproven.is_some() { "an erase that is not proven" } else { "an erase" }
+}
+
+/// The text after a verified hold. An erase that is not proven leads, and nothing is called passed.
+fn hold_result(serial: &str, state: &str, unproven: Option<&str>) -> String {
+    let serial = norm_serial(serial);
+    match unproven {
+        Some(why) => format!("{why} The disk with serial {serial} is {state}; its marker was removed."),
+        None => format!("The disk with serial {serial} passed MapIO's check and is {state}; its marker was removed."),
+    }
+}
+
 /// Windows: the Verify and bring online button in MapIO's Drives view (or `mapio-bench format-check`): MapIO's check (rescan, Identify serial, sector size) for a disk with a format marker.
 #[cfg(windows)]
 pub fn run_format_check(serial: &str, identify_serial: &str, want_bytes: u32) -> Result<String, String> {
     let (backend, store) = production()?;
     let reg = global();
+    let mut note = None;
+    let marker = store.get(&norm_serial(serial)).ok().flatten();
+    let hold = marker.as_ref().and_then(|m| m.hold.clone());
+    let armed = marker.and_then(|m| m.sanitize);
     let w = check_format_marker(&reg, store.as_ref(), backend.as_ref(), serial, Timing::DEFAULT, |disk, kind, _want| {
         for l in super::runner::verify_formatted(disk, serial, identify_serial, want_bytes)? {
             eprintln!("MapIO: verify: {l}");
         }
-        // After a Sanitize the Sanitize Status log (81h) must also show a completed, successful sanitize.
+        // After a Sanitize the Sanitize Status log (81h) decides too, against the reading before the send.
         if kind == "sanitize" {
-            crate::purge::sanitize_completed(disk)?;
+            note = crate::purge::sanitize_after_hold(disk, armed.as_ref())?;
         }
         Ok(())
     })?;
-    Ok(format!("The disk with serial {} passed MapIO's check ({w:?}); the format marker was removed.", norm_serial(serial)))
+    let note = proof_note(hold.as_deref(), note);
+    super::idle_wait::owe(&[serial, identify_serial], hold_wait_name(note.as_deref()), 0);
+    Ok(hold_result(serial, &format!("online ({w:?})"), note.as_deref()))
 }
 
 /// A disk MapIO left after a Format or Sanitize (or a marker it cannot read): what the app lists next to the Verify and bring online button.
@@ -1289,7 +1330,7 @@ pub fn list_unverified(store: &dyn MarkerStore) -> Result<Vec<MarkerInfo>, Strin
 /// The app button's check: like `run_format_check`, but nobody types anything. In order: Windows' serial for the disk must be the marker's (before
 /// anything touches the disk, the rescan included); the drive's Identify serial must be the one recorded with the hold; the drive must report
 /// the LBA format the Format asked for (the marker's, not whatever it reports now; a marker with none falls back to the current state); then
-/// Windows' own view (rescan, serial, logical sector size) must agree; after a Sanitize the Sanitize Status log must show a completed sanitize.
+/// Windows' own view (rescan, serial, logical sector size) must agree; after a Sanitize the Sanitize Status log must show no running or failed one.
 /// Only a pass brings the disk online and removes the marker. A disk this process still holds (its run over) goes through the registry.
 #[allow(clippy::too_many_arguments)] // each argument is a separate input; a parameter struct would be a design change
 pub fn verify_marker_auto(
@@ -1313,10 +1354,10 @@ pub fn verify_marker_auto(
         let need = match &want {
             Some(w) => {
                 if n(&ident) != n(&w.ident) {
-                    return Err(format!("the drive's Identify serial {ident:?} is not the {:?} recorded with the Format", w.ident));
+                    return Err(format!("the drive's Identify serial {ident:?} is not the {:?} recorded with the secure erase", w.ident));
                 }
                 if lbaf != w.lbaf || bytes != w.bytes {
-                    return Err(format!("the drive reports LBA format {lbaf} ({bytes}-byte sectors), not the {} ({} bytes) the Format asked for", w.lbaf, w.bytes));
+                    return Err(format!("the drive reports LBA format {lbaf} ({bytes}-byte sectors), not the {} ({} bytes) the secure erase asked for", w.lbaf, w.bytes));
                 }
                 w.bytes
             }
@@ -1347,7 +1388,11 @@ pub fn unverified_markers() -> Result<Vec<MarkerInfo>, String> {
     let (_, store) = production()?;
     list_unverified(store.as_ref())
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn unverified_markers() -> Result<Vec<MarkerInfo>, String> {
+    list_unverified(&super::sys::marker_store()?)
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn unverified_markers() -> Result<Vec<MarkerInfo>, String> {
     Ok(Vec::new())
 }
@@ -1357,6 +1402,11 @@ pub fn unverified_markers() -> Result<Vec<MarkerInfo>, String> {
 pub fn verify_and_bring_online(serial: &str) -> Result<String, String> {
     let (backend, store) = production()?;
     let reg = global();
+    let note = std::cell::RefCell::new(None);
+    let ident = std::cell::RefCell::new(String::new());
+    let marker = store.get(&norm_serial(serial)).ok().flatten();
+    let hold = marker.as_ref().and_then(|m| m.hold.clone());
+    let armed = marker.and_then(|m| m.sanitize);
     let w = verify_marker_auto(
         &reg,
         store.as_ref(),
@@ -1364,15 +1414,25 @@ pub fn verify_and_bring_online(serial: &str) -> Result<String, String> {
         serial,
         Timing::DEFAULT,
         |d| super::sys::physical_info(d).map(|i| i.serial),
-        crate::purge::identify_state,
+        |d| crate::purge::identify_state_held(d).inspect(|s| *ident.borrow_mut() = s.0.clone()),
         |d, s, i, b| super::runner::verify_formatted(d, s, i, b).map(|_| ()),
-        crate::purge::sanitize_completed,
+        |d| crate::purge::sanitize_after_hold(d, armed.as_ref()).map(|n| *note.borrow_mut() = n),
     )?;
-    Ok(format!("The disk with serial {} passed MapIO's check ({w:?}); it is online and the marker was removed.", norm_serial(serial)))
+    // The erase may have run: the next benchmark waits for a quiet drive, as after one that was proven.
+    let note = proof_note(hold.as_deref(), note.into_inner());
+    super::idle_wait::owe(&[serial, &ident.borrow()], hold_wait_name(note.as_deref()), 0);
+    Ok(hold_result(serial, &format!("online ({w:?})"), note.as_deref()))
 }
-#[cfg(not(windows))]
+/// Linux: the Verify button. MapIO holds the disk with an exclusive open there, so a pass frees it.
+#[cfg(target_os = "linux")]
+pub fn verify_and_bring_online(serial: &str) -> Result<String, String> {
+    let note = super::sys::verify_held_disk(serial)?;
+    super::idle_wait::owe(&[serial], hold_wait_name(note.as_deref()), 0);
+    Ok(hold_result(serial, "free again", note.as_deref()))
+}
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn verify_and_bring_online(_serial: &str) -> Result<String, String> {
-    Err("Verify and bring online is Windows only.".into())
+    Err("Verify is not built for this system.".into())
 }
 
 static GLOBAL: std::sync::OnceLock<Arc<Registry>> = std::sync::OnceLock::new();
@@ -1441,7 +1501,7 @@ fn describe(markers: &[Marker], r: &Recovered) -> String {
     match r {
         Recovered::Cleared(s) => format!("{} is online; a leftover MapIO marker was removed.", label(find(s), s)),
         Recovered::FormatUnverified(s) => match find(s).and_then(|m| m.hold.as_deref()) {
-            Some("format") => format!("{} was left by MapIO after a Format that may have changed its sector size: format state unverified; run MapIO's check (the Verify and bring online button in MapIO's Drives view (or `mapio-bench format-check`)). No purge or raw run is started on it until then. {} MapIO left it as it is.", label(find(s), s), online_advice(true)),
+            Some("format") => format!("{} was left by MapIO after a secure erase that may have changed its sector size: format state unverified; run MapIO's check (the Verify and bring online button in MapIO's Drives view (or `mapio-bench format-check`)). No purge or raw run is started on it until then. {} MapIO left it as it is.", label(find(s), s), online_advice(true)),
             Some("sanitize") => format!("{} was left by MapIO after a Sanitize that may have run: its state is unverified; run MapIO's check (the Verify and bring online button in MapIO's Drives view (or `mapio-bench format-check`)). No purge or raw run is started on it until then. {} MapIO left it as it is.", label(find(s), s), sanitize_advice()),
             _ => format!("{} has a MapIO marker that could not be read: format state unknown; run MapIO's check (the Verify and bring online button in MapIO's Drives view (or `mapio-bench format-check`)). No purge or raw run is started on it until then. {} MapIO left it as it is.", label(find(s), s), online_advice(true)),
         },
@@ -1561,6 +1621,18 @@ pub fn drain_failures() -> Vec<String> {
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn a_verified_format_marker_is_never_reported_as_a_proven_erase() {
+        for hold in [Some("format"), Some("unknown"), None] {
+            let note = proof_note(hold, None);
+            let text = hold_result("S-1", "free again", note.as_deref());
+            assert!(text.starts_with("NOT PROVEN") && !text.contains("passed"), "{hold:?}: {text}");
+            assert_eq!(hold_wait_name(note.as_deref()), "an erase that is not proven");
+        }
+        assert_eq!(proof_note(Some("sanitize"), None), None, "the drive's own log proved it");
+        assert_eq!(proof_note(Some("sanitize"), Some("NOT PROVEN: x".into())).as_deref(), Some("NOT PROVEN: x"));
+    }
 
     #[derive(Clone)]
     struct FakeDisk {
@@ -1713,7 +1785,7 @@ mod tests {
     }
 
     fn mk(serial: &str, boot_ms: u64) -> Marker {
-        Marker { want: None, hold: None, serial: serial.into(), model: String::new(), pid: 1, started_ms: 1, boot_ms, tick_ms: if boot_ms == 0 { 0 } else { TICK }, disk_number: 0, serial_hash: format!("hash-{}", norm_serial(serial)), nsid: None, boot_id: String::new(), proc_start: 0 }
+        Marker { sanitize: None, want: None, hold: None, serial: serial.into(), model: String::new(), pid: 1, started_ms: 1, boot_ms, tick_ms: if boot_ms == 0 { 0 } else { TICK }, disk_number: 0, serial_hash: format!("hash-{}", norm_serial(serial)), nsid: None, boot_id: String::new(), proc_start: 0 }
     }
 
     #[test]
@@ -2356,7 +2428,7 @@ mod tests {
         #[test]
         fn markers_round_trip_by_serial_and_the_file_name_hides_nothing_unsafe() {
             let Some((s, d)) = store("offline-markers") else { return };
-            let m = Marker { want: None, hold: None, serial: "WD-WX\\12/3".into(), model: "M".into(), pid: 7, started_ms: 9, boot_ms: 5, tick_ms: 1, disk_number: 2, serial_hash: String::new(), nsid: None, boot_id: String::new(), proc_start: 0 };
+            let m = Marker { sanitize: None, want: None, hold: None, serial: "WD-WX\\12/3".into(), model: "M".into(), pid: 7, started_ms: 9, boot_ms: 5, tick_ms: 1, disk_number: 2, serial_hash: String::new(), nsid: None, boot_id: String::new(), proc_start: 0 };
             s.put(&m).unwrap();
             let names: Vec<_> = std::fs::read_dir(d.join("offline-markers")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
             assert_eq!(names.len(), 1, "no temp file left behind: {names:?}");
@@ -2408,7 +2480,7 @@ mod tests {
             // Links at the old temp name and at the marker's own name.
             std::os::unix::fs::symlink(&victim, dir.join(format!("{}.tmp", hex("AAA")))).unwrap();
             std::os::unix::fs::symlink(&victim, dir.join(format!("{}.json", hex("AAA")))).unwrap();
-            s.put(&Marker { want: None, hold: None, serial: "AAA".into(), model: String::new(), pid: 1, started_ms: 1, boot_ms: 1, tick_ms: 1, disk_number: 1, serial_hash: String::new(), nsid: None, boot_id: String::new(), proc_start: 0 }).unwrap();
+            s.put(&Marker { sanitize: None, want: None, hold: None, serial: "AAA".into(), model: String::new(), pid: 1, started_ms: 1, boot_ms: 1, tick_ms: 1, disk_number: 1, serial_hash: String::new(), nsid: None, boot_id: String::new(), proc_start: 0 }).unwrap();
             assert_eq!(std::fs::read(&victim).unwrap(), b"original", "the victim file was not touched");
             assert!(!is_link(&dir.join(format!("{}.json", hex("AAA")))), "the marker replaced the link, it did not follow it");
             assert_eq!(s.get("AAA").unwrap().unwrap().pid, 1);
@@ -2422,7 +2494,7 @@ mod tests {
             let Some((s, d)) = store("offline-markers-mismatch") else { return };
             let dir = d.join("offline-markers");
             std::fs::create_dir_all(&dir).unwrap();
-            let body = serde_json::to_vec(&Marker { want: None, hold: None, serial: "OTHER".into(), model: "M".into(), pid: 1, started_ms: 1, boot_ms: 5, tick_ms: 1, disk_number: 1, serial_hash: String::new(), nsid: None, boot_id: String::new(), proc_start: 0 }).unwrap();
+            let body = serde_json::to_vec(&Marker { sanitize: None, want: None, hold: None, serial: "OTHER".into(), model: "M".into(), pid: 1, started_ms: 1, boot_ms: 5, tick_ms: 1, disk_number: 1, serial_hash: String::new(), nsid: None, boot_id: String::new(), proc_start: 0 }).unwrap();
             std::fs::write(dir.join(format!("{}.json", hex("MINE"))), body).unwrap();
             let m = s.get("MINE").unwrap().unwrap();
             assert_eq!((m.serial.as_str(), m.boot_ms), ("MINE", 0), "the file name decides which disk; the content is not trusted");
@@ -2516,7 +2588,7 @@ mod tests {
         let f = Fake::with(&[(7, "EEE", false)]);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let g = take(&reg, &f, "EEE").unwrap().unwrap();
-            let _: Result<(), ()> = g.with_format_hold(HoldReason::FormatUnverified, None, |_gate| -> Result<(), ()> { assert_eq!(reg.active_count(), 0, "held while the Format may be sending"); panic!("boom in the Format round") }, |_| true, |_| false, |_| ());
+            let _: Result<(), ()> = g.with_format_hold(HoldReason::FormatUnverified, None, |_gate| -> Result<(), ()> { assert_eq!(reg.active_count(), 0, "held while the secure erase may be sending"); panic!("boom in the secure erase step") }, |_| true, |_| false, |_| ());
         }));
         assert!(r.is_err());
         let fails = reg.take_failures();
@@ -2541,7 +2613,7 @@ mod tests {
     #[test]
     fn a_restart_reports_a_format_hold_from_the_marker_without_a_set_online_instruction() {
         let f = Fake::with(&[(10, "HHH", true)]);
-        f.markers.lock().unwrap().insert("HHH".into(), Marker { want: None, hold: Some("format".into()), ..mk("HHH", BOOT) });
+        f.markers.lock().unwrap().insert("HHH".into(), Marker { sanitize: None, want: None, hold: Some("format".into()), ..mk("HHH", BOOT) });
         let reg = Registry::new();
         let found = recover_stale(&reg, f.as_ref(), f.as_ref(), b(BOOT));
         let markers: Vec<Marker> = f.markers.lock().unwrap().values().cloned().collect();
@@ -2558,7 +2630,7 @@ mod tests {
     }
 
     fn format_marker(f: &Arc<Fake>, serial: &str) {
-        f.markers.lock().unwrap().insert(serial.into(), Marker { want: None, hold: Some("format".into()), ..mk(serial, BOOT) });
+        f.markers.lock().unwrap().insert(serial.into(), Marker { sanitize: None, want: None, hold: Some("format".into()), ..mk(serial, BOOT) });
     }
 
     #[test]
@@ -2626,7 +2698,7 @@ mod tests {
             None,
             |gate| {
                 answer = Some(gate());
-                Err::<(), String>("stopped before the Format round".into())
+                Err::<(), String>("stopped before the secure erase step".into())
             },
             |_| false,
             |_| false,
@@ -2767,7 +2839,7 @@ mod tests {
         let g = take(&reg, &f, "SAN").unwrap().unwrap();
         g.note_hold(Some(HoldReason::SanitizeUnverified));
         let out = reg.restore_all();
-        assert!(out[0].contains("Sanitize") && !out[0].contains("Format") && !out[0].contains("Disk Management"), "{out:?}");
+        assert!(out[0].contains("Sanitize") && !out[0].contains("secure erase") && !out[0].contains("Disk Management"), "{out:?}");
         assert_eq!(f.markers.lock().unwrap().get("SAN").and_then(|m| m.hold.clone()).as_deref(), Some("sanitize"));
         drop(g);
         drop(reg);
@@ -2780,7 +2852,7 @@ mod tests {
     #[test]
     fn an_unreadable_marker_is_state_unknown_and_never_removed() {
         let f = Fake::with(&[(23, "UNK", false)]);
-        f.markers.lock().unwrap().insert("UNK".into(), Marker { want: None, hold: Some("unknown".into()), ..mk("UNK", BOOT) });
+        f.markers.lock().unwrap().insert("UNK".into(), Marker { sanitize: None, want: None, hold: Some("unknown".into()), ..mk("UNK", BOOT) });
         let out = recover_stale(&Registry::new(), f.as_ref(), f.as_ref(), b(BOOT));
         assert_eq!(out, vec![Recovered::FormatUnverified("UNK".into())]);
         assert!(f.markers.lock().unwrap().contains_key("UNK"));
@@ -2795,7 +2867,23 @@ mod tests {
         let reg = Arc::new(Registry::new());
         let f = Fake::with(&[(24, "USR", true)]);
         let g = take(&reg, &f, "USR").unwrap().unwrap();
-        assert!(!g.owns(), "the runner refuses a Format when the guard does not own the offline");
+        assert!(!g.owns(), "the runner refuses a secure erase when the guard does not own the offline");
+    }
+
+    #[test]
+    fn the_reading_before_a_sanitize_is_in_the_marker_before_the_send_and_goes_when_nothing_was_sent() {
+        use crate::purge::{sanitize::{Armed, SanitizeAction}, SanitizeReading};
+        let armed = Armed { action: SanitizeAction::Block, before: SanitizeReading { sos: 1, scdw10: 2, ..Default::default() } };
+        for sent in [true, false] {
+            let f = Fake::with(&[(7, "ARM", false)]);
+            let reg = Arc::new(Registry::new());
+            let g = take(&reg, &f, "ARM").unwrap().unwrap();
+            g.plan_sanitize(Some(armed));
+            let mut seen = None;
+            let _ = g.with_format_hold(HoldReason::SanitizeUnverified, None, |_gate| { seen = f.markers.lock().unwrap().get("ARM").and_then(|m| m.sanitize); Err::<(), &str>("x") }, |_| sent, |_| false, |s| Box::leak(s.into_boxed_str()) as &str);
+            assert_eq!(seen, Some(armed), "recorded before the send");
+            assert_eq!(f.markers.lock().unwrap().get("ARM").and_then(|m| m.sanitize), sent.then_some(armed));
+        }
     }
 
     #[test]
@@ -2809,15 +2897,15 @@ mod tests {
         assert!(r.is_err());
         assert_eq!(f.markers.lock().unwrap().get("PLN").and_then(|m| m.hold.clone()).as_deref(), Some("sanitize"));
         let fails = reg.take_failures();
-        assert!(fails.iter().any(|m| m.contains("Sanitize")) && !fails.iter().any(|m| m.contains("Format")), "{fails:?}");
+        assert!(fails.iter().any(|m| m.contains("Sanitize")) && !fails.iter().any(|m| m.contains("secure erase")), "{fails:?}");
         drop(reg);
         let mut seen = String::new();
         let e = check_format_marker(&Registry::new(), f.as_ref(), f.as_ref(), "PLN", T0, |_, k, _| { seen = k.to_string(); Err("Sanitize Status log shows 2".into()) }).unwrap_err();
         assert_eq!(seen, "sanitize");
-        assert!(e.contains("Sanitize") && !e.contains("Format") && !e.contains("Disk Management"), "{e}");
+        assert!(e.contains("Sanitize") && !e.contains("secure erase") && !e.contains("Disk Management"), "{e}");
         assert!(f.markers.lock().unwrap().contains_key("PLN"));
         let e = take_at(&Arc::new(Registry::new()), &f, "PLN", 30, BOOT).err().unwrap();
-        assert!(e.contains("Sanitize") && !e.contains("a Format"), "{e}");
+        assert!(e.contains("Sanitize") && !e.contains("a secure erase"), "{e}");
     }
 
     fn want(l: u8, b: u32) -> Want {
@@ -2916,6 +3004,7 @@ mod marker_spelling_tests {
 
     fn marker(serial: &str, pid: u32) -> Marker {
         Marker {
+            sanitize: None,
             want: None,
             hold: Some("format".into()),
             serial: serial.into(),
@@ -2965,6 +3054,7 @@ mod marker_exact_file_tests {
 
     fn marker(serial: &str, pid: u32) -> Marker {
         Marker {
+            sanitize: None,
             want: None,
             hold: Some("format".into()),
             serial: serial.into(),

@@ -28,13 +28,13 @@ pub(super) fn trim_share(path: &std::path::Path, size: u64, pct: u32, o: &Opts, 
     }
     let bytes = trim_span(size, pct);
     if bytes == 0 {
-        return Ok(TrimRecord { pct, bytes_requested: 0, method: "none: the share rounds to no whole 4 KiB unit".into(), ranges_processed: None });
+        return Ok(TrimRecord { pct, bytes_requested: 0, method: "none: the share rounds to no whole 4 KiB unit".into(), ranges_processed: None, idle_wait: None });
     }
     let ident = o.ident.ok_or_else(|| "TRIM percent: the test file has no identity to open against".to_string())?;
     let f = sys::open_sync(path, true, o.unbuffered, o.write_through, ident).map_err(|e| format!("TRIM percent: could not open the test file for TRIM: {e}"))?;
     let call = sys::trim_range(&f, 0, bytes).map_err(|e| format!("TRIM of {pct}% of the test file was refused by the OS: {e}"))?;
     check_trim_processed(1, call.ranges_processed).map_err(|e| format!("TRIM of {pct}% of the test file: {e}"))?;
-    Ok(TrimRecord { pct, bytes_requested: bytes, method: call.method.into(), ranges_processed: call.ranges_processed })
+    Ok(TrimRecord { pct, bytes_requested: bytes, method: call.method.into(), ranges_processed: call.ranges_processed, idle_wait: None })
 }
 
 /// Why a TRIM may not touch this file, or None. An existing file (MapIO did not create it), a run with read-back

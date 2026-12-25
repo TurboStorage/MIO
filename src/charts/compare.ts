@@ -467,7 +467,7 @@ export const TOOL_COLORS: Record<string, string> = {
   MapIO: "#22d3ee",
   fio: "#fbb024",
   diskspd: "#3b82f6",
-  iometer: "#fb7185",
+  iometer: "#ff895b",
   crystaldiskmark: "#34d399",
   "fio-t-io_uring": "#f97316",
   ioping: "#60a5fa",

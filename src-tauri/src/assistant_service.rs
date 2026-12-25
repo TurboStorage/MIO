@@ -64,75 +64,377 @@ const MODEL_SIZE: u64 = 5_027_783_488;
 const MODEL_SHA256: &str = "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785";
 const MODEL_URL: &str = "https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q4_K_M.gguf";
 
-fn copy_verified(mut input: impl std::io::Read, mut output: impl std::io::Write, size: u64, expected: &str, canceled: impl Fn() -> bool, mut progress: impl FnMut(u64)) -> Result<(), String> {
+const SMALL_MODEL_NAME: &str = "Qwen3-1.7B-Q4_K_M.gguf";
+const SMALL_MODEL_URL: &str = "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf";
+
+#[derive(serde::Serialize, Clone)]
+pub struct DownloadProgress {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub label: String,
+}
+
+fn copy_stream(
+    mut input: impl std::io::Read,
+    mut output: impl std::io::Write,
+    expected_size: Option<u64>,
+    expected_sha256: Option<&str>,
+    canceled: impl Fn() -> bool,
+    mut progress: impl FnMut(u64),
+) -> Result<(), String> {
     use sha2::{Digest, Sha256};
-    let mut hash = Sha256::new();
+    let mut hash = expected_sha256.map(|_| Sha256::new());
     let mut total = 0u64;
     let mut buffer = [0u8; 65536];
     loop {
-        if canceled() { return Err("Download canceled; the .partial file is incomplete".into()); }
-        let n = input.read(&mut buffer).map_err(|e| format!("Download interrupted; the .partial file is incomplete: {e}"))?;
+        if canceled() { return Err("Download canceled.".into()); }
+        let n = input.read(&mut buffer).map_err(|e| format!("Download interrupted: {e}"))?;
         if n == 0 { break; }
         total = total.checked_add(n as u64).ok_or("Download is too large")?;
-        if total > size { return Err("Download exceeded the expected size; the .partial file is incomplete".into()); }
-        output.write_all(&buffer[..n]).map_err(|e| format!("Cannot save download; the .partial file is incomplete: {e}"))?;
-        hash.update(&buffer[..n]);
+        if let Some(limit) = expected_size {
+            if total > limit { return Err("Download exceeded the expected size.".into()); }
+        }
+        output.write_all(&buffer[..n]).map_err(|e| format!("Cannot save download: {e}"))?;
+        if let Some(h) = hash.as_mut() { h.update(&buffer[..n]); }
         progress(total);
     }
-    if total != size || format!("{:x}", hash.finalize()) != expected { return Err("Model checksum or size did not match; the .partial file is incomplete".into()); }
+    if let Some(limit) = expected_size {
+        if total != limit { return Err("Download size did not match the expected size.".into()); }
+    }
+    if let (Some(h), Some(expected)) = (hash, expected_sha256) {
+        if format!("{:x}", h.finalize()) != expected {
+            return Err("Model checksum did not match.".into());
+        }
+    }
     Ok(())
+}
+
+#[cfg(test)]
+fn copy_verified(input: impl std::io::Read, output: impl std::io::Write, size: u64, expected: &str, canceled: impl Fn() -> bool, progress: impl FnMut(u64)) -> Result<(), String> {
+    copy_stream(input, output, Some(size), Some(expected), canceled, progress)
 }
 
 fn model_directory() -> Result<PathBuf, String> {
     Ok(assistant_directory()?.join("models"))
 }
 
-#[tauri::command]
-pub fn assistant_model_destination() -> Result<String, String> {
-    Ok(model_directory()?.join(MODEL_NAME).to_string_lossy().into_owned())
+fn runtime_directory() -> Result<PathBuf, String> {
+    Ok(assistant_directory()?.join("bin"))
+}
+
+fn ensure_safe_dir(dir: &Path) -> Result<(), String> {
+    if let Some(parent) = dir.parent() {
+        if let Some(grand) = parent.parent() {
+            if crate::settings::is_reparse_point(grand) { return Err("Data directory cannot be a link".into()); }
+            std::fs::create_dir_all(grand).map_err(|e| format!("Cannot create directory: {e}"))?;
+        }
+        if crate::settings::is_reparse_point(parent) { return Err("Assistant directory cannot be a link".into()); }
+        std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create directory: {e}"))?;
+    }
+    if crate::settings::is_reparse_point(dir) { return Err("Target directory cannot be a link".into()); }
+    std::fs::create_dir_all(dir).map_err(|e| format!("Cannot create directory: {e}"))?;
+    if crate::settings::is_reparse_point(dir) { return Err("Target directory cannot be a link".into()); }
+    Ok(())
+}
+
+fn remove_file_quiet(path: &Path) {
+    let _ = std::fs::remove_file(path);
+}
+
+fn download_client(timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() < 8 && attempt.url().scheme() == "https" {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
+        .user_agent("MapIO-Cell/1.0")
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+fn resolve_download_spec(model_id: Option<&str>, custom_url: Option<&str>) -> Result<(String, String, Option<u64>, Option<&'static str>), String> {
+    if let Some(raw) = custom_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if !raw.starts_with("https://huggingface.co/") {
+            return Err("Custom GGUF URL must start with https://huggingface.co/".into());
+        }
+        let path_part = raw.split('?').next().unwrap_or(raw);
+        let file_name = path_part.rsplit('/').next().unwrap_or("").trim();
+        if file_name.is_empty() || !file_name.to_ascii_lowercase().ends_with(".gguf") || file_name.contains("..") || file_name.contains('\\') {
+            return Err("Custom URL must point directly to a .gguf file.".into());
+        }
+        return Ok((file_name.to_owned(), raw.to_owned(), None, None));
+    }
+    match model_id.unwrap_or("qwen3_8b") {
+        "qwen3_1_7b" => Ok((SMALL_MODEL_NAME.to_owned(), SMALL_MODEL_URL.to_owned(), None, None)),
+        _ => Ok((MODEL_NAME.to_owned(), MODEL_URL.to_owned(), Some(MODEL_SIZE), Some(MODEL_SHA256))),
+    }
 }
 
 #[tauri::command]
-pub async fn assistant_download_model(app: tauri::AppHandle, service: State<'_, AssistantService>) -> Result<String, String> {
+pub fn assistant_model_destination(model_id: Option<String>) -> Result<String, String> {
+    let name = if model_id.as_deref() == Some("qwen3_1_7b") { SMALL_MODEL_NAME } else { MODEL_NAME };
+    Ok(model_directory()?.join(name).to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn assistant_cancel_download(service: State<'_, AssistantService>) -> bool {
+    service.gate.cancel_generation()
+}
+
+fn find_llama_server_in_dir(dir: &Path) -> Option<PathBuf> {
+    let mut stack = vec![(dir.to_path_buf(), 0u8)];
+    while let Some((cur, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&cur) else { continue; };
+        for entry in entries.filter_map(Result::ok) {
+            let p = entry.path();
+            if p.is_file() && is_llama_server(&p) {
+                return Some(p);
+            }
+            if p.is_dir() && depth < 3 {
+                stack.push((p, depth + 1));
+            }
+        }
+    }
+    None
+}
+
+fn download_runtime_blocking(app: &tauri::AppHandle, cancel: &std::sync::atomic::AtomicBool) -> Result<String, String> {
+    use tauri::Emitter;
+    let bin_dir = runtime_directory()?;
+    ensure_safe_dir(&bin_dir)?;
+    if let Some(existing) = find_llama_server_in_dir(&bin_dir) {
+        return Ok(existing.to_string_lossy().into_owned());
+    }
+    let client = download_client(600)?;
+    let _ = app.emit("cell-model-download", DownloadProgress { downloaded: 0, total: None, label: "Finding latest llama-server release…".into() });
+    let release: serde_json::Value = client
+        .get("https://api.github.com/repos/ggml-org/llama.cpp/releases/latest")
+        .send()
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| format!("Could not query llama.cpp releases: {e}"))?
+        .json()
+        .map_err(|e| format!("Invalid release metadata from GitHub: {e}"))?;
+    let assets = release.get("assets").and_then(serde_json::Value::as_array).ok_or("No assets found in llama.cpp release")?;
+    let asset = if cfg!(windows) {
+        assets.iter().find(|a| {
+            let n = a.get("name").and_then(serde_json::Value::as_str).unwrap_or("").to_ascii_lowercase();
+            n.ends_with(".zip") && n.contains("win") && n.contains("x64") && (n.contains("cpu") || n.contains("vulkan"))
+        })
+    } else {
+        assets.iter().find(|a| {
+            let n = a.get("name").and_then(serde_json::Value::as_str).unwrap_or("").to_ascii_lowercase();
+            (n.ends_with(".tar.gz") || n.ends_with(".zip")) && n.contains("ubuntu") && n.contains("x64")
+        })
+    }.ok_or("No compatible prebuilt llama-server binary found for this platform")?;
+    let url = asset.get("browser_download_url").and_then(serde_json::Value::as_str).ok_or("Release asset missing download URL")?;
+    let name = asset.get("name").and_then(serde_json::Value::as_str).unwrap_or("llama-server.zip");
+    let expected_size = asset.get("size").and_then(serde_json::Value::as_u64);
+    let archive_path = bin_dir.join(format!("{name}.partial"));
+    remove_file_quiet(&archive_path);
+    let res = (|| -> Result<String, String> {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&archive_path)
+            .map_err(|e| format!("Cannot create runtime download file: {e}"))?;
+        let mut response = client.get(url).send().and_then(|r| r.error_for_status())
+            .map_err(|e| format!("Runtime download failed: {e}"))?;
+        let mut last = std::time::Instant::now();
+        copy_stream(
+            &mut response,
+            &mut file,
+            expected_size,
+            None,
+            || cancel.load(std::sync::atomic::Ordering::Acquire),
+            |total| {
+                if last.elapsed() >= std::time::Duration::from_millis(250) {
+                    let _ = app.emit("cell-model-download", DownloadProgress { downloaded: total, total: expected_size, label: "Downloading llama-server runtime…".into() });
+                    last = std::time::Instant::now();
+                }
+            },
+        )?;
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        let _ = app.emit("cell-model-download", DownloadProgress { downloaded: expected_size.unwrap_or(0), total: expected_size, label: "Extracting llama-server…".into() });
+        if name.to_ascii_lowercase().ends_with(".zip") {
+            let f = std::fs::File::open(&archive_path).map_err(|e| e.to_string())?;
+            let mut archive = zip::ZipArchive::new(f).map_err(|e| format!("Cannot open runtime zip: {e}"))?;
+            for i in 0..archive.len() {
+                let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+                let Some(rel) = entry.enclosed_name().map(PathBuf::from) else { continue; };
+                let out_path = bin_dir.join(rel);
+                if entry.is_dir() {
+                    let _ = std::fs::create_dir_all(&out_path);
+                } else {
+                    if let Some(p) = out_path.parent() { let _ = std::fs::create_dir_all(p); }
+                    let mut out = std::fs::File::create(&out_path).map_err(|e| e.to_string())?;
+                    std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+                }
+            }
+        } else {
+            let status = std::process::Command::new("tar")
+                .args(["-xzf"])
+                .arg(&archive_path)
+                .arg("-C")
+                .arg(&bin_dir)
+                .status()
+                .map_err(|e| format!("Cannot extract runtime archive: {e}"))?;
+            if !status.success() { return Err("Extracting runtime archive failed".into()); }
+        }
+        remove_file_quiet(&archive_path);
+        find_llama_server_in_dir(&bin_dir)
+            .map(|p| p.to_string_lossy().into_owned())
+            .ok_or_else(|| "Downloaded archive did not contain llama-server".into())
+    })();
+    if res.is_err() {
+        remove_file_quiet(&archive_path);
+    }
+    res
+}
+
+#[tauri::command]
+pub async fn assistant_download_runtime(app: tauri::AppHandle, service: State<'_, AssistantService>) -> Result<String, String> {
+    if crate::local_fixture::enabled() { return Err("Runtime downloads are disabled in native fixture mode".into()); }
+    let mut lease = service.gate.begin_generation()?;
+    let cancel = lease.cancel_token();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = download_runtime_blocking(&app, &cancel);
+        lease.confirm_quiescent();
+        result
+    }).await.map_err(|e| format!("Runtime download task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn assistant_download_model(
+    app: tauri::AppHandle,
+    service: State<'_, AssistantService>,
+    model_id: Option<String>,
+    custom_url: Option<String>,
+) -> Result<String, String> {
     use tauri::Emitter;
     if crate::local_fixture::enabled() { return Err("Model downloads are disabled in native fixture mode".into()); }
+    let (file_name, url, expected_size, expected_sha256) = resolve_download_spec(model_id.as_deref(), custom_url.as_deref())?;
     let mut lease = service.gate.begin_generation()?;
     let cancel = lease.cancel_token();
     tauri::async_runtime::spawn_blocking(move || {
         let result = (|| -> Result<String, String> {
-        let dir = model_directory()?;
-        let assistant = dir.parent().ok_or("Invalid model directory")?;
-        let data = assistant.parent().ok_or("Invalid model directory")?;
-        for path in [data, assistant, dir.as_path()] {
-            if crate::settings::is_reparse_point(path) { return Err("Model directory cannot be a link".into()); }
-            std::fs::create_dir_all(path).map_err(|e| format!("Cannot create model directory: {e}"))?;
-            if crate::settings::is_reparse_point(path) { return Err("Model directory cannot be a link".into()); }
-        }
-        let destination = dir.join(MODEL_NAME);
-        let partial = dir.join(format!("{MODEL_NAME}.partial"));
-        if destination.exists() || crate::settings::is_reparse_point(&destination) { return Err("The model destination already exists; select it instead".into()); }
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&partial).map_err(|e| format!("Cannot create incomplete download (an earlier .partial file may need removal): {e}"))?;
-        let client = reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() < 5 && attempt.url().scheme() == "https" { attempt.follow() } else { attempt.stop() }
-        })).timeout(std::time::Duration::from_secs(3600)).build().map_err(|e| e.to_string())?;
-        let mut response = client.get(MODEL_URL).send().and_then(|r| r.error_for_status()).map_err(|e| format!("Model download failed; the .partial file is incomplete: {e}"))?;
-        if response.status() != reqwest::StatusCode::OK || response.content_length().is_some_and(|n| n != MODEL_SIZE) { return Err("Unexpected model download size or response; the .partial file is incomplete".into()); }
-        let mut last = std::time::Instant::now();
-        copy_verified(&mut response, &mut file, MODEL_SIZE, MODEL_SHA256, || cancel.load(std::sync::atomic::Ordering::Acquire), |total| {
-            if last.elapsed() >= std::time::Duration::from_millis(500) { let _ = app.emit("cell-model-download", total); last = std::time::Instant::now(); }
-        })?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        drop(file);
-        if destination.exists() || crate::settings::is_reparse_point(&destination) || crate::settings::is_reparse_point(&dir) { return Err("Model destination changed during download; the .partial file was retained".into()); }
-        // A hard link fails if a destination appeared after the check. Both names
-        // are in the same directory, and the incomplete name remains on failure.
-        std::fs::hard_link(&partial, &destination).map_err(|e| format!("Cannot finalize verified model: {e}"))?;
-        std::fs::remove_file(&partial).map_err(|e| format!("Model verified, but the incomplete link could not be removed: {e}"))?;
-        Ok(destination.to_string_lossy().into_owned())
+            let dir = model_directory()?;
+            ensure_safe_dir(&dir)?;
+            let destination = dir.join(&file_name);
+            let partial = dir.join(format!("{file_name}.partial"));
+            if destination.exists() && !crate::settings::is_reparse_point(&destination) {
+                return Ok(destination.to_string_lossy().into_owned());
+            }
+            if crate::settings::is_reparse_point(&destination) {
+                return Err("Model destination cannot be a link".into());
+            }
+            remove_file_quiet(&partial);
+            let res = (|| -> Result<String, String> {
+                let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&partial)
+                    .map_err(|e| format!("Cannot create download file: {e}"))?;
+                let client = download_client(3600)?;
+                let mut response = client.get(&url).send().and_then(|r| r.error_for_status())
+                    .map_err(|e| format!("Model download failed: {e}"))?;
+                let total_expected = expected_size.or_else(|| response.content_length());
+                if let (Some(exp), Some(actual)) = (expected_size, response.content_length()) {
+                    if actual != exp { return Err("Unexpected model download size from server.".into()); }
+                }
+                let mut last = std::time::Instant::now();
+                let label = format!("Downloading {file_name}…");
+                let _ = app.emit("cell-model-download", DownloadProgress { downloaded: 0, total: total_expected, label: label.clone() });
+                copy_stream(
+                    &mut response,
+                    &mut file,
+                    expected_size,
+                    expected_sha256,
+                    || cancel.load(std::sync::atomic::Ordering::Acquire),
+                    |total| {
+                        if last.elapsed() >= std::time::Duration::from_millis(250) {
+                            let _ = app.emit("cell-model-download", DownloadProgress { downloaded: total, total: total_expected, label: label.clone() });
+                            last = std::time::Instant::now();
+                        }
+                    },
+                )?;
+                file.sync_all().map_err(|e| e.to_string())?;
+                drop(file);
+                if destination.exists() || crate::settings::is_reparse_point(&destination) || crate::settings::is_reparse_point(&dir) {
+                    return Err("Model destination changed during download.".into());
+                }
+                std::fs::hard_link(&partial, &destination).map_err(|e| format!("Cannot finalize downloaded model: {e}"))?;
+                remove_file_quiet(&partial);
+                Ok(destination.to_string_lossy().into_owned())
+            })();
+            if res.is_err() {
+                remove_file_quiet(&partial);
+            }
+            res
         })();
         lease.confirm_quiescent();
         result
     }).await.map_err(|e| format!("Model download task failed: {e}"))?
+}
+
+fn api_key_env_var(provider: &str) -> Option<&'static str> {
+    match provider {
+        "openai" => Some("OPENAI_API_KEY"),
+        "anthropic" => Some("ANTHROPIC_API_KEY"),
+        "xai" => Some("XAI_API_KEY"),
+        "gemini" => Some("GEMINI_API_KEY"),
+        _ => None,
+    }
+}
+
+pub fn resolve_api_key(provider: &str) -> Result<String, String> {
+    if let Ok(entry) = keyring::Entry::new("com.eyesonflash.mapio", &format!("cell:{provider}")) {
+        if let Ok(secret) = entry.get_password() {
+            if !secret.trim().is_empty() {
+                return Ok(secret.trim().to_owned());
+            }
+        }
+    }
+    if let Some(var) = api_key_env_var(provider) {
+        if let Ok(val) = std::env::var(var) {
+            if !val.trim().is_empty() {
+                return Ok(val.trim().to_owned());
+            }
+        }
+    }
+    Ok(String::new())
+}
+
+#[derive(serde::Serialize)]
+pub struct ApiKeyStatus {
+    pub stored: bool,
+    pub env_var: Option<String>,
+}
+
+#[tauri::command]
+pub fn assistant_set_api_key(provider: String, api_key: String) -> Result<(), String> {
+    if !crate::assistant_store::is_cloud_provider(&provider) {
+        return Err("API keys are only supported for cloud providers".into());
+    }
+    let entry = keyring::Entry::new("com.eyesonflash.mapio", &format!("cell:{provider}"))
+        .map_err(|e| format!("Keychain unavailable: {e}"))?;
+    let trimmed = api_key.trim();
+    if trimmed.is_empty() {
+        let _ = entry.delete_credential();
+        Ok(())
+    } else {
+        entry.set_password(trimmed).map_err(|e| format!("Could not save API key to OS keychain: {e}"))
+    }
+}
+
+#[tauri::command]
+pub fn assistant_has_api_key(provider: String) -> ApiKeyStatus {
+    let stored = keyring::Entry::new("com.eyesonflash.mapio", &format!("cell:{provider}"))
+        .ok()
+        .and_then(|e| e.get_password().ok())
+        .is_some_and(|s| !s.trim().is_empty());
+    let env_var = api_key_env_var(&provider).and_then(|var| {
+        std::env::var(var).ok().filter(|v| !v.trim().is_empty()).map(|_| var.to_owned())
+    });
+    ApiKeyStatus { stored, env_var }
 }
 
 #[derive(serde::Serialize)]
@@ -148,8 +450,8 @@ pub struct LocalRuntime { path: String }
 #[derive(serde::Serialize)]
 pub struct LocalModelCatalog { models: Vec<LocalModel>, runtimes: Vec<LocalRuntime> }
 
-const DISCOVERY_MAX_ENTRIES: usize = 512;
-const DISCOVERY_MAX_DEPTH: u8 = 2;
+const DISCOVERY_MAX_ENTRIES: usize = 1024;
+const DISCOVERY_MAX_DEPTH: u8 = 4;
 
 fn is_projector_model(path: &Path) -> bool {
     path.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
@@ -199,14 +501,18 @@ fn local_discovery_roots() -> Vec<PathBuf> {
     // MapIO's managed location is first among the default application paths.
     if let Some(base) = local_app_data.as_ref() {
         add_discovery_root(&mut roots, base.join("MapIO").join("assistant").join("models"));
+        add_discovery_root(&mut roots, base.join("MapIO").join("assistant").join("bin"));
         add_discovery_root(&mut roots, base.join("llama.cpp"));
     }
     if let Some(home) = home.as_ref() {
         add_discovery_root(&mut roots, home.join("Models"));
         add_discovery_root(&mut roots, home.join("models"));
         add_discovery_root(&mut roots, home.join("llama.cpp"));
+        add_discovery_root(&mut roots, home.join(".lmstudio").join("models"));
+        add_discovery_root(&mut roots, home.join(".cache").join("lm-studio").join("models"));
         add_discovery_root(&mut roots, home.join(".cache").join("huggingface").join("hub"));
         add_discovery_root(&mut roots, home.join(".local").join("share").join("mapio").join("assistant").join("models"));
+        add_discovery_root(&mut roots, home.join(".local").join("share").join("mapio").join("assistant").join("bin"));
     }
     if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
         add_discovery_root(&mut roots, PathBuf::from(xdg).join("mapio").join("assistant").join("models"));
@@ -232,12 +538,15 @@ fn scan_discovery_root(root: &Path, models: &mut Vec<LocalModel>, runtimes: &mut
             *budget -= 1;
             let path = entry.path();
             let Ok(file_type) = entry.file_type() else { continue; };
-            if file_type.is_symlink() || crate::settings::is_reparse_point(&path) { continue; }
+            let is_hf_cache = root.to_string_lossy().to_ascii_lowercase().contains("huggingface");
+            if (file_type.is_symlink() || crate::settings::is_reparse_point(&path)) && !(is_hf_cache && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))) {
+                continue;
+            }
             if file_type.is_dir() {
                 if depth < DISCOVERY_MAX_DEPTH { pending.push((path, depth + 1)); }
                 continue;
             }
-            if !file_type.is_file() { continue; }
+            if !(file_type.is_file() || (is_hf_cache && file_type.is_symlink())) { continue; }
             if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("gguf")) && !is_projector_model(&path) {
                 if let Ok(metadata) = entry.metadata() { models.push(LocalModel { path: path.to_string_lossy().into_owned(), bytes: metadata.len() }); }
             } else if is_llama_server(&path) {
@@ -255,6 +564,16 @@ fn discover_local_catalog(roots: &[PathBuf]) -> LocalModelCatalog {
     for root in roots {
         let mut budget = DISCOVERY_MAX_ENTRIES;
         scan_discovery_root(root, &mut models, &mut runtimes, &mut budget);
+    }
+    // Also check PATH for llama-server.
+    if let Some(path_var) = std::env::var_os("PATH") {
+        let exe_name = if cfg!(windows) { "llama-server.exe" } else { "llama-server" };
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(exe_name);
+            if candidate.is_file() {
+                runtimes.push(LocalRuntime { path: candidate.to_string_lossy().into_owned() });
+            }
+        }
     }
     models.sort_by_key(|model| {
         let name = model.path.to_ascii_lowercase();
@@ -335,7 +654,7 @@ mod discovery_tests {
         std::fs::create_dir(&directory).unwrap();
         let preferred = directory.join("Qwen3-8B-Q4_K_M.gguf");
         let other = directory.join("other.gguf");
-        let projector = directory.join("mmproj-Gemma-4-12B-Heretic.gguf");
+        let projector = directory.join("mmproj-Gemma-4-12B.gguf");
         let unrelated = directory.join("ignore.txt");
         for path in [&preferred, &other, &projector, &unrelated] { std::fs::write(path, b"fixture").unwrap(); }
         let models = discover_models(&directory).unwrap();
@@ -351,10 +670,10 @@ mod discovery_tests {
     fn automatic_discovery_is_bounded_and_finds_runtime_without_loading_files() {
         let directory = std::env::temp_dir().join(format!("mapio-local-discovery-{}", std::process::id()));
         let nested = directory.join("download").join("snapshot");
-        let too_deep = nested.join("too-deep");
+        let too_deep = nested.join("d3").join("d4").join("too-deep");
         std::fs::create_dir_all(&too_deep).unwrap();
         let preferred = nested.join("Qwen3-8B-Q4_K_M.gguf");
-        let projector = nested.join("mmproj-Gemma-4-12B-Heretic.gguf");
+        let projector = nested.join("mmproj-Gemma-4-12B.gguf");
         let runtime = directory.join("llama-server");
         let ignored = too_deep.join("ignored.gguf");
         std::fs::write(&preferred, b"fixture model bytes").unwrap();
@@ -441,9 +760,11 @@ pub(crate) fn assistant_directory() -> Result<PathBuf, String> {
         return Ok(directory);
     }
     if let Some(directory) = crate::local_fixture::assistant_data_dir()? { return Ok(directory); }
-    #[cfg(windows)]
+    #[cfg(test)]
+    let base = crate::bench::profile_guard::data_dir().join("MapIO");
+    #[cfg(all(windows, not(test)))]
     let base = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is unavailable")?).join("MapIO");
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(test)))]
     let base = {
         let root = if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") { PathBuf::from(xdg) } else { PathBuf::from(std::env::var_os("HOME").ok_or("HOME is unavailable")?).join(".local/share") };
         if !root.is_absolute() { return Err("XDG_DATA_HOME or HOME must resolve to an absolute path".into()); }

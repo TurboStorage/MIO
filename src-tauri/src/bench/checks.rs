@@ -567,6 +567,32 @@ fn q16t2() -> TestSpec {
     TestSpec { qd: 16, threads: 2, ..spec("q") }
 }
 
+/// The result's `warm_source` of a write row given as JSON fields on top of a 1 MiB QD8 write.
+fn recorded_warm(change: serde_json::Value) -> Option<bool> {
+    let mut row = serde_json::json!({"name": "w", "bs": 1048576, "qd": 8, "threads": 1, "seq": true, "read_pct": 0});
+    row.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+    let s: TestSpec = serde_json::from_value(row).unwrap();
+    build_result(input(&s, vec![wout(10, 1.0, 0.0, Some(1.0))], "batch")).warm_source
+}
+
+#[test]
+fn a_result_records_warming_only_when_a_worker_of_the_row_warmed() {
+    use serde_json::json;
+    let linux = cfg!(target_os = "linux");
+    let stream = |bs: u64, qd: u32, read_pct: u32| json!({"name": "s", "bs": bs, "qd": qd, "threads": 1, "seq": true, "read_pct": read_pct});
+    assert_eq!(recorded_warm(json!({})), Some(true), "1 MiB writes warm by default on both systems");
+    assert_eq!(recorded_warm(json!({"warm_source": false})), Some(false));
+    assert_eq!(recorded_warm(json!({"read_pct": 100})), Some(false), "a read row has no write source");
+    assert_eq!(recorded_warm(json!({"bs": 4096})), Some(linux));
+    assert_eq!(recorded_warm(json!({"dedupe_pct": 90})), Some(true));
+    assert_eq!(recorded_warm(json!({"dedupe_pct": 100})), Some(false), "every write sends the shared buffer");
+    assert_eq!(recorded_warm(json!({"size_mix": [{"bs": 4096, "pct": 50}, {"bs": 1048576, "pct": 50}]})), Some(linux));
+    // Each stream decides with its own size and depth, whatever the row itself says.
+    assert_eq!(recorded_warm(json!({"streams": [stream(1 << 20, 1, 0), stream(4096, 8, 0)]})), Some(linux));
+    assert_eq!(recorded_warm(json!({"streams": [stream(1 << 20, 1, 0), stream(1 << 20, 8, 100)]})), Some(false), "one request at a time, and reads");
+    assert_eq!(recorded_warm(json!({"bs": 4096, "qd": 1, "streams": [stream(1 << 20, 8, 0), stream(4096, 1, 100)]})), Some(true));
+}
+
 #[test]
 fn worker_accounting_matches_the_old_per_request_accounting() {
     // A mock completion stream for two workers: (worker, ms since measuring began, latency µs, read?, bytes).
@@ -967,6 +993,39 @@ fn quiet_thresholds_move_the_pass_line_they_are_given() {
     assert!(quiet_disk_ok_with(5_000_000, 10, 0.3, &loud));
     assert!(!quiet_disk_ok_with(100_000, 400, 0.3, &loud), "IOPS over the setting fail");
     assert!(!quiet_disk_ok_with(0, 0, 0.0, &loud));
+}
+
+#[test]
+fn a_quiet_check_that_could_not_read_a_counter_is_not_a_pass() {
+    let g = QuietGateCfg::default();
+    let calm = [Some(1.0); 5];
+    // CPU calm, disk counters missing: never "passed", and never "the machine was busy" either.
+    let why = quiet_measured(&calm, None, &g).unwrap_err();
+    assert!(why.contains("Disk quiet gate unavailable") && why.contains("not verified"), "{why}");
+    assert!(matches!(quiet_outcome(Err(why.clone()), &g), Ok(QuietVerdict::Unchecked(_))));
+    let strict = QuietGateCfg { refuse: true, ..QuietGateCfg::default() };
+    assert_eq!(quiet_outcome(Err(why.clone()), &strict), Err(why));
+    // The CPU counters missing read the same way; a busy CPU stays "not quiet" whatever the disk counters say.
+    let cpu = quiet_measured(&[None; 5], Some(0.1), &g).unwrap_err();
+    assert!(matches!(quiet_outcome(Err(cpu), &g), Ok(QuietVerdict::Unchecked(_))));
+    let busy = quiet_measured(&[Some(60.0); 5], None, &g).unwrap_err();
+    assert!(matches!(quiet_outcome(Err(busy), &g), Ok(QuietVerdict::NotQuiet(_))));
+    assert!(quiet_measured(&calm, Some(0.1), &g).unwrap().starts_with("passed"));
+}
+
+#[test]
+fn a_test_that_completed_no_io_has_no_iops_and_is_flagged() {
+    let s = spec("none");
+    let r = build_result(PassInput { bins: vec![0; 10], el: 1.0, ..input(&s, vec![wout(0, 0.0, 0.0, Some(0.0))], "batch") });
+    assert_eq!(r.iops, 0.0, "no completed request is never shown as one");
+    assert!(r.flags.iter().any(|f| f == "no_io_completed"), "{:?}", r.flags);
+    let some = build_result(PassInput { bins: vec![4096; 10], el: 1.0, ..input(&s, vec![wout(10, 1.0, 0.0, Some(1.0))], "batch") });
+    assert!(!some.flags.iter().any(|f| f == "no_io_completed"));
+    // One empty pass beside a measured one: the row has a result, and its spread says the passes differ.
+    let row = combine_passes(None, vec![r.clone(), some]).unwrap();
+    assert!(row.ops_r + row.ops_w > 0 && !row.flags.iter().any(|f| f == "no_io_completed"), "{:?}", row.flags);
+    let none = combine_passes(None, vec![r.clone(), r]).unwrap();
+    assert!(none.flags.iter().any(|f| f == "no_io_completed"));
 }
 
 #[test]

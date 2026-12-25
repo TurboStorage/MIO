@@ -7,6 +7,14 @@ export const BENCH_ROW_MIME = "application/x-mapio-bench-row";
 /** dataTransfer type carrying a new step kind from the "+ Add Step" bar. */
 export const BENCH_STEP_MIME = "application/x-mapio-bench-step";
 
+export type ActiveBenchDrag = { kind: "row"; id: string } | { kind: "step"; step: StepKind } | null;
+
+/** Module-level fallback drag state so HTML5 dragover/drop always responds in WebView2/Chromium. */
+let activeDrag: ActiveBenchDrag = null;
+export function setActiveBenchDrag(drag: ActiveBenchDrag): void { activeDrag = drag; }
+export function getActiveBenchDrag(): ActiveBenchDrag { return activeDrag; }
+export function clearActiveBenchDrag(): void { activeDrag = null; }
+
 export type StepKind = "workload" | "precond" | "sprandom" | "trim" | "idle";
 
 export const STEP_KINDS: readonly StepKind[] = ["workload", "precond", "sprandom", "trim", "idle"];

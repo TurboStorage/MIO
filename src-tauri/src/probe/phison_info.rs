@@ -24,8 +24,8 @@ use serde::Serialize;
 use crate::probe::identify::parse_identify_controller;
 use crate::probe::vuc::{PhisonProtectionState, PhisonSecurityLevel, PhisonSystemInfo};
 
-/// PCI Vendor ID of Phison (Vendor-P) controllers.
-pub const VENDOR_P_VID: u16 = 0x1987;
+/// PCI vendor ID of Phison controllers.
+pub const PHISON_VID: u16 = 0x1987;
 /// The opt-in the CLI and the UI both require. Without it nothing is opened.
 pub const OPT_IN_FLAG: &str = "--i-understand-vendor-command";
 /// Drives this read is allowed on, as exact (Identify model, Identify firmware) pairs.
@@ -94,7 +94,7 @@ pub fn ident_from_identify(page: &[u8]) -> Result<Ident, String> {
 
 /// The gate on the Identify data: Phison vendor ID, and an exact (model, firmware) pair from ALLOWED.
 pub fn gate(id: &Ident) -> Result<(), String> {
-    if id.vid != VENDOR_P_VID {
+    if id.vid != PHISON_VID {
         return Err(format!("refused: PCI vendor 0x{:04x} is not Phison (0x1987)", id.vid));
     }
     if !ALLOWED.iter().any(|(m, f)| *m == id.model && *f == id.firmware) {
@@ -222,6 +222,42 @@ pub fn read_info_page<T: Tunnel>(t: &mut T) -> Result<Vec<u8>, String> {
     clean(&t.receive(SPSP_COMPLETION, COMPLETION_BYTES, INFO_TIMEOUT_S).map_err(|e| format!("info: {e}"))?, "info")?;
     Ok(page)
 }
+
+/// A tunnel whose every command goes out under the adapter rule, within a turn the caller holds for the whole exchange:
+/// the data step returns what the command before it asked for. None for a drive behind no USB adapter.
+#[cfg(any(windows, test))]
+struct Gated<'a, T: Tunnel> {
+    inner: T,
+    usb: Option<(&'a drive_routes::bridge::Turn, &'a drive_routes::Driver)>,
+}
+
+#[cfg(any(windows, test))]
+impl<T: Tunnel> Gated<'_, T> {
+    fn through<R>(&mut self, command: impl FnOnce(&mut T) -> Result<R, String>) -> Result<R, String> {
+        let Some((turn, driver)) = self.usb else { return command(&mut self.inner) };
+        let (inner, mut why) = (&mut self.inner, None);
+        turn.send(driver, || {
+            command(inner).map_err(|error| {
+                why = Some(error);
+                drive_routes::Failure::Refused
+            })
+        })
+        .map_err(|_| why.unwrap_or_else(|| ADAPTER_LEFT_ALONE.into()))
+    }
+}
+
+#[cfg(any(windows, test))]
+impl<T: Tunnel> Tunnel for Gated<'_, T> {
+    fn send(&mut self, spsp: u16, data: &[u8], timeout_s: u32) -> Result<(), String> {
+        self.through(|tunnel| tunnel.send(spsp, data, timeout_s))
+    }
+    fn receive(&mut self, spsp: u16, len: usize, timeout_s: u32) -> Result<Vec<u8>, String> {
+        self.through(|tunnel| tunnel.receive(spsp, len, timeout_s))
+    }
+}
+
+#[cfg(any(windows, test))]
+const ADAPTER_LEFT_ALONE: &str = "The USB adapter was slow or did not answer, or another question is out to it, so this read was not sent.";
 
 /// The transfers `read_info_page` makes, in order, for the report.
 pub fn exchanges() -> Vec<Exchange> {
@@ -364,7 +400,7 @@ mod platform {
                 w(&mut q, 20, 4096);
                 let input = q.clone();
                 let mut out = q;
-                match ioctl(h, IOCTL_STORAGE_QUERY_PROPERTY, &input, &mut out) {
+                match crate::drive_query::usb_paced(disk, || ioctl(h, IOCTL_STORAGE_QUERY_PROPERTY, &input, &mut out)) {
                     Some(_) => {
                         let off = u32::from_le_bytes(out[8 + 16..8 + 20].try_into().unwrap()) as usize;
                         let base = 8 + off;
@@ -453,9 +489,14 @@ mod platform {
         let path = format!("\\\\.\\PhysicalDrive{disk}");
         let h = open_dev(&path, GENERIC_READ | GENERIC_WRITE)
             .ok_or_else(|| format!("cannot open {path} read-write for a SCSI pass-through (it needs administrator rights)"))?;
-        let mut t = WinTunnel { h };
+        let tunnel = WinTunnel { h };
+        // One turn for the whole exchange. The health snapshots take their own, so they stay outside it.
+        let usb = crate::drive_query::usb_sender(disk).map_err(|why| format!("disk {disk}: {why}"))?;
+        let turn = usb.as_ref().map(|driver| drive_routes::bridge::turn(driver, "")).transpose().map_err(|_| ADAPTER_LEFT_ALONE.to_string())?;
+        let mut t = Gated { inner: tunnel, usb: turn.as_ref().zip(usb.as_ref()) };
         let page = read_info_page(&mut t)?;
         drop(t);
+        drop(turn);
         let smart_after = crate::win_smart::snapshot(disk, now_ms());
         let info = decode_info(&page, &id)?;
         Ok(Report { platform: "windows", disk, identify: id, exchanges: exchanges(), info, not_sent: NOT_SENT.to_vec(), smart_before, smart_after })
@@ -956,5 +997,41 @@ mod fuzz_props {
                 prop_assert!(page.windows(fw.len()).any(|w| w == fw.as_bytes()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod adapter_rule {
+    use super::*;
+
+    #[derive(Default)]
+    struct Counted(usize);
+    impl Tunnel for Counted {
+        fn send(&mut self, _: u16, _: &[u8], _: u32) -> Result<(), String> {
+            self.0 += 1;
+            Err("made-up refusal".into())
+        }
+        fn receive(&mut self, _: u16, len: usize, _: u32) -> Result<Vec<u8>, String> {
+            self.0 += 1;
+            Ok(vec![0; len])
+        }
+    }
+
+    #[test]
+    fn nothing_is_sent_to_an_adapter_that_is_left_alone() {
+        use drive_routes::{bridge, Driver};
+        let adapter = Driver { usb: Some((0x0BDA, 0x9210)), plugged: "made-up adapter for the information read".into(), ..Default::default() };
+        let turn = bridge::turn(&adapter, "").unwrap();
+        let mut gated = Gated { inner: Counted::default(), usb: Some((&turn, &adapter)) };
+        // The drive's own refusal keeps its words.
+        assert_eq!(gated.send(1, &[], 1), Err("made-up refusal".to_string()));
+        assert_eq!(gated.receive(1, 4, 1), Ok(vec![0; 4]));
+        bridge::paced(&Driver { plugged: "another".into(), ..adapter.clone() }, || Ok(())).unwrap();
+        let _ = turn.send(&adapter, || {
+            std::thread::sleep(bridge::SLOW);
+            Ok::<_, drive_routes::Failure>(())
+        });
+        assert_eq!(gated.receive(1, 4, 1), Err(ADAPTER_LEFT_ALONE.to_string()));
+        assert_eq!(gated.inner.0, 2);
     }
 }

@@ -1721,6 +1721,21 @@ fn build_chunk_order(len: usize, random: bool, seed: u64) -> Vec<usize> {
     order
 }
 
+/// Summarizes measured DirectStorage batch durations in microseconds, returning `None` when no
+/// batch was completed so callers can distinguish absent latency from `0.0`.
+pub(crate) fn summarize_batch_latencies(batch_lats_us: &[f64]) -> Option<(f64, f64, f64, f64)> {
+    if batch_lats_us.is_empty() {
+        return None;
+    }
+    let mut sorted = batch_lats_us.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let avg = batch_lats_us.iter().sum::<f64>() / batch_lats_us.len() as f64;
+    let p50 = percentile_sorted(&sorted, 0.50);
+    let p99 = percentile_sorted(&sorted, 0.99);
+    let max = sorted.last().copied().unwrap_or(0.0);
+    Some((avg, p50, p99, max))
+}
+
 /// Runs a DirectStorage 1.4.0 benchmark test. Keeps partial results if `stop` is triggered.
 pub fn run_ds_test(params: &DsRunParams, stop: &AtomicBool) -> Result<DsRunOutcome, String> {
     let lib = load_ds_lib()?;
@@ -2464,16 +2479,8 @@ pub fn run_ds_test(params: &DsRunParams, stop: &AtomicBool) -> Result<DsRunOutco
     let output_gb = total_out as f64 / 1e9;
     let cpu_ms_per_gb = if output_gb > 0.0 { cpu_ms / output_gb } else { 0.0 };
 
-    let mut sorted = batch_lats_us.clone();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let batch_lat_avg_us = if !batch_lats_us.is_empty() {
-        batch_lats_us.iter().sum::<f64>() / batch_lats_us.len() as f64
-    } else {
-        0.0
-    };
-    let batch_lat_p50_us = percentile_sorted(&sorted, 0.50);
-    let batch_lat_p99_us = percentile_sorted(&sorted, 0.99);
-    let batch_lat_max_us = sorted.last().copied().unwrap_or(0.0);
+    let (batch_lat_avg_us, batch_lat_p50_us, batch_lat_p99_us, batch_lat_max_us) =
+        summarize_batch_latencies(&batch_lats_us).unwrap_or((0.0, 0.0, 0.0, 0.0));
 
     let bypassio = query_bypassio(&params.drive);
     let mut flags = Vec::new();
@@ -2661,7 +2668,7 @@ mod tests {
             .filter(|d| !d.is_empty())
             .map(PathBuf::from)
             .expect("MAPIO_TEST_DIR must be set to an absolute path on G:, R: or M:; tests never default to a drive");
-        assert!(crate::bench::test_drive_ok(&base), "MAPIO_TEST_DIR {} is not an absolute path on the test drive (G:, or RAM disk R:/M:)", base.display());
+        assert!(crate::bench::test_drive_checked(&base), "MAPIO_TEST_DIR {} is not an absolute path on a test drive (RAM disk R: or M:, or G: when MAPIO_TEST_SERIALS lists the serial of the disk behind it)", base.display());
         let d = base.join("ds-unit");
         let _ = std::fs::create_dir_all(&d);
         d
@@ -3073,5 +3080,16 @@ mod tests {
             assert_eq!(sizes.len() as u64, total / (256 * 1024));
             assert_eq!(sizes.iter().map(|&s| u64::from(s)).sum::<u64>(), total);
         }
+    }
+
+    #[test]
+    fn summarize_batch_latencies_distinguishes_empty_from_measured_batches() {
+        assert!(summarize_batch_latencies(&[]).is_none());
+        let (avg, p50, p99, max) =
+            summarize_batch_latencies(&[100.0, 300.0, 200.0, 400.0]).expect("non-empty");
+        assert!((avg - 250.0).abs() < 1e-9);
+        assert!(p50 >= 200.0 && p50 <= 300.0);
+        assert!(p99 >= 300.0 && p99 <= 400.0);
+        assert!((max - 400.0).abs() < 1e-9);
     }
 }

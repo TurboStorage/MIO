@@ -858,15 +858,15 @@
           "The drive was at 41 C, so heat is unlikely to explain the change."
         ]
       },
-      "temp_c_start": 36.85,
-      "temp_c_end": 40.85,
+      "temp_c_start": 39.85,
+      "temp_c_end": 43.85,
       "thermal_start": {
-        "temp_k": 310,
+        "temp_k": 313,
         "link": "16.0 GT/s PCIe x4",
         "link_below_capable": false
       },
       "thermal_end": {
-        "temp_k": 314,
+        "temp_k": 317,
         "link": "16.0 GT/s PCIe x4",
         "link_below_capable": false
       },
@@ -4528,15 +4528,15 @@
           "The drive was at 45 C, so heat is unlikely to explain the change."
         ]
       },
-      "temp_c_start": 41.85,
-      "temp_c_end": 44.85,
+      "temp_c_start": 44.85,
+      "temp_c_end": 47.85,
       "thermal_start": {
-        "temp_k": 314,
+        "temp_k": 317,
         "link": "16.0 GT/s PCIe x4",
         "link_below_capable": false
       },
       "thermal_end": {
-        "temp_k": 318,
+        "temp_k": 321,
         "link": "16.0 GT/s PCIe x4",
         "link_below_capable": false
       },

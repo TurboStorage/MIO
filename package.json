@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "tauri": "tauri",
-    "check": "node scripts/run-checks.mjs && node scripts/checks/contrast.mjs && node scripts/checks/parity-matrix.mjs --public-export",
+    "check": "node scripts/run-checks.mjs && node scripts/checks/contrast.mjs && node scripts/checks/parity-matrix.mjs --public-export && node scripts/checks/os-parity.mjs",
     "verify": "tsc --noEmit && npm run check && npm run build",
     "layout": "node scripts/layoutCheck.mjs",
     "lint": "eslint src scripts vite.config.ts eslint.config.mjs"

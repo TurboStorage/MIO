@@ -1,18 +1,18 @@
 import { Fragment, useEffect, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent } from "react";
 import { api } from "../api";
 import { outstanding } from "../benchOio";
-import { BUILTIN, LANES, clearLatencyTarget, currentFioOs, editTrace, estimateSecs, exportFio, fioDefaultPath, getOfficialDsPreset, importFio, latencyTargetRefusal, loadSaved, officialDsDeviation, parseList, parseNums, parseProfileJson, parseSizeMix, rowName, rowTraceBlock, saveProfiles, seqThreadsWarning, sizeMixText, stepRefusal, trimRefusal, type Profile, type Row } from "../benchProfile";
+import { clearLatencyTarget, currentFioOs, editTrace, estimateSecs, exportFio, fioDefaultPath, getOfficialDsPreset, importFio, latencyTargetRefusal, loadSaved, officialDsDeviation, parseList, parseNums, parseProfileJson, parseSizeMix, rowName, rowTraceBlock, saveProfiles, seqThreadsWarning, sizeMixText, stepRefusal, trimRefusal, type Profile, type Row } from "../benchProfile";
+import { StreamFields } from "./ConsumerBuilder";
+import { PtsControls } from "./PtsControls";
 import { row, sweep, precondStep, sprandomStep, trimStep, idleStep } from "../benchmarks/kit";
-import { BENCH_ROW_MIME as ROW_MIME, BENCH_STEP_MIME as STEP_MIME } from "../benchStepDnd";
+import { BENCH_ROW_MIME as ROW_MIME, BENCH_STEP_MIME as STEP_MIME, clearActiveBenchDrag, getActiveBenchDrag, setActiveBenchDrag } from "../benchStepDnd";
 import { fmtBytes } from "../format";
 import type { DsProbe } from "../types";
 import { NO_PTS_RATES, type PtsRates } from "../ptsEstimate";
 import { CloseIcon, DownloadIcon, DuplicateIcon, GearIcon, GripIcon, MoveDownIcon, MoveUpIcon } from "./Icons";
 import { SprandomCalculator } from "./SprandomCalculator";
 import { InfoTip } from "./InfoTip";
-import MethodPicker from "./MethodPicker";
 import { BurstFields, DriveMapFields, NumCell, QuietGateFields, SizeCell, SweepSettings, ptsEstimateView } from "./BenchEditorFields";
-import { laneTitleWithGlyph } from "../benchmarks/categories";
 import "./BenchCategory.css";
 import { BENCH_HELP } from "../benchHelp/benchHelp";
 
@@ -41,7 +41,7 @@ const STEP_FACTORY: Record<StepKind, () => Row> = {
   workload: () => row({ seq: false, bs: 4096, qd: 32, read: 100 }),
   precond: () => precondStep({ name: "Precondition" }),
   sprandom: () => sprandomStep({ name: "SPRandom pass" }),
-  trim: () => trimStep({ name: "TRIM block" }),
+  trim: () => trimStep({ name: "TRIM block", trim_opt_in: true, trim_pct: 100 }),
   idle: () => idleStep({ name: "Idle" }),
 };
 /** Phase steps have no workload columns. Workload and precondition rows keep the full row and its knobs. */
@@ -144,13 +144,16 @@ export default function BenchEditor({ profile, onChange, drive, disabled, engine
     return e.clientY < rect.top + rect.height / 2 ? idx : idx + 1;
   };
   const isDragOfInterest = (e: ReactDragEvent<HTMLElement>) => {
+    if (getActiveBenchDrag()) return true;
     const types = Array.from(e.dataTransfer.types);
     return types.includes(ROW_MIME) || types.includes(STEP_MIME);
   };
   const onTableDragOver = (e: ReactDragEvent<HTMLElement>) => {
     if (disabled || !isDragOfInterest(e)) return;
     e.preventDefault();
-    e.dataTransfer.dropEffect = Array.from(e.dataTransfer.types).includes(ROW_MIME) ? "move" : "copy";
+    const active = getActiveBenchDrag();
+    const isRow = active ? active.kind === "row" : Array.from(e.dataTransfer.types).includes(ROW_MIME);
+    e.dataTransfer.dropEffect = isRow ? "move" : "copy";
     const at = dropIndexAt(e);
     if (at !== dropAt) setDropAt(at);
   };
@@ -158,10 +161,12 @@ export default function BenchEditor({ profile, onChange, drive, disabled, engine
     if (disabled || !isDragOfInterest(e)) return;
     e.preventDefault();
     const at = dropIndexAt(e);
+    const active = getActiveBenchDrag();
+    clearActiveBenchDrag();
     setDropAt(null);
     setArmedRow(null);
-    const rowId = e.dataTransfer.getData(ROW_MIME);
-    const kind = e.dataTransfer.getData(STEP_MIME);
+    const rowId = e.dataTransfer.getData(ROW_MIME) || (active?.kind === "row" ? active.id : "");
+    const kind = e.dataTransfer.getData(STEP_MIME) || (active?.kind === "step" ? active.step : "");
     if (rowId) {
       const from = profile.rows.findIndex((x) => x.id === rowId);
       if (from < 0) return;
@@ -182,7 +187,9 @@ export default function BenchEditor({ profile, onChange, drive, disabled, engine
     "data-bench-row-id": r.id,
     draggable: armedRow === r.id,
     onDragStart: (e: ReactDragEvent<HTMLTableRowElement>) => {
+      setActiveBenchDrag({ kind: "row", id: r.id });
       e.dataTransfer.setData(ROW_MIME, r.id);
+      e.dataTransfer.setData("text/plain", r.id);
       e.dataTransfer.effectAllowed = "move";
     },
     onDragEnd: () => {
@@ -216,52 +223,54 @@ export default function BenchEditor({ profile, onChange, drive, disabled, engine
     const kind = r.step_kind as StepKind;
     const refusal = stepRefusal(r, profile);
     return (
-      <tr {...rowDnd(r)} style={flashStyle(r.id)}>
+      <tr {...rowDnd(r)} className="be-step-row" style={flashStyle(r.id)}>
         {gripCell(r)}
         <td className="dim">{i + 1}</td>
         <td colSpan={14} className="l">
-          <span className="dim" style={{ marginRight: 8 }}>{STEP_NAME[kind]}</span>
-          {kind === "sprandom" && <InfoTip {...BENCH_HELP.stepSprandom} />}
-          {kind === "trim" && <InfoTip {...BENCH_HELP.stepTrim} />}
-          {kind === "idle" && <InfoTip {...BENCH_HELP.stepIdle} />}
-          <input className="be-in be-name" value={r.name} placeholder={STEP_NAME[kind]} onChange={(e) => setRow(r.id, { name: e.target.value })} disabled={disabled} />
-          {kind === "sprandom" && (
-            <span style={{ display: "inline-flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginLeft: 8 }}>
-              <label title="Over-provisioning ratio for the SPRandom pass (0.01 to 0.99; default 0.15)">
-                OP <NumCell v={r.spr_op} onChange={(n) => setRow(r.id, { spr_op: n })} min={0} w={54} ph="0.15" disabled={disabled} /> <InfoTip {...BENCH_HELP.sprOp} />
+          <div className="be-step-inline">
+            <span className="dim" style={{ fontWeight: 600, minWidth: 68 }}>{STEP_NAME[kind]}</span>
+            {kind === "sprandom" && <InfoTip {...BENCH_HELP.stepSprandom} />}
+            {kind === "trim" && <InfoTip {...BENCH_HELP.stepTrim} />}
+            {kind === "idle" && <InfoTip {...BENCH_HELP.stepIdle} />}
+            <input className="be-in be-name" value={r.name} placeholder={STEP_NAME[kind]} onChange={(e) => setRow(r.id, { name: e.target.value })} disabled={disabled} />
+            {kind === "sprandom" && (
+              <>
+                <label title="Over-provisioning ratio for the SPRandom pass (0.01 to 0.99; default 0.15)">
+                  OP <NumCell v={r.spr_op} onChange={(n) => setRow(r.id, { spr_op: n })} min={0} w={54} ph="0.15" disabled={disabled} /> <InfoTip {...BENCH_HELP.sprOp} />
+                </label>
+                <label title="Regions the pass is split into (at least 1; no upper limit, a pass that does not fit free memory is refused). Cache MiB may not exceed one region's size.">
+                  Regions <NumCell v={r.spr_num_regions} onChange={(n) => setRow(r.id, { spr_num_regions: n != null ? Math.max(1, Math.round(n)) : undefined })} min={1} w={56} ph="100" disabled={disabled} /> <InfoTip {...BENCH_HELP.sprRegions} />
+                </label>
+                <label title="Cache size in MiB (0 = no deferral). May not exceed one region's size.">
+                  Cache MiB <NumCell v={r.spr_cache_mb} onChange={(n) => setRow(r.id, { spr_cache_mb: n })} min={0} w={56} ph="0" disabled={disabled} /> <InfoTip {...BENCH_HELP.sprCache} />
+                </label>
+                <button className="be-ic" title="Open the SPRandom calculator for this step" onClick={() => setCalcRow((c) => (c === r.id ? null : r.id))} disabled={disabled}>
+                  {calcRow === r.id ? "Hide calculator ▴" : "Calculator ▾"}
+                </button>
+              </>
+            )}
+            {kind === "trim" && (
+              <>
+                <label title="Share of the test file to TRIM (1 to 100). Test files only.">
+                  TRIM % <NumCell v={r.trim_pct} onChange={(n) => setRow(r.id, { trim_pct: n != null ? Math.min(100, Math.max(1, Math.round(n))) : undefined })} min={1} w={52} ph="100" disabled={disabled} />
+                </label>
+                <label className="be-chk" title="Required. Without it no TRIM is sent and the step is refused.">
+                  <input type="checkbox" checked={!!r.trim_opt_in} onChange={(e) => setRow(r.id, { trim_opt_in: e.target.checked || undefined })} disabled={disabled} /> TRIM opt-in
+                </label>
+              </>
+            )}
+            {kind === "idle" && (
+              <label title="Pause this many seconds before the next step (1 or more)">
+                Duration s <NumCell v={r.delay_s} onChange={(n) => setRow(r.id, { delay_s: n != null ? Math.max(1, Math.round(n)) : undefined })} min={1} w={56} ph="30" disabled={disabled} />
               </label>
-              <label title="Regions the pass is split into (at least 1; no upper limit, a pass that does not fit free memory is refused). Cache MiB may not exceed one region's size.">
-                Regions <NumCell v={r.spr_num_regions} onChange={(n) => setRow(r.id, { spr_num_regions: n != null ? Math.max(1, Math.round(n)) : undefined })} min={1} w={56} ph="100" disabled={disabled} /> <InfoTip {...BENCH_HELP.sprRegions} />
-              </label>
-              <label title="Cache size in MiB (0 = no deferral). May not exceed one region's size.">
-                Cache MiB <NumCell v={r.spr_cache_mb} onChange={(n) => setRow(r.id, { spr_cache_mb: n })} min={0} w={56} ph="0" disabled={disabled} /> <InfoTip {...BENCH_HELP.sprCache} />
-              </label>
-              <button className="be-ic" title="Open the SPRandom calculator for this step" onClick={() => setCalcRow((c) => (c === r.id ? null : r.id))} disabled={disabled}>
-                {calcRow === r.id ? "Hide calculator ▴" : "Calculator ▾"}
-              </button>
-              {calcRow === r.id && (
-                <div style={{ width: "100%" }}>
-                  <SprandomCalculator sizeMb={profile.size_mb} value={{ op: r.spr_op ?? 0.15, regions: r.spr_num_regions ?? 100, cacheMb: r.spr_cache_mb ?? 0 }} onChange={(s) => setRow(r.id, { spr_op: s.op, spr_num_regions: s.regions, spr_cache_mb: s.cacheMb })} compact />
-                </div>
-              )}
-            </span>
+            )}
+            {refusal && <span style={{ color: "var(--warn)" }}>{refusal}</span>}
+          </div>
+          {kind === "sprandom" && calcRow === r.id && (
+            <div style={{ width: "100%", marginTop: "var(--sp-2)" }}>
+              <SprandomCalculator sizeMb={profile.size_mb} value={{ op: r.spr_op ?? 0.15, regions: r.spr_num_regions ?? 100, cacheMb: r.spr_cache_mb ?? 0 }} onChange={(s) => setRow(r.id, { spr_op: s.op, spr_num_regions: s.regions, spr_cache_mb: s.cacheMb })} compact />
+            </div>
           )}
-          {kind === "trim" && (
-            <span style={{ display: "inline-flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginLeft: 8 }}>
-              <label title="Share of the test file to TRIM (1 to 100). Test files only.">
-                TRIM % <NumCell v={r.trim_pct} onChange={(n) => setRow(r.id, { trim_pct: n != null ? Math.min(100, Math.max(1, Math.round(n))) : undefined })} min={1} w={48} ph="100" disabled={disabled} />
-              </label>
-              <label className="be-chk" title="Required. Without it no TRIM is sent and the step is refused.">
-                <input type="checkbox" checked={!!r.trim_opt_in} onChange={(e) => setRow(r.id, { trim_opt_in: e.target.checked || undefined })} disabled={disabled} /> TRIM opt-in
-              </label>
-            </span>
-          )}
-          {kind === "idle" && (
-            <label title="Pause this many seconds before the next step (1 or more)" style={{ marginLeft: 8 }}>
-              Duration s <NumCell v={r.delay_s} onChange={(n) => setRow(r.id, { delay_s: n != null ? Math.max(1, Math.round(n)) : undefined })} min={1} w={56} ph="30" disabled={disabled} />
-            </label>
-          )}
-          {refusal && <span style={{ color: "var(--warn)" }}> {refusal}</span>}
         </td>
         <td className="be-act">
           <button className="be-ic" title="Move up" onClick={() => move(i, -1)} disabled={disabled || i === 0}>
@@ -280,7 +289,6 @@ export default function BenchEditor({ profile, onChange, drive, disabled, engine
       </tr>
     );
   };
-  const all = [...BUILTIN, ...saved];
   const flashTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => clearTimeout(flashTimer.current), []);
   const flash = (t: string) => {
@@ -289,8 +297,8 @@ export default function BenchEditor({ profile, onChange, drive, disabled, engine
     flashTimer.current = window.setTimeout(() => setMsg(""), 4000);
   };
 
-  // Card numbers follow the order on screen: 1-3 fixed, 4 is the PTS card when shown, then pre-flight, advanced, tests.
-  const showPreflight = !!(hasDsRow || bypassio || dsProbe || profile.ds_standard_id);
+  // Card numbers follow the order on screen: Pre-flight card was removed (DirectStorage lives in External Reference Tools).
+  const showPreflight = false;
   const showAdvPanel = showAdv && engineAdvancedEnabled;
   let nextNum = profile.pts ? 5 : 4;
   const preNum = showPreflight ? nextNum++ : 0;
@@ -299,143 +307,120 @@ export default function BenchEditor({ profile, onChange, drive, disabled, engine
 
   return (
     <div className="be" ref={rootRef}>
-      <section className="be-card" aria-label="Profile">
-        <div className="be-card-head"><span className="be-card-num">1</span>Profile <span className="be-card-sub">start from a preset, name it, save it</span></div>
-      <div className="be-bar">
-        <label>
-          Start from
-          <select
-            value=""
-            disabled={disabled}
-            onChange={(e) => {
-              const p = all[Number(e.target.value)];
-              if (p) onChange({ ...p, rows: p.rows.map((r) => ({ ...r })) });
-            }}
-          >
-            <option value="" disabled>
-              Load a profile…
-            </option>
-            {LANES.map((lane) => {
-              const inLane = BUILTIN.map((p, i) => ({ p, i })).filter((x) => x.p.lane === lane.id);
-              if (!inLane.length) return null;
-              return (
-                <optgroup key={lane.id} label={laneTitleWithGlyph(lane.id)}>
-                  {inLane.map(({ p, i }) => (
-                    <option key={p.name} value={i} title={p.summary}>
-                      {p.name}
-                    </option>
-                  ))}
-                </optgroup>
-              );
-            })}
-            {saved.length > 0 && (
-              <optgroup label="Yours">
-                {saved.map((p, i) => (
-                  <option key={p.name} value={BUILTIN.length + i}>
+      <section className="be-card" aria-label="Profile tools">
+        <div className="be-bar">
+          {saved.length > 0 && (
+            <label>
+              Saved profiles
+              <select
+                value=""
+                disabled={disabled}
+                onFocus={() => setSaved(loadSaved())}
+                onChange={(e) => {
+                  const p = loadSaved().find((x) => x.name === e.target.value);
+                  if (p) onChange({ ...p, rows: p.rows.map((r) => ({ ...r })) });
+                }}
+              >
+                <option value="" disabled>
+                  Open a saved profile…
+                </option>
+                {saved.map((p) => (
+                  <option key={p.name} value={p.name}>
                     {p.name}
                   </option>
                 ))}
-              </optgroup>
-            )}
-          </select>
-        </label>
-        <label className="grow">
-          Profile name
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder={profile.name} disabled={disabled} />
-        </label>
-        <button
-          className="btn"
-          disabled={disabled}
-          onClick={() => {
-            const n = name.trim() || "My profile";
-            const p = { ...profile, name: n };
-            const list = [...saved.filter((x) => x.name !== n), p];
-            setSaved(list);
-            saveProfiles(list);
-            onChange(p);
-            setName(n);
-            flash(`Saved “${n}”.`);
-          }}
-        >
-          Save
-        </button>
-        {saved.some((p) => p.name === profile.name) && (
+              </select>
+            </label>
+          )}
+          <label className="grow">
+            Profile name
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder={profile.name} disabled={disabled} />
+          </label>
           <button
             className="btn"
             disabled={disabled}
             onClick={() => {
-              const list = saved.filter((x) => x.name !== profile.name);
+              const n = name.trim() || "My profile";
+              const p = { ...profile, name: n };
+              const list = [...loadSaved().filter((x) => x.name !== n), p];
               setSaved(list);
               saveProfiles(list);
-              flash("Deleted.");
+              onChange(p);
+              setName(n);
+              flash(`Saved “${n}”.`);
             }}
           >
-            Delete saved
+            Save
           </button>
-        )}
-        <button className="btn" onClick={() => setImporting("")} disabled={disabled}>
-          Import…
-        </button>
-        <button className="btn" onClick={() => navigator.clipboard.writeText(JSON.stringify(profile, null, 2)).then(() => flash("Profile JSON copied.")).catch(() => flash("Clipboard unavailable."))}>
-          Copy JSON
-        </button>
-        <button className="btn" title="The same tests as a fio job file, to cross-check with fio" onClick={() => {
-          let job: string;
-          try {
-            job = exportFio(profile, fioDefaultPath(drive, currentFioOs()));
-          } catch (e) {
-            flash(e instanceof Error ? e.message : "Could not export the fio job.");
-            return;
-          }
-          navigator.clipboard.writeText(job).then(() => flash("fio job copied.")).catch(() => flash("Clipboard unavailable."));
-        }}>
-          Copy as fio
-        </button>
-        {msg && <span className="dim">{msg}</span>}
-      </div>
-
-      </section>
-      <section className="be-card" aria-label="Method and parity">
-        <div className="be-card-head"><span className="be-card-num">2</span>Method, source and parity <span className="be-card-sub">reviewer methods copy a whole test set</span></div>
-      <MethodPicker profile={profile} onChange={onChange} drive={drive} disabled={disabled} saved={saved} />
-
-      {(profile.summary || profile.sources?.length || profile.caveats?.length) && (
-        <section className="be-profile-info" aria-label="Profile source and limitations" style={{ display: "grid", gap: "var(--sp-1)", padding: "var(--sp-2) var(--sp-3)", border: "1px solid var(--line)", borderRadius: "var(--r-md)" }}>
-          {profile.summary && <div>{profile.summary}</div>}
-          {!!profile.caveats?.length && <div><b>Limits:</b> {profile.caveats.join(" ")}</div>}
-          {!!profile.sources?.length && <div><b>Sources:</b> {profile.sources.map((source, index) => {
-            const match = /https:\/\/[^\s]+/i.exec(source);
-            const url = match?.[0].replace(/[.,;\])]+$/, "");
-            return <span key={`${source}-${index}`}>{index > 0 ? " · " : " "}{url && match ? <>{source.slice(0, match.index)}<a href={url} target="_blank" rel="noreferrer">{url}</a>{source.slice(match.index + url.length)}</> : source}</span>;
-          })}</div>}
-        </section>
-      )}
-
-      {importing != null && (
-        <div className="be-import">
-          <div className="dk-sub">Paste a fio job file or MapIO profile JSON</div>
-          <textarea value={importing} onChange={(e) => setImporting(e.target.value)} rows={8} spellCheck={false} placeholder={"[global]\nioengine=windowsaio\nbs=4k\n[randread]\nrw=randread\niodepth=32\nnumjobs=4\nruntime=30"} />
-          <div className="be-btns">
+          {saved.some((p) => p.name === profile.name) && (
             <button
               className="btn"
+              disabled={disabled}
               onClick={() => {
-                const p = parseProfileJson(importing) ?? importFio(importing);
-                if (!p) return flash("Could not read that as a fio job or profile JSON.");
-                onChange(p);
-                setImporting(null);
-                const pending = p.rows.filter((r) => r.trace_pending).length;
-                flash(`Imported ${p.rows.length} test(s).${pending ? ` ${pending} name a trace file: open their knobs (⚙) and confirm the names before running.` : ""}`);
+                const list = loadSaved().filter((x) => x.name !== profile.name);
+                setSaved(list);
+                saveProfiles(list);
+                flash("Deleted.");
               }}
             >
-              Import
+              Delete saved
             </button>
-            <button className="btn" onClick={() => setImporting(null)}>
-              Cancel
-            </button>
-          </div>
+          )}
+          <button className="btn" onClick={() => setImporting("")} disabled={disabled}>
+            Import…
+          </button>
+          <button className="btn" onClick={() => navigator.clipboard.writeText(JSON.stringify(profile, null, 2)).then(() => flash("Profile JSON copied.")).catch(() => flash("Clipboard unavailable."))}>
+            Copy JSON
+          </button>
+          <button className="btn" title="The same tests as a fio job file, to cross-check with fio" onClick={() => {
+            let job: string;
+            try {
+              job = exportFio(profile, fioDefaultPath(drive, currentFioOs()));
+            } catch (e) {
+              flash(e instanceof Error ? e.message : "Could not export the fio job.");
+              return;
+            }
+            navigator.clipboard.writeText(job).then(() => flash("fio job copied.")).catch(() => flash("Clipboard unavailable."));
+          }}>
+            Copy as fio
+          </button>
+          {msg && <span className="dim">{msg}</span>}
         </div>
-      )}
-
+        {(profile.summary || profile.sources?.length || profile.caveats?.length) && (
+          <section className="be-profile-info" aria-label="Profile source and limitations" style={{ display: "grid", gap: "var(--sp-1)", padding: "var(--sp-2) var(--sp-3)", border: "1px solid var(--line)", borderRadius: "var(--r-md)", marginTop: "var(--sp-2)" }}>
+            {profile.summary && <div>{profile.summary}</div>}
+            {!!profile.caveats?.length && <div><b>Limits:</b> {profile.caveats.join(" ")}</div>}
+            {!!profile.sources?.length && <div><b>Sources:</b> {profile.sources.map((source, index) => {
+              const match = /https:\/\/[^\s]+/i.exec(source);
+              const url = match?.[0].replace(/[.,;\])]+$/, "");
+              return <span key={`${source}-${index}`}>{index > 0 ? " · " : " "}{url && match ? <>{source.slice(0, match.index)}<a href={url} target="_blank" rel="noreferrer">{url}</a>{source.slice(match.index + url.length)}</> : source}</span>;
+            })}</div>}
+          </section>
+        )}
+        {importing != null && (
+          <div className="be-import" style={{ marginTop: "var(--sp-2)" }}>
+            <div className="dk-sub">Paste a fio job file or MapIO profile JSON</div>
+            <textarea value={importing} onChange={(e) => setImporting(e.target.value)} rows={8} spellCheck={false} placeholder={"[global]\nioengine=windowsaio\nbs=4k\n[randread]\nrw=randread\niodepth=32\nnumjobs=4\nruntime=30"} />
+            <div className="be-btns">
+              <button
+                className="btn"
+                onClick={() => {
+                  const p = parseProfileJson(importing) ?? importFio(importing);
+                  if (!p) return flash("Could not read that as a fio job or profile JSON.");
+                  onChange(p);
+                  setImporting(null);
+                  const pending = p.rows.filter((r) => r.trace_pending).length;
+                  flash(`Imported ${p.rows.length} test(s).${pending ? ` ${pending} name a trace file: open their knobs (⚙) and confirm the names before running.` : ""}`);
+                }}
+              >
+                Import
+              </button>
+              <button className="btn" onClick={() => setImporting(null)}>
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
       </section>
       <section className="be-card" aria-label="Run settings and safety">
         <div className="be-card-head"><span className="be-card-num">3</span>Run settings and safety <span className="be-card-sub">passes, cache, pattern, quiet gate, verification</span></div>
@@ -538,9 +523,9 @@ export default function BenchEditor({ profile, onChange, drive, disabled, engine
         <label className="be-chk" title="Linux: every write with FUA (O_DSYNC). Windows: the write-through flag, which did not reach the measured NVMe drive as FUA.">
           <input type="checkbox" checked={profile.write_through} onChange={(e) => set({ write_through: e.target.checked })} disabled={disabled} /> Write-through <InfoTip title="Write-through" text="Requests synchronous writes using O_DSYNC on Linux and FILE_FLAG_WRITE_THROUGH on Windows. The effect on device cache and persistence depends on the operating system, driver and device. Off by default." />
         </label>
-        <label className="be-chk" title="Development runs: start without waiting for the CPU and disk to be quiet. The run record says the gate was skipped.">
+        {(profile.pts || profile.dev_skip_quiet_gate) && <label className="be-chk" title="SNIA PTS development runs only: start without waiting for the CPU and disk to be quiet. The run record says the gate was skipped.">
           <input type="checkbox" checked={!!profile.dev_skip_quiet_gate} onChange={(e) => set({ dev_skip_quiet_gate: e.target.checked || undefined })} disabled={disabled} /> Skip quiet gate (dev)
-        </label>
+        </label>}
         <label className="be-chk" data-bench-section="quiet" title="Allow benchmarking C: or a busy drive. A failed quiet check is recorded on the run and its rows are flagged quiet_gate_failed, with the background MB/s and IOPS.">
           <input type="checkbox" checked={!!profile.allow_busy_drive} onChange={(e) => set({ allow_busy_drive: e.target.checked })} disabled={disabled} /> Allow busy OS drive <InfoTip {...BENCH_HELP.allowBusy} />
         </label>
@@ -558,17 +543,16 @@ export default function BenchEditor({ profile, onChange, drive, disabled, engine
       {profile.method === "drive-map" && <DriveMapFields repeats={profile.drive_map_repeats} rotate={profile.drive_map_rotate} trimOptIn={profile.drive_map_trim_opt_in} onChange={(r, rot) => set({ drive_map_repeats: r === 1 ? undefined : r, drive_map_rotate: rot })} onTrimOptIn={(on) => set({ drive_map_trim_opt_in: on })} disabled={disabled} />}
       </section>
       {profile.pts ? <div className="be-card be-card-pts" aria-label="SNIA PTS 2.0.2">
-        <div className="be-card-head"><span className="be-card-num">4</span>SNIA PTS 2.0.2 <span className="be-card-sub">official procedure; a PTS result needs a raw drive</span></div>
+        <div className="be-card-head"><span className="be-card-num">4</span>SNIA PTS 2.0.2 <span className="be-card-sub">Device procedures and file rehearsals</span></div>
+        <PtsControls profile={profile} change={onChange} disabled={disabled} />
       {profile.pts && (
         <div className="small dim" style={{ marginBottom: 8 }}>
-          SNIA PTS 2.0.2 procedure. On a raw drive the run first purges it, erasing everything on the drive: a Phison E18 drive (the one controller whose Format method MapIO has verified)
-          gets NVMe Format (user data erase, at its current sector size); any other single-namespace NVMe drive that reports
-          Sanitize Block Erase gets NVMe Sanitize, a route not yet tried on any drive. A drive that supports neither runs
-          unpurged and the run record says so; a Sanitize whose outcome is unknown stops the run. Then 2x user capacity of sequential writes (WIPC; it has no time limit and runs until 2x user capacity is written, and a user-set cap would be a listed departure), then rounds of the matrix below until
-          every tracking variable is steady (range ≤ 20%, slope ≤ 10% over the last 5 rounds) or round 25. The engine builds these
-          steps from the standard; editing the rows does not change them. A PTS result needs a raw drive (Raw PhysicalDrive target,
-          whole user capacity); on a test file the run is kept, with every departure from the standard listed.
-          <div className="be-row be-pts-fields">
+          {profile.summary}
+          <p>A raw target starts with an erase. Choose one of the erases the drive offers next to the ERASE confirmation.
+          After it, and after every TRIM step, MapIO waits until the drive is quiet.
+          The engine generates the steps from the selected procedure. The rows below preview the workload.</p>
+          {!profile.pts.strict && <p>Custom mode records departures including file targets, shortened cells and restricted ranges.</p>}
+          <div hidden={!!profile.pts.strict} style={profile.pts.strict ? { display: "none" } : undefined} className="be-row be-pts-fields">
             <span className="be-pts-group">
               <label title="Test only the first N GiB of the drive and pre-fill twice that, instead of the whole drive. Much faster and far fewer writes; every LBA the test reads still holds data. The run is then not a PTS result, and the report says so.">
                 Small range (not a PTS result): first
@@ -624,7 +608,7 @@ export default function BenchEditor({ profile, onChange, drive, disabled, engine
               />
               s
             </label>}
-            <label title="The purge also changes the drive's LBA format (Phison E18 drives only: 0 = 512-byte, 1 = 4096-byte sectors). The disk is held offline and the Format is sent; MapIO then checks the new size and brings the disk online only if that check passes (a failed check leaves it offline until Verify and bring online passes). Choosing the format the drive already has is refused before anything is sent. Needed for the 0.5 KiB cells to run. Keep current = no change.">
+            <label title="The purge also changes the drive's LBA format (only on the one controller type this change was tested with: 0 = 512-byte, 1 = 4096-byte sectors). The disk is held offline and the Format is sent; MapIO then checks the new size and brings the disk online only if that check passes (a failed check leaves it offline until Verify and bring online passes). Choosing the format the drive already has is refused before anything is sent. Needed for the 0.5 KiB cells to run. Keep current = no change.">
               LBA format
               <select
                 value={profile.pts.lba_format === undefined ? "" : String(profile.pts.lba_format)}
@@ -817,7 +801,58 @@ export default function BenchEditor({ profile, onChange, drive, disabled, engine
       )}
 
       <section className="be-card be-card-tests" aria-label="Tests">
-        <div className="be-card-head"><span className="be-card-num">{testsNum}</span>Tests <span className="be-card-sub">the workload rows, run in order</span></div>
+        <div className="be-card-head"><span className="be-card-num">{testsNum}</span>Tests &amp; sequence <span className="be-card-sub">drag a chip into the workload map or table to insert; drag ⋮⋮ handles to reorder; click × to remove</span></div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--sp-3)", alignItems: "center", marginBottom: "var(--sp-2)" }}>
+          <div className="be-btns be-step-bar" style={{ margin: 0, flexWrap: "wrap", alignItems: "center" }}>
+            <span className="dim small" style={{ fontWeight: 600 }}>Tests:</span>
+            <button
+              className="btn"
+              disabled={disabled}
+              draggable={!disabled}
+              title={STEP_CHIP.workload.help}
+              onDragStart={(e) => {
+                setActiveBenchDrag({ kind: "step", step: "workload" });
+                e.dataTransfer.setData(STEP_MIME, "workload");
+                e.dataTransfer.setData("text/plain", "workload");
+                e.dataTransfer.effectAllowed = "copy";
+              }}
+              onDragEnd={() => clearActiveBenchDrag()}
+              onClick={() => {
+                const n = STEP_FACTORY.workload();
+                set({ rows: [...profile.rows, n] });
+                setFlashId(n.id);
+              }}
+            >
+              {STEP_CHIP.workload.label}
+            </button>
+          </div>
+          <div className="be-btns be-step-bar" style={{ margin: 0, flexWrap: "wrap", alignItems: "center" }}>
+            <span className="dim small" style={{ fontWeight: 600 }}>Modifiers (drop between):</span>
+            {(["trim", "idle", "precond", "sprandom"] as StepKind[]).map((k) => (
+              <button
+                key={k}
+                className="btn"
+                disabled={disabled}
+                draggable={!disabled}
+                title={STEP_CHIP[k].help}
+                onDragStart={(e) => {
+                  setActiveBenchDrag({ kind: "step", step: k });
+                  e.dataTransfer.setData(STEP_MIME, k);
+                  e.dataTransfer.setData("text/plain", k);
+                  e.dataTransfer.effectAllowed = "copy";
+                }}
+                onDragEnd={() => clearActiveBenchDrag()}
+                onClick={() => {
+                  const n = STEP_FACTORY[k]();
+                  set({ rows: [...profile.rows, n] });
+                  setFlashId(n.id);
+                }}
+              >
+                {STEP_CHIP[k].label}
+              </button>
+            ))}
+          </div>
+        </div>
       <div className="be-table-wrap" data-bench-section="steps">
         <table className="be-table">
           <thead>
@@ -853,27 +888,28 @@ export default function BenchEditor({ profile, onChange, drive, disabled, engine
                   <input className="be-in be-name" value={r.name || rowName({ ...r, name: "" })} onChange={(e) => setRow(r.id, { name: e.target.value })} disabled={disabled} />
                 </td>
                 <td>
-                  <select value={r.seq ? "seq" : "rnd"} onChange={(e) => setRow(r.id, { seq: e.target.value === "seq" })} disabled={disabled}>
+                  <select value={r.seq ? "seq" : "rnd"} onChange={(e) => setRow(r.id, { seq: e.target.value === "seq" })} disabled={disabled || !!r.streams}>
                     <option value="seq">Sequential</option>
                     <option value="rnd">Random</option>
                   </select>
                 </td>
                 <td>
-                  <SizeCell v={r.bs} onChange={(n) => setRow(r.id, { bs: n })} disabled={disabled} />
+                  <SizeCell v={r.bs} onChange={(n) => setRow(r.id, { bs: n })} disabled={disabled || !!r.streams} />
                 </td>
                 <td>
-                  <NumCell v={r.read} onChange={(n) => setRow(r.id, { read: Math.min(100, n ?? 100) })} w={46} disabled={disabled} />
+                  <NumCell v={r.read} onChange={(n) => setRow(r.id, { read: Math.min(100, n ?? 100) })} w={46} disabled={disabled || !!r.streams} />
                 </td>
                 <td>
-                  <NumCell v={r.qd} onChange={(n) => setRow(r.id, { qd: Math.max(1, n ?? 1) })} min={1} w={46} disabled={disabled} />
+                  <NumCell v={r.qd} onChange={(n) => setRow(r.id, { qd: Math.max(1, n ?? 1) })} min={1} w={46} disabled={disabled || !!r.streams} />
                 </td>
                 <td>
-                  <NumCell v={r.threads} onChange={(n) => setRow(r.id, { threads: Math.max(1, n ?? 1) })} min={1} w={42} disabled={disabled} />
+                  <NumCell v={r.threads} onChange={(n) => setRow(r.id, { threads: Math.max(1, n ?? 1) })} min={1} w={42} disabled={disabled || !!r.streams} />
                 </td>
                 <td className="mono dim" title="queue x threads">
-                  = {outstanding(r.qd, r.threads)} outstanding
+                  = {r.shared_qd ?? (r.streams ? r.streams.reduce((n,s) => n + s.qd*s.threads, 0) : outstanding(r.qd, r.threads))} outstanding
+                  {r.streams && <button className="btn small" disabled={disabled} onClick={() => setOpenRow(r.id)}>Edit streams</button>}
                   {(() => {
-                    const w = seqThreadsWarning(r);
+                    const w = r.streams || r.file_count ? null : seqThreadsWarning(r);
                     if (!w) return null;
                     return (
                       <div style={{ color: "var(--warn)", whiteSpace: "normal", maxWidth: 220 }} title={w.text} role="alert">
@@ -969,6 +1005,7 @@ export default function BenchEditor({ profile, onChange, drive, disabled, engine
               {openRow === r.id && !isStepRow(r) && (
                 <tr key={`${r.id}-knobs`} data-knobs-for={r.id}>
                   <td colSpan={17} style={{ padding: "var(--sp-2) var(--sp-3)", background: "rgba(255,255,255,0.03)" }}>
+                    <StreamFields r={r} change={patch => setRow(r.id,patch)} disabled={disabled}/>
                     <div className="be-knobs" role="group" aria-label="Row options">
                       <label title="I/O engine: Win32 overlapped IOCP or Microsoft DirectStorage 1.4 (same request size, same submitted backlog — not QD-equivalent)">
                         Engine{" "}
@@ -1115,7 +1152,7 @@ export default function BenchEditor({ profile, onChange, drive, disabled, engine
                         Refill % <NumCell v={r.refill_pct} onChange={(n) => setRow(r.id, { refill_pct: n != null ? Math.min(100, n) : undefined })} w={48} ph="0" disabled={disabled} />
                       <InfoTip {...BENCH_HELP.freshData} />
                       </label>
-                      <label title="Warm each write's source in the CPU cache before the send. Default: on for Linux, off for Windows.">
+                      <label title="Warm each write's source in the CPU cache before the send. Default: on for Linux. On Windows, on only when every request size in the row is 1 MiB or larger.">
                         Warm source <select className="be-in" value={r.warm_source == null ? "default" : r.warm_source ? "on" : "off"} onChange={(e) => setRow(r.id, { warm_source: e.target.value === "default" ? undefined : e.target.value === "on" })} disabled={disabled}>
                           <option value="default">OS default</option>
                           <option value="on">on</option>
@@ -1198,45 +1235,12 @@ export default function BenchEditor({ profile, onChange, drive, disabled, engine
       </div>
 
       <div className="be-btns">
-        <button className="btn" disabled={disabled} onClick={() => set({ rows: [...profile.rows, row({ seq: false, bs: 4096, qd: 32, read: 100 })] })}>
-          + Add a test
-        </button>
-        <button className="btn" disabled={disabled} onClick={() => {
-          const rNew = row({ seq: true, bs: 256 * 1024, qd: 32, read: 100, engine: "dstorage", ds_format: "uncompressed", ds_destination: "gpu", ds_staging_mb: 128, ds_batch_size: 32, ds_sustained: true });
-          set({ rows: [...profile.rows, rNew] });
-          setOpenRow(rNew.id);
-        }}>
-          + Add DirectStorage test
-        </button>
         <button className="btn" disabled={disabled} onClick={() => setShowSweep((v) => !v)}>
           {showSweep ? "Hide sweep builder" : "+ Generate a sweep…"}
         </button>
         <button className="btn" disabled={disabled || !profile.rows.length} onClick={() => set({ rows: [] })}>
           Clear all
         </button>
-      </div>
-
-      <div className="be-btns be-step-bar" style={{ flexWrap: "wrap" }}>
-        {(Object.keys(STEP_CHIP) as StepKind[]).map((k) => (
-          <button
-            key={k}
-            className="btn"
-            disabled={disabled}
-            draggable={!disabled}
-            title={STEP_CHIP[k].help}
-            onDragStart={(e) => {
-              e.dataTransfer.setData(STEP_MIME, k);
-              e.dataTransfer.effectAllowed = "copy";
-            }}
-            onClick={() => {
-              const n = STEP_FACTORY[k]();
-              set({ rows: [...profile.rows, n] });
-              setFlashId(n.id);
-            }}
-          >
-            {STEP_CHIP[k].label}
-          </button>
-        ))}
       </div>
 
       {showSweep && (

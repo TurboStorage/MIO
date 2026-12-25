@@ -130,7 +130,11 @@ function Trace({ samples }: { samples: TelemetrySample[] }) {
             Line: temperature {tr ? `${tr[0].toFixed(0)}-${tr[1].toFixed(0)} °C` : "not read"} · bars: host writes, up to {(vMax / 1e6).toFixed(0)} MB/s · {tSpan.toFixed(0)} s
           </small>
         </figcaption>
-        <ChartExport />
+        <ChartExport rows={() => ({headers:["Time (s)","Temperature (°C)","Host writes (B/s)"],rows:samples.map((s,i)=>{
+          const prev=samples[i-1];
+          const units=prev ? delta(prev.data_units_written,s.data_units_written) : null;
+          return [s.t_s,s.temp_c,prev && units!=null && units>=0 && s.t_s>prev.t_s ? units*512000/(s.t_s-prev.t_s):null];
+        })})} />
       </div>
     </figure>
   );

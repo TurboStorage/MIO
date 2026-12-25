@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import { saveFile } from "../export/save";
 import DriveExtrasViews from "./charts/DriveExtrasViews";
 import { ChartBox } from "./ChartBox";
+import IdleWaits from "./IdleWaits";
+import { RecoveryChart } from "./ConsumerResults";
 import { burstPoints, canStart, cleanupLine, confirmLines, exportName, fillPoints, flagText, fmtDuration, fmtGB, stateLines, tierLabel, type DpPlan, type DpResult, type DpSample } from "../driveProfile";
 
 /**
@@ -16,6 +18,8 @@ interface Props {
   engineAvailable: boolean;
   plan?: DpPlan | null;
   live?: DpSample[];
+  /** What the run does while there is no speed to show: the erase and the wait after it. */
+  status?: string | null;
   running?: boolean;
   result?: DpResult | null;
   markdown?: string | null;
@@ -72,7 +76,7 @@ function Chart({ samples, tiers, mode = "fill" }: { samples: DpSample[]; tiers: 
   );
 }
 
-export default function DriveProfileView({ target, engineAvailable, plan, live = [], running, result: initial, markdown, onStart, onStop, startReady = true }: Props) {
+export default function DriveProfileView({ target, engineAvailable, plan, live = [], status, running, result: initial, markdown, onStart, onStop, startReady = true }: Props) {
   // The tick is for one plan (its token): a new drive, folder, fills or budget makes a new token and the tick is gone.
   const [confirmedFor, setConfirmedFor] = useState<string | null>(null);
   const [saved, setSaved] = useState<DpResult | null>(null);
@@ -118,19 +122,19 @@ export default function DriveProfileView({ target, engineAvailable, plan, live =
       )}
       {running && (
         <p>
-          Running: {live.length ? (live[live.length - 1].idle ? `${fmtDuration(live[live.length - 1].t_s)} · ${live[live.length - 1].burst ? `idle before recovery round ${live[live.length - 1].burst}` : "resting after the secure erase"}${live[live.length - 1].temp_c != null ? ` · ${live[live.length - 1].temp_c} °C` : ""}` : `${fmtDuration(live[live.length - 1].t_s)} · ${Math.round(live[live.length - 1].mbps)} MB/s${live[live.length - 1].temp_c != null ? ` · ${live[live.length - 1].temp_c} °C` : " · temperature unavailable"}`) : "starting"}{" "}
+          Running: {status ? status : live.length ? (live[live.length - 1].idle ? `${fmtDuration(live[live.length - 1].t_s)} · ${live[live.length - 1].burst ? `idle before recovery round ${live[live.length - 1].burst}` : "waiting for a quiet drive after the secure erase"}${live[live.length - 1].temp_c != null ? ` · ${live[live.length - 1].temp_c} °C` : ""}` : `${fmtDuration(live[live.length - 1].t_s)} · ${Math.round(live[live.length - 1].mbps)} MB/s${live[live.length - 1].temp_c != null ? ` · ${live[live.length - 1].temp_c} °C` : " · temperature unavailable"}`) : "starting"}{" "}
           <button onClick={onStop}>Stop</button>
         </p>
       )}
-      {samples.some((s) => !s.burst && !s.idle) && <ChartBox title="Write speed while filling"><Chart samples={samples} tiers={tierMarks} mode="fill" /></ChartBox>}
+      {samples.some((s) => !s.burst && !s.idle) && <ChartBox title="Write speed while filling" rows={() => ({headers:["Elapsed (s)","Fill","Recovery round","Cumulative bytes","MB/s","IOPS","Mean latency (µs)","Temperature (°C)"],rows:samples.filter(s=>!s.burst && !s.idle).map(s=>[s.t_s,s.fill,s.burst,s.bytes_cum,s.mbps,s.iops,s.avg_lat_us,s.temp_c])})}><Chart samples={samples} tiers={tierMarks} mode="fill" /></ChartBox>}
       {samples.some((s) => s.burst && !s.idle) && (
         <>
           <p className="dim">Cache recovery rounds (one line per round: after its idle gap the round writes until the speed is back at the low sustained speed):</p>
-          <ChartBox title="Cache recovery rounds"><Chart samples={samples} tiers={[]} mode="burst" /></ChartBox>
+          <ChartBox title="Cache recovery rounds" rows={() => ({headers:["Elapsed (s)","Fill","Recovery round","Cumulative bytes","MB/s","IOPS","Mean latency (µs)","Temperature (°C)"],rows:samples.filter(s=>s.burst && !s.idle).map(s=>[s.t_s,s.fill,s.burst,s.bytes_cum,s.mbps,s.iops,s.avg_lat_us,s.temp_c])})}><Chart samples={samples} tiers={[]} mode="burst" /></ChartBox>
         </>
       )}
       {running && live.length > 0 && live[live.length - 1].idle && live[live.length - 1].burst != null && <p className="dim">Idle before recovery round {live[live.length - 1].burst}: nothing is written; the drive is left to recover.</p>}
-      {running && live.length > 0 && live[live.length - 1].idle && live[live.length - 1].burst == null && <p className="dim">Resting after the secure erase: nothing is written; the fill starts when the rest is over.</p>}
+      {running && live.length > 0 && live[live.length - 1].idle && live[live.length - 1].burst == null && <p className="dim">Waiting for a quiet drive after the erase: nothing is written, a few blocks are read every 10 s.</p>}
       {result && (
         <>
           {result.identity && <p className="dim">Drive: {result.identity.model} · serial {result.identity.serial} · firmware {result.identity.firmware || "unknown"} · {result.identity.target}</p>}
@@ -139,6 +143,7 @@ export default function DriveProfileView({ target, engineAvailable, plan, live =
               {result.flags.map((f) => <li key={f}>{flagText(f)}</li>)}
             </ul>
           )}
+          <IdleWaits waits={[result.settle?.wait]} />
           {result.fills.map((f) => (
             <table key={f.fill} className="bn-table">
               <caption>Fill {f.fill}: {fmtDuration(f.seconds)}, {fmtGB(f.bytes)}, median {Math.round(f.median_mbps)} MB/s (p1 {Math.round(f.p1_mbps)}, p99 {Math.round(f.p99_mbps)})</caption>
@@ -157,9 +162,10 @@ export default function DriveProfileView({ target, engineAvailable, plan, live =
               </tbody>
             </table>
           ))}
+          {!!result.recovery?.length && <RecoveryChart bursts={result.recovery} fullPass={result.config?.recovery_full_pass}/>}
           {result.recovery && result.recovery.length > 0 && (
             <table className="bn-table">
-              <caption>Cache recovery: after each idle gap a recovery round writes through the drop of whatever speed came back and on until it is back at the fill's low sustained speed, then the next idle starts; a round that starts at that speed is a 10 s probe</caption>
+              <caption>Cache recovery · {result.config?.recovery_full_pass ? "full passes between gaps" : "each round ends at the sustained floor or pass limit"}. A round that starts at the floor reports no observed recovery.</caption>
               <thead><tr><th>Idle</th><th>Result</th><th>Start speed</th><th>vs fill 1</th><th>Post-cache</th><th>Drop line</th><th>Tier line</th><th>Cache that came back</th><th>Written to floor</th><th>vs fill 1 cache</th><th>Thermal dips</th><th>Heat-limited</th><th>Written</th><th>Seconds</th></tr></thead>
               <tbody>
                 {result.recovery.map((b) => (
@@ -186,19 +192,21 @@ export default function DriveProfileView({ target, engineAvailable, plan, live =
           {result.power_split && (
             <table className="bn-table">
               <caption>MB/s per watt split at the first drop{result.power_split.power_source ? ` (${result.power_split.power_source})` : ""}</caption>
-              <thead><tr><th>Stage</th><th>Mean MB/s</th><th>Mean W</th><th>MB/s per Watt</th></tr></thead>
+              <thead><tr><th>Stage</th><th>Mean MB/s</th><th>Mean W</th><th>MB/s per Watt</th><th>J/GiB</th></tr></thead>
               <tbody>
                 <tr>
                   <td>Pre-drop (cache)</td>
                   <td>{Math.round(result.power_split.pre_drop_mbps)}</td>
                   <td>{result.power_split.pre_drop_watts != null ? result.power_split.pre_drop_watts.toFixed(2) : "unavailable"}</td>
                   <td>{result.power_split.pre_drop_mbps_per_watt != null ? result.power_split.pre_drop_mbps_per_watt.toFixed(1) : "-"}</td>
+                  <td>{(result.power_split.pre_drop_mbps_per_watt ?? 0) > 0 ? (1073.741824 / result.power_split.pre_drop_mbps_per_watt!).toFixed(2) : "—"}</td>
                 </tr>
                 <tr>
                   <td>Post-drop</td>
                   <td>{result.power_split.post_drop_mbps != null ? Math.round(result.power_split.post_drop_mbps) : "-"}</td>
                   <td>{result.power_split.post_drop_watts != null ? result.power_split.post_drop_watts.toFixed(2) : "unavailable"}</td>
                   <td>{result.power_split.post_drop_mbps_per_watt != null ? result.power_split.post_drop_mbps_per_watt.toFixed(1) : "-"}</td>
+                  <td>{(result.power_split.post_drop_mbps_per_watt ?? 0) > 0 ? (1073.741824 / result.power_split.post_drop_mbps_per_watt!).toFixed(2) : "—"}</td>
                 </tr>
               </tbody>
             </table>

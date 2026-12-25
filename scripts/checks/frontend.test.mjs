@@ -643,7 +643,8 @@ test("compare chip: differs vs not recorded vs could not compare", () => {
     { field: "os_build", kind: "os", a: "10.0.26300.1", b: "10.0.26300.2" },
   ]);
   assert.equal(d.level, "warn");
-  assert.equal(d.short, "Not like for like: settings, drive, OS build differ; some values not recorded");
+  assert.equal(d.short, "Not like for like: settings, drives, OS builds differ; some values not recorded");
+  assert.equal(describeDiffs([{ field: "manifest.driver_version", kind: "drive", a: "1", b: "2" }]).short, "Not like for like: storage drivers differ");
   assert.deepEqual(d.lines, ["write-through: off vs on", "drive firmware / product revision: TEST1.0 vs EIFZ31.7", "OS build: 10.0.26300.1 vs 10.0.26300.2", "MapIO version: 0.1.0 vs not recorded"]);
   const linux = describeDiffs([{ field: "manifest.engine", kind: "setting", a: "io_uring", b: "pread_fallback" }]);
   assert.deepEqual(linux.lines, ["I/O engine: io_uring vs pread_fallback"]);

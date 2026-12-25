@@ -12,6 +12,7 @@
 //     latency gain = lat[i] / lat[i-1] - 1  is above KNEE_LAT_GAIN (20%).
 //   Latency is the row's mean access time (avg_access_us). A step with a missing value is skipped, never counted.
 
+import { hasResult } from "../../../../benchValidity";
 import type { BenchResult } from "../../../../types";
 import { fmtUs } from "./vizMath";
 
@@ -49,6 +50,7 @@ function finite(v: unknown): number | null {
 export function qdPoints(rows: BenchResult[] | null | undefined): QdPoint[] {
   const pts: QdPoint[] = [];
   for (const r of rows ?? []) {
+    if (!hasResult(r.flags)) continue;
     const qd = finite(r.qd);
     const threads = finite(r.threads) ?? 1;
     if (qd == null) continue;

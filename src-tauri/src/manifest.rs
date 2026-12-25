@@ -56,6 +56,16 @@ pub struct Manifest {
     pub link_negotiated: Field<String>,
     pub link_capable: Field<String>,
     pub driver: Field<String>,
+    /// The versions of the controller's and the disk's driver.
+    #[serde(default = "not_recorded")]
+    pub driver_version: Field<String>,
+    /// Filter drivers (Windows) or layers (Linux, by kind) on the disk and on its volumes. Those at the file system, such
+    /// as virus scanners, are not among them.
+    #[serde(default = "not_recorded")]
+    pub filters: Field<String>,
+    /// Windows as major.minor.build.revision, or the Linux kernel release.
+    #[serde(default = "not_recorded")]
+    pub os_build: Field<String>,
     pub power_plan: Field<String>,
     pub engine: Field<String>,
     pub seed: Field<u64>,
@@ -133,6 +143,9 @@ impl Manifest {
             link_negotiated: unknown(why),
             link_capable: unknown(why),
             driver: unknown(why),
+            driver_version: unknown(why),
+            filters: unknown(why),
+            os_build: unknown(why),
             power_plan: unknown(why),
             engine: unknown(why),
             seed: unknown(why),
@@ -174,6 +187,9 @@ impl Manifest {
             ("link_negotiated", self.link_negotiated.render()),
             ("link_capable", self.link_capable.render()),
             ("driver", self.driver.render()),
+            ("driver_version", self.driver_version.render()),
+            ("filters", self.filters.render()),
+            ("os_build", self.os_build.render()),
             ("power_plan", self.power_plan.render()),
             ("engine", self.engine.render()),
             ("seed", self.seed.render()),
@@ -215,9 +231,56 @@ mod tests {
     #[test]
     fn empty_manifest_lists_every_field_with_a_reason() {
         let m = Manifest::empty();
-        assert_eq!(m.rows().len(), 35);
-        assert_eq!(m.unknown_keys().len(), 35);
+        assert_eq!(m.rows().len(), 38);
+        assert_eq!(m.unknown_keys().len(), 38);
         assert!(m.rows().iter().all(|(_, v)| v == "null (not collected)"));
+    }
+    #[test]
+    fn a_record_saved_without_the_driver_version_filters_and_build_still_loads() {
+        let mut json = serde_json::to_value(Manifest::empty()).unwrap();
+        for key in ["driver_version", "filters", "os_build"] {
+            assert!(json.as_object_mut().unwrap().remove(key).is_some(), "{key}");
+        }
+        let old: Manifest = serde_json::from_value(json).unwrap();
+        for field in [&old.driver_version, &old.filters, &old.os_build] {
+            assert_eq!(field, &Field::Unknown("not recorded".into()));
+        }
+    }
+    #[test]
+    fn a_driver_record_fills_the_driver_version_and_filters() {
+        let mut m = Manifest::empty();
+        let record = crate::drive_query::DriverRecord { driver: Some("StorNVMe, classic".into()), version: Some("stornvme 1; disk.sys 2".into()), filters: Some("disk: none; volumes: none".into()) };
+        apply_driver(&mut m, Some(record));
+        assert_eq!(m.driver, Field::Known("StorNVMe, classic".into()));
+        assert_eq!(m.driver_version, Field::Known("stornvme 1; disk.sys 2".into()));
+        assert_eq!(m.filters, Field::Known("disk: none; volumes: none".into()));
+        // Nothing read keeps a name that was already there and says why the rest is not known.
+        let mut linux = Manifest::empty();
+        linux.driver = Field::Known("nvme".into());
+        apply_driver(&mut linux, None);
+        assert_eq!(linux.driver, Field::Known("nvme".into()));
+        assert!(matches!(&linux.filters, Field::Unknown(why) if why.contains("did not list")));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn a_target_on_no_physical_disk_says_so_for_every_driver_field() {
+        let mut m = Manifest::empty();
+        collect_windows_driver("no drive here", &mut m, &|_| panic!("there is no disk to read"));
+        for field in [&m.driver, &m.driver_version, &m.filters] {
+            assert!(matches!(field, Field::Unknown(why) if why.contains("no single physical disk")), "{field:?}");
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_run_gets_its_driver_without_the_window_build() {
+        let mut m = Manifest::empty();
+        collect_windows_driver("PhysicalDrive7", &mut m, &|n| {
+            assert_eq!(n, 7);
+            Some(crate::drive_query::DriverRecord { driver: Some("nvmedisk, native NVMe".into()), version: Some("nvmedisk.sys 1".into()), filters: None })
+        });
+        assert_eq!(m.driver, Field::Known("nvmedisk, native NVMe".into()));
+        assert_eq!(m.driver_version, Field::Known("nvmedisk.sys 1".into()));
+        assert!(matches!(&m.filters, Field::Unknown(why) if why != "not collected"));
     }
     #[test]
     fn known_values_render_and_leave_the_unknown_list() {
@@ -275,6 +338,9 @@ mod tests {
         assert_eq!(shm.power_plan, Field::Known("performance".into()));
         assert!(!shm.link_negotiated.is_known());
         assert!(!shm.driver.is_known());
+        for field in [&shm.driver, &shm.driver_version, &shm.filters] {
+            assert!(matches!(field, Field::Unknown(why) if why.contains("no single physical disk")), "{field:?}");
+        }
         assert!(!shm.temp_start_c.is_known());
 
         // PhysicalDrive0 target on Linux
@@ -987,7 +1053,10 @@ pub fn collect_linux_from(
     end: bool,
     m: &mut Manifest,
 ) {
-    collect_linux_from_with(sys_root, proc_root, drive, target_dev, end, m, &linux_admin_read_health_log);
+    let disk = collect_linux_from_with(sys_root, proc_root, drive, target_dev, end, m, &linux_admin_read_health_log);
+    if let Some(disk) = disk.filter(|_| !end) {
+        apply_driver(m, crate::drive_query::driver_record(&disk));
+    }
 }
 
 /// Fixture-testable Linux manifest collector (fs, sector sizes, PCIe link, driver, firmware, governor, hwmon temp, and the
@@ -1000,7 +1069,7 @@ pub fn collect_linux_from_with(
     end: bool,
     m: &mut Manifest,
     admin: &dyn Fn(&str) -> Result<Vec<u8>, String>,
-) {
+) -> Option<String> {
     let phys_num = drive
         .strip_prefix("\\\\.\\PhysicalDrive")
         .or_else(|| drive.strip_prefix("PhysicalDrive"))
@@ -1052,7 +1121,7 @@ pub fn collect_linux_from_with(
         linux_resolve_whole_disk(sys_root, resolved_devno, mount_source.as_deref())
     };
 
-    if let Some(disk) = disk_name {
+    if let Some(disk) = disk_name.clone() {
         let block_dir = sys_root.join("block").join(&disk);
         if !end {
             // Read-only: dm-crypt holders from sysfs (M1.4). No device is opened.
@@ -1135,7 +1204,7 @@ pub fn collect_linux_from_with(
             m.physical_sector = unknown(reason);
             m.link_negotiated = unknown(reason);
             m.link_capable = unknown(reason);
-            m.driver = unknown(reason);
+            no_disk_driver(m);
             m.firmware = unknown(reason);
             m.temp_start_c = unknown(reason);
             m.written_start_bytes = unknown(reason);
@@ -1146,6 +1215,7 @@ pub fn collect_linux_from_with(
             m.os_block_written_end_bytes = unknown(reason);
         }
     }
+    disk_name
 }
 
 /// Only existing read-only identity and health collectors; never infers sensor readings.
@@ -1205,7 +1275,6 @@ pub fn collect(drive: &str, end: bool, m: &mut Manifest) {
                 m.firmware = if id.fw.is_empty() { unknown("device did not report firmware") } else { Field::Known(id.fw.clone()) };
                 m.link_negotiated = if id.link.is_empty() { unknown("PnP did not report a link") } else { Field::Known(id.link.clone()) };
                 m.link_capable = if let Some((_, max)) = id.link.split_once("(max ") { Field::Known(max.trim_end_matches(')').to_string()) } else { unknown("capable link not separately reported by PnP") };
-                m.driver = if id.protocol.is_empty() { unknown("PnP did not report a storage driver") } else { Field::Known(id.protocol.clone()) };
                 if !m.physical_sector.is_known() {
                     if let Some((logical, physical)) = query_sector_alignment(&format!("\\\\.\\PhysicalDrive{}", id.n)) {
                         if !m.logical_sector.is_known() { m.logical_sector = Field::Known(logical); }
@@ -1222,7 +1291,6 @@ pub fn collect(drive: &str, end: bool, m: &mut Manifest) {
         } else {
             let reason = "target has no single physical disk (for example a RAM disk)";
             m.link_negotiated = unknown(reason); m.link_capable = unknown(reason);
-            m.driver = unknown(reason);
             m.firmware = unknown(reason); m.temp_start_c = unknown(reason); m.temp_end_c = unknown(reason);
             m.written_start_bytes = unknown(reason); m.written_end_bytes = unknown(reason);
         }
@@ -1237,5 +1305,47 @@ pub fn collect(drive: &str, end: bool, m: &mut Manifest) {
         collect_linux_from(std::path::Path::new("/sys"), std::path::Path::new("/proc"), drive, target_dev, end, m);
     }
     #[cfg(not(any(all(windows, feature = "gui"), target_os = "linux")))]
-    { let _ = (drive, end); m.link_negotiated = unknown("native disk collectors unavailable in this build"); }
+    { let _ = drive; m.link_negotiated = unknown("native disk collectors unavailable in this build"); }
+    // Read once, before the measured part. The Windows drivers are read in every build, also the one without a window.
+    if !end {
+        m.os_build = crate::bench::os_build_text().map(Field::Known).unwrap_or_else(|| unknown("the system did not tell its build"));
+        #[cfg(windows)]
+        collect_windows_driver(drive, m, &crate::drive_query::driver_record);
+    }
+}
+
+const NO_SINGLE_DISK: &str = "target has no single physical disk (for example tmpfs or a RAM disk)";
+
+/// The driver fields of a target that lies on no one physical disk.
+fn no_disk_driver(m: &mut Manifest) {
+    m.driver = unknown(NO_SINGLE_DISK);
+    m.driver_version = unknown(NO_SINGLE_DISK);
+    m.filters = unknown(NO_SINGLE_DISK);
+}
+
+/// Puts what was read about a drive's drivers into the record. A value the reader does not have keeps what was there.
+pub fn apply_driver(m: &mut Manifest, record: Option<crate::drive_query::DriverRecord>) {
+    let record = record.unwrap_or_default();
+    for (field, value, why) in [
+        (&mut m.driver, record.driver, "the system named no storage driver for this drive"),
+        (&mut m.driver_version, record.version, "the system told no driver version for this drive"),
+        (&mut m.filters, record.filters, "the system did not list what sits on this drive"),
+    ] {
+        match value {
+            Some(value) => *field = Field::Known(value),
+            None if !field.is_known() => *field = unknown(why),
+            None => {}
+        }
+    }
+}
+
+/// The driver record of the one physical disk behind a drive letter or a PhysicalDrive path.
+#[cfg(windows)]
+fn collect_windows_driver(drive: &str, m: &mut Manifest, read: &dyn Fn(u32) -> Option<crate::drive_query::DriverRecord>) {
+    let number = drive.strip_prefix("PhysicalDrive").and_then(|s| s.parse::<u32>().ok())
+        .or_else(|| crate::drive_thermal::win::disk_number(std::path::Path::new(drive)));
+    match number {
+        Some(number) => apply_driver(m, read(number)),
+        None => no_disk_driver(m),
+    }
 }

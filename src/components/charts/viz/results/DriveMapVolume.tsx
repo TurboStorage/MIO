@@ -244,8 +244,28 @@ export function DriveMapVolume({ rows, skipped, metric = "lat", title = "Drive m
   const isoThreshold = isoPct == null || values.length === 0 ? null : values[Math.min(values.length - 1, Math.floor((isoPct / 100) * values.length))];
   const axisLen = axis === "qd" ? vol.qds.length : axis === "mix" ? vol.mixes.length : vol.blocks.length;
   const summary = `${title}: ${vol.takeaway} Higher values are ${metric === "lat" ? "slower latency" : "more IOPS"}.`;
+  const exportRows = () => ({
+    headers: ["QD", "Read (%)", "Block size (B)", metric === "lat" ? "p99 (µs)" : "IOPS", "Min", "Max", "Repeats", "Status"],
+    rows: vol.qds.flatMap((q, a) =>
+      vol.mixes.flatMap((m, b) =>
+        vol.blocks.map((bs, c) => {
+          const cell = vol.cells[a][b][c];
+          return [
+            q,
+            m,
+            bs,
+            cell.status === "ok" ? (cell.value ?? "") : "",
+            cell.status === "ok" && cell.repeats > 1 ? (cell.min ?? "") : "",
+            cell.status === "ok" && cell.repeats > 1 ? (cell.max ?? "") : "",
+            cell.repeats,
+            cell.status === "skipped" ? `skipped: ${cell.reason}` : cell.status,
+          ];
+        }),
+      ),
+    ),
+  });
   if (vol.counts.total === 0) {
-    return <VizFrame title={title} takeaway="No drive-map cells recorded." n={nLabel(0, "cell")} summary={summary}>{null}</VizFrame>;
+    return <VizFrame title={title} takeaway="No drive-map cells recorded." n={nLabel(0, "cell")} summary={summary} rows={exportRows}>{null}</VizFrame>;
   }
   const table = (
     <table style={{ ...tableStyle, width: "100%" }}>
@@ -286,6 +306,7 @@ export function DriveMapVolume({ rows, skipped, metric = "lat", title = "Drive m
       caveat={`${metric === "lat" ? "p99 latency from each cell's histogram" : "IOPS"}; ${vol.counts.missing} not run and ${vol.counts.skipped} skipped are blank, not zero`}
       summary={summary}
       table={table}
+      rows={exportRows}
     >
       <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--sp-3)", alignItems: "center", fontSize: "var(--fs-sm)", marginBottom: "var(--sp-2)" }}>
         <label>

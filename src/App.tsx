@@ -1,3 +1,4 @@
+import { groupChannel, rememberPeer } from "./groupPlan";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, inTauri, rootLabel } from "./api";
 import { listen } from "@tauri-apps/api/event";
@@ -123,8 +124,10 @@ export default function App() {
   useEffect(() => { const lane = laneForView(layout); if (lane) lastViewByLane.current[lane] = layout; }, [layout]);
   useEffect(() => {
     const openBenchmark = () => { navigateToRef.current("bench"); };
+    const groups = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(groupChannel) : null;
+    if (groups) groups.onmessage = event => { if (rememberPeer(event.data)) openBenchmark(); };
     window.addEventListener("mapio-open-benchmark", openBenchmark);
-    return () => window.removeEventListener("mapio-open-benchmark", openBenchmark);
+    return () => { groups?.close(); window.removeEventListener("mapio-open-benchmark", openBenchmark); };
   }, []);
   useEffect(() => {
     const navigate = (event: Event) => {
@@ -352,6 +355,16 @@ export default function App() {
       }),
     );
     const alertCool = new Map<string, number>();
+    const raise = (active: { id: string; text: string }[], toToast: boolean) => {
+      const now = Date.now();
+      for (const a of active) {
+        if (now - (alertCool.get(a.id) ?? 0) >= 60_000) {
+          alertCool.set(a.id, now);
+          toast(a.text, "warn");
+          if (toToast) api.notify("MapIO alert", a.text).catch(() => {});
+        }
+      }
+    };
     unl.push(
       api.onSys((f) => {
         pushSysFrame(f);
@@ -360,18 +373,10 @@ export default function App() {
         sysRef.current = next;
         setSys(next);
         const cfg = loadSysAlerts();
-        if (cfg.enabled) {
-          const now = Date.now();
-          for (const a of evaluateSysAlerts(next, cfg)) {
-            if (now - (alertCool.get(a.id) ?? 0) >= 60_000) {
-              alertCool.set(a.id, now);
-              toast(a.text, "warn");
-              if (cfg.toast) api.notify("MapIO alert", a.text).catch(() => {});
-            }
-          }
-        }
+        if (cfg.enabled) raise(evaluateSysAlerts(next, cfg), cfg.toast);
       }),
     );
+    unl.push(api.onSysAlerts((active) => raise(active, loadSysAlerts().toast)));
     unl.push(api.onAlert((a) => toast(`Burst of writes: ${a.files} files changed in ${a.path} within ${a.window_s} s`, "warn")));
     // Errors show as a toast instead of failing silently.
     let lastErr = 0;
@@ -445,6 +450,15 @@ export default function App() {
       unl.forEach((p) => p.then((f) => f()));
     };
   }, [emitRoot, toast]);
+
+  // The backend slows down while the window cannot be seen, except for what these two need.
+  const recordingLoad = wlRec != null;
+  useEffect(() => {
+    const send = () => void api.setBackgroundNeeds(recordingLoad, loadSysAlerts()).catch(() => {});
+    send();
+    window.addEventListener("mapio-sys-alerts", send);
+    return () => window.removeEventListener("mapio-sys-alerts", send);
+  }, [recordingLoad]);
 
   useEffect(() => {
     api.setScope(scope).catch(() => {});
@@ -1125,6 +1139,7 @@ export default function App() {
 
         {usesDriveStrip && (
           <DriveStrip
+            benchRunning={benchRunning}
             theme={theme}
             disks={disks}
             subscribeTicks={subscribeTicks}
@@ -1169,7 +1184,7 @@ export default function App() {
               </>
             ) : lastFinishedJob ? (
               <>
-                <span className={`bw-pill ${lastFinishedJob.outcome === "Complete" ? "ok" : ""}`}>{lastFinishedJob.outcome}</span>
+                <span className={`bw-pill ${lastFinishedJob.outcome === "Complete" ? "ok" : lastFinishedJob.outcome === "Not saved" || lastFinishedJob.outcome === "Failed" ? "err" : ""}`}>{lastFinishedJob.outcome}</span>
                 <strong>{lastFinishedJob.label}</strong>
                 <span className="mono dim">{lastFinishedJob.target}</span>
                 {lastFinishedJob.reason && <span className="dim small">· {lastFinishedJob.reason}</span>}

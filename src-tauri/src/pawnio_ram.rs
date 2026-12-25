@@ -495,6 +495,8 @@ fn verify_pawnio_setup_signature(path: &std::path::Path) -> Result<(), String> {
 
 /// Exit code PawnIO's installer returns when the driver installed but a restart is needed (winget lists it as a success code).
 const PAWNIO_SETUP_EXIT_RESTART_NEEDED: i32 = 3010;
+/// Windows ERROR_ALREADY_EXISTS — returned when PawnIO is already installed.
+const PAWNIO_SETUP_EXIT_ALREADY_EXISTS: i32 = 183;
 const PAWNIO_RESTART_NEEDED_MSG: &str = "PawnIO installed; restart needed. Restart Windows to finish the driver setup. DIMM sensors appear after the restart.";
 
 /// What a PawnIO installer exit code means to MapIO.
@@ -507,7 +509,7 @@ enum PawnioSetupExit {
 
 fn classify_pawnio_setup_exit(code: Option<i32>) -> PawnioSetupExit {
     match code {
-        Some(0) => PawnioSetupExit::Installed,
+        Some(0) | Some(PAWNIO_SETUP_EXIT_ALREADY_EXISTS) => PawnioSetupExit::Installed,
         Some(PAWNIO_SETUP_EXIT_RESTART_NEEDED) => PawnioSetupExit::RestartNeeded,
         other => PawnioSetupExit::Failed(other),
     }

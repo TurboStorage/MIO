@@ -843,6 +843,13 @@ pub fn spawn_window_builder(state: Arc<Mutex<State>>, db: std::path::PathBuf) {
                 if quiet_until.is_some_and(|t| Instant::now() < t) {
                     continue;
                 }
+                // Nothing to build: the live map needs no history, and nobody sees another one now.
+                {
+                    let st = state.lock();
+                    if st.refill_from.is_none() && (st.view.scope == Scope::Live || crate::background::active()) {
+                        continue;
+                    }
+                }
                 if history::read_refused(&db) {
                     quiet_until = Some(Instant::now() + Duration::from_secs(60));
                     // Nothing can be refilled from a refused history.

@@ -313,7 +313,42 @@ fn disk_object_name(h: HANDLE) -> Option<String> {
     String::from_utf16(data).ok()
 }
 
-fn check_disk_owner(pid: usize, name: &str, target: &str) -> Result<(), String> {
+/// The disk number behind a handle that has no readable name (IOCTL_STORAGE_GET_DEVICE_NUMBER, which needs no access right). A
+/// handle to a physical disk or one of its volumes always answers it; a file on a file system never does, and a file whose name
+/// is gone (deleted while open, for example) is the usual reason a name cannot be read.
+fn device_number(h: HANDLE) -> Option<u32> {
+    use windows::Win32::Foundation::{GetLastError, ERROR_IO_PENDING};
+    use windows::Win32::System::Threading::CreateEventW;
+    use windows::Win32::System::IO::{DeviceIoControl, GetOverlappedResult, OVERLAPPED};
+    const IOCTL_STORAGE_GET_DEVICE_NUMBER: u32 = 0x002D_1080;
+    let mut out = [0u32; 3]; // STORAGE_DEVICE_NUMBER: DeviceType, DeviceNumber, PartitionNumber
+    let mut got = 0u32;
+    // SAFETY: `out`, `got` and `ov` live until the call has ended; the wait below never returns before that. The event's low bit
+    // keeps the completion off any completion port the handle's owner has.
+    unsafe {
+        let event = CreateEventW(None, true, false, None).ok()?;
+        let mut ov = OVERLAPPED { hEvent: HANDLE((event.0 as usize | 1) as *mut c_void), ..Default::default() };
+        let r = DeviceIoControl(h, IOCTL_STORAGE_GET_DEVICE_NUMBER, None, 0, Some(out.as_mut_ptr().cast()), 12, Some(&mut got), Some(&mut ov));
+        let ok = r.is_ok() || (GetLastError() == ERROR_IO_PENDING && GetOverlappedResult(h, &ov, &mut got, true).is_ok());
+        let _ = CloseHandle(event);
+        (ok && got >= 12).then_some(out[1])
+    }
+}
+
+/// What the worker answers for a handle without a name: the disk it belongs to, or that it is not a disk.
+const UNNAMED_DISK: &str = "?disk ";
+const UNNAMED_FILE: &str = "?file";
+
+fn check_disk_owner(pid: usize, name: &str, target: &str, disk: u32) -> Result<(), String> {
+    if let Some(n) = name.strip_prefix(UNNAMED_DISK) {
+        if n.parse() == Ok(disk) {
+            return Err(format!("Refused: PID {pid} holds another raw handle to disk {disk}."));
+        }
+        return Ok(());
+    }
+    if name == UNNAMED_FILE {
+        return Ok(());
+    }
     if name.is_empty() {
         return Err(format!("Refused: PID {pid} holds a disk handle that could not be named."));
     }
@@ -323,8 +358,30 @@ fn check_disk_owner(pid: usize, name: &str, target: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// Whether a process runs with administrator rights. None when its token cannot be read.
+fn is_elevated(process: HANDLE) -> Option<bool> {
+    use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION};
+    let mut token = HANDLE::default();
+    let mut e = TOKEN_ELEVATION::default();
+    let mut n = 0u32;
+    // SAFETY: `token`, `e` and `n` live for the calls, and the token is closed once.
+    unsafe {
+        OpenProcessToken(process, TOKEN_QUERY, &mut token).ok()?;
+        let ok = GetTokenInformation(token, TokenElevation, Some((&mut e as *mut TOKEN_ELEVATION).cast()), std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut n).is_ok();
+        let _ = CloseHandle(token);
+        ok.then_some(e.TokenIsElevated != 0)
+    }
+}
+
+/// FILE_READ_DATA, FILE_WRITE_DATA and FILE_APPEND_DATA: without one of them a handle can neither read nor write a disk.
+const DATA_ACCESS: u32 = 0x7;
+/// The most lookups that may hang (a pipe with a read waiting, for example) before the scan gives up.
+const MAX_STALLED: usize = 16;
+
 /// Positive evidence of another open is a veto. Protected processes and
-/// handles that close during enumeration cannot establish exclusivity.
+/// handles that close or do not answer during enumeration cannot establish exclusivity: they are counted in the note.
+/// Handles of a process without administrator rights are counted, not looked up: Windows does not let it open a
+/// physical disk for reading or writing itself. A copy of the erase handle is still a veto there.
 pub(crate) fn check_disk_holders(send: HANDLE, disk: u32) -> Result<String, String> {
     use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
 
@@ -332,10 +389,10 @@ pub(crate) fn check_disk_holders(send: HANDLE, disk: u32) -> Result<String, Stri
     let n = unsafe { QueryDosDeviceW(&windows::core::HSTRING::from(format!("PhysicalDrive{disk}")), Some(&mut buf)) } as usize;
     let target = buf.get(..n).and_then(|b| b.split(|c| *c == 0).next()).filter(|s| !s.is_empty())
         .and_then(|s| String::from_utf16(s).ok()).ok_or("Refused: cannot resolve the physical disk name.")?;
-    check_disk_snapshot(send, &target, &snapshot())
+    check_disk_snapshot(send, &target, disk, &snapshot())
 }
 
-fn check_disk_snapshot(send: HANDLE, target: &str, entries: &[Entry]) -> Result<String, String> {
+fn check_disk_snapshot(send: HANDLE, target: &str, disk: u32, entries: &[Entry]) -> Result<String, String> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::sync::{Mutex, OnceLock};
     static WORKER: OnceLock<Mutex<Querier>> = OnceLock::new();
@@ -343,20 +400,20 @@ fn check_disk_snapshot(send: HANDLE, target: &str, entries: &[Entry]) -> Result<
     let own = std::process::id() as usize;
     let sender = entries.iter().find(|e| e.pid == own && e.handle == send.0 as usize)
         .ok_or("Refused: the erase handle is missing from the system handle snapshot.")?;
-    let pool = WORKER.get_or_init(|| Mutex::new(Querier::with_test_hooks(Duration::from_millis(250), 1, Arc::new(|raw| {
+    let pool = WORKER.get_or_init(|| Mutex::new(Querier::with_test_hooks(Duration::from_millis(250), MAX_STALLED, Arc::new(|raw| {
         let h = HANDLE(raw as *mut c_void);
-        // None is reserved for non-disk objects. A disk object without a
-        // usable name is ambiguous and must block the operation.
+        // None is reserved for non-disk objects. An object without a usable
+        // name is asked for its disk number instead.
         let name = (unsafe { GetFileType(h) } == FILE_TYPE_DISK)
-            .then(|| disk_object_name(h).unwrap_or_default());
+            .then(|| disk_object_name(h).unwrap_or_else(|| device_number(h).map_or(UNNAMED_FILE.into(), |n| format!("{UNNAMED_DISK}{n}"))));
         unsafe { let _ = CloseHandle(h); }
         name
     }), Arc::new(|raw| unsafe { let _ = CloseHandle(HANDLE(raw as *mut c_void)); }))));
     let mut worker = pool.try_lock().map_err(|_| "Refused: the disk handle scanner is unavailable.")?;
     let mut processes = HashMap::new();
-    let mut missed = 0usize;
+    let (mut missed, mut skipped, mut silent) = (0usize, 0usize, Vec::new());
     // Check the sender first. A platform where raw handles cannot be named must refuse.
-    for e in std::iter::once(sender).chain(entries.iter().filter(|e| e.type_index == sender.type_index && !std::ptr::eq(*e, sender))) {
+    for e in std::iter::once(sender).chain(entries.iter().filter(|e| e.type_index == sender.type_index && !std::ptr::eq(*e, sender) && (e.access & DATA_ACCESS != 0 || (e.object != 0 && e.object == sender.object)))) {
         if start.elapsed() >= Duration::from_secs(5) { return Err("Refused: disk handle scan exceeded five seconds.".into()); }
         let is_sender = std::ptr::eq(e, sender);
         if !is_sender && sender.object != 0 && sender.object == e.object {
@@ -366,9 +423,12 @@ fn check_disk_snapshot(send: HANDLE, target: &str, entries: &[Entry]) -> Result<
             unsafe { GetCurrentProcess() }
         } else {
             let proc = processes.entry(e.pid).or_insert_with(|| unsafe {
-                OpenProcess(PROCESS_DUP_HANDLE, false, e.pid as u32).ok().map(|h| OwnedHandle::from_raw_handle(h.0))
+                let h = OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, false, e.pid as u32).or_else(|_| OpenProcess(PROCESS_DUP_HANDLE, false, e.pid as u32)).ok()?;
+                let elevated = is_elevated(h) != Some(false);
+                Some((OwnedHandle::from_raw_handle(h.0), elevated))
             });
-            let Some(proc) = proc else { missed += 1; continue };
+            let Some((proc, elevated)) = proc else { missed += 1; continue };
+            if !*elevated { skipped += 1; continue; }
             HANDLE(proc.as_raw_handle())
         };
         let mut dup = HANDLE::default();
@@ -378,16 +438,23 @@ fn check_disk_snapshot(send: HANDLE, target: &str, entries: &[Entry]) -> Result<
             continue;
         }
         let (name, outcome) = worker.ask(dup);
-        if outcome != AskOutcome::Answered { return Err(format!("Refused: handle lookup stalled for PID {}.", e.pid)); }
+        if outcome != AskOutcome::Answered {
+            // No lookup thread left means the rest of the list would go unread: refuse.
+            if is_sender || outcome == AskOutcome::NoCapacity || silent.len() >= MAX_STALLED { return Err(format!("Refused: handle lookup stalled for PID {}.", e.pid)); }
+            silent.push(e.pid);
+            continue;
+        }
         if is_sender {
             if !name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(target)) {
                 return Err(format!("Refused: the erase handle could not be matched to {target}."));
             }
         } else if let Some(name) = name {
-            check_disk_owner(e.pid, &name, target)?;
+            check_disk_owner(e.pid, &name, target, disk)?;
         }
     }
-    Ok(format!("No competing raw handle identified for {target}. {missed} handles inaccessible or closed. Exclusive access is unproven."))
+    silent.dedup();
+    let silent = if silent.is_empty() { String::new() } else { format!(" No answer from a handle of PID {silent:?}.") };
+    Ok(format!("No competing raw handle identified for {target}. {missed} handles inaccessible or closed. {skipped} handles of programs without administrator rights not checked.{silent} Exclusive access is unproven."))
 }
 
 pub struct Scanner {
@@ -531,10 +598,26 @@ mod tests {
     #[test]
     fn raw_holder_matches_only_the_whole_object_name() {
         let target = r"\Device\Harddisk1\DR1";
+        let check_disk_owner = |pid, name: &str, target| check_disk_owner(pid, name, target, 1);
         assert!(check_disk_owner(7, "", target).is_err());
+        assert!(check_disk_owner(7, "?disk 1", target).unwrap_err().contains("PID 7"), "an unnamed handle to this disk");
+        assert!(check_disk_owner(7, "?disk 10", target).is_ok() && check_disk_owner(7, "?file", target).is_ok());
         assert!(check_disk_owner(7, r"\device\harddisk1\dr1\", target).unwrap_err().contains("PID 7"));
         assert!(check_disk_owner(7, r"\Device\Harddisk1\DR10", target).is_ok());
         assert!(check_disk_owner(7, r"\Device\HarddiskVolume1\x", target).is_ok());
+    }
+
+    #[test]
+    fn a_file_never_answers_for_a_disk_and_a_disk_always_does() {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        let exe = std::env::current_exe().unwrap();
+        let file = std::fs::File::open(&exe).unwrap();
+        assert_eq!(device_number(HANDLE(file.as_raw_handle())), None, "a file");
+        let overlapped = std::fs::OpenOptions::new().read(true).custom_flags(0x4000_0000).open(&exe).unwrap();
+        assert_eq!(device_number(HANDLE(overlapped.as_raw_handle())), None, "a file opened for overlapped I/O");
+        // No access right is asked for, so nothing on the disk can be read or changed through this handle.
+        let disk = std::fs::OpenOptions::new().access_mode(0).share_mode(7).open(r"\\.\PhysicalDrive0").unwrap();
+        assert_eq!(device_number(HANDLE(disk.as_raw_handle())), Some(0));
     }
 
     #[test]
@@ -548,13 +631,18 @@ mod tests {
         let send = HANDLE(file.as_raw_handle());
         let entry = |f: &std::fs::File| Entry {
             object: 0, pid: std::process::id() as usize, handle: f.as_raw_handle() as usize,
-            access: 0, backtrace: 0, type_index: 1, attributes: 0, reserved: 0,
+            access: 1, backtrace: 0, type_index: 1, attributes: 0, reserved: 0,
         };
-        assert!(check_disk_snapshot(send, &name, &[]).is_err());
-        assert!(check_disk_snapshot(send, "wrong target", &[entry(&file)]).is_err());
-        assert!(check_disk_snapshot(send, &name, &[entry(&file)]).is_ok());
-        let err = check_disk_snapshot(send, &name, &[entry(&file), entry(&other)]).unwrap_err();
+        assert!(check_disk_snapshot(send, &name, 1, &[]).is_err());
+        assert!(check_disk_snapshot(send, "wrong target", 1, &[entry(&file)]).is_err());
+        assert!(check_disk_snapshot(send, &name, 1, &[entry(&file)]).is_ok());
+        let err = check_disk_snapshot(send, &name, 1, &[entry(&file), entry(&other)]).unwrap_err();
         assert!(err.contains("another raw handle"), "{err}");
+        let no_data = Entry { access: 0x0010_0080, ..entry(&other) };
+        assert!(check_disk_snapshot(send, &name, 1, &[entry(&file), no_data]).is_ok(), "a handle that can neither read nor write");
+        let same = Entry { access: 0, object: 9, ..entry(&other) };
+        let err = check_disk_snapshot(send, &name, 1, &[Entry { object: 9, ..entry(&file) }, same]).unwrap_err();
+        assert!(err.contains("duplicate"), "{err}");
     }
 
     #[test]
@@ -634,7 +722,8 @@ mod tests {
         let closed_cb = closed.clone();
 
         let mut q = Querier::with_test_hooks(
-            Duration::from_millis(25),
+            // Long enough for a thread to start and answer on a busy PC.
+            Duration::from_millis(500),
             2,
             Arc::new(move |h| {
                 if h == 999 {

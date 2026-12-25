@@ -18,7 +18,7 @@ const fioLines = (text) => text.split("\n").filter((l) => /\bfio --name=/.test(l
 
 test("every Linux bench script parses with bash -n", () => {
   for (const f of readdirSync(benchDir).filter((n) => n.endsWith(".sh"))) {
-    const r = spawnSync("bash", ["-n", join(benchDir, f)], { encoding: "utf8" });
+    const r = spawnSync("bash", ["-n", f], { cwd: benchDir, encoding: "utf8" });
     assert.equal(r.status, 0, `${f}: ${r.stderr}`);
   }
 });

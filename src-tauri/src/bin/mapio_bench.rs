@@ -261,7 +261,22 @@ fn main() {
 }
 
 fn output_json(value: &impl serde::Serialize) -> String {
-    serde_json::to_string_pretty(value).unwrap_or_else(|e| {
+    output_json_opt(value, false)
+}
+
+fn output_json_opt(value: &impl serde::Serialize, redact: bool) -> String {
+    if !redact {
+        return serde_json::to_string_pretty(value).unwrap_or_else(|e| {
+            eprintln!("mapio-bench could not serialize the result: {e}");
+            std::process::exit(1)
+        });
+    }
+    let mut v = serde_json::to_value(value).unwrap_or_else(|e| {
+        eprintln!("mapio-bench could not serialize the result: {e}");
+        std::process::exit(1)
+    });
+    mapio_lib::redact::redact(&mut v);
+    serde_json::to_string_pretty(&v).unwrap_or_else(|e| {
         eprintln!("mapio-bench could not serialize the result: {e}");
         std::process::exit(1)
     })
@@ -293,11 +308,30 @@ fn cli_main() {
         // MapIO's check of a disk left after a Format that may have changed its sector size: rescan, Identify serial, sector size; only a
         // pass brings it online and clears the marker. `format-check --serial <Get-Disk serial> --identify-serial <Identify serial> --sector-bytes <n>`
         let val = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
+        // Linux: the marker names the drive and what was asked, so the serial is enough.
+        #[cfg(not(windows))]
+        {
+            let Some(serial) = val("--serial") else {
+                eprintln!("format-check needs --serial");
+                std::process::exit(2);
+            };
+            match bench::offline::verify_and_bring_online(&serial) {
+                Ok(t) => {
+                    println!("{t}");
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    eprintln!("format-check: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
         let (Some(serial), Some(ident), Some(bytes)) = (val("--serial"), val("--identify-serial"), val("--sector-bytes").and_then(|v| v.parse::<u32>().ok())) else {
             eprintln!("format-check needs --serial, --identify-serial and --sector-bytes");
             std::process::exit(2);
         };
-        #[cfg(windows)]
         match bench::offline::run_format_check(&serial, &ident, bytes) {
             Ok(t) => {
                 println!("{t}");
@@ -308,11 +342,6 @@ fn cli_main() {
                 std::process::exit(1);
             }
         }
-        #[cfg(not(windows))]
-        {
-            let _ = (serial, ident, bytes);
-            eprintln!("format-check is Windows only");
-            std::process::exit(2);
         }
     }
     if args.first().map(String::as_str) == Some("phison-info") {
@@ -460,6 +489,93 @@ fn cli_main() {
             }
         }
     }
+    if args.first().map(String::as_str) == Some("drive-prep") {
+        // Safe physical disk preparation CLI (Windows only):
+        //   mapio-bench drive-prep clean  --disk N --serial <serial> --confirm ERASE
+        //   mapio-bench drive-prep format --disk N --serial <serial> --confirm ERASE [--fs ntfs|exfat|fat32] [--label name] [--letter X]
+        #[cfg(not(windows))]
+        {
+            eprintln!("mapio-bench drive-prep: currently Windows-only (diskpart).");
+            std::process::exit(2);
+        }
+        #[cfg(windows)]
+        {
+            let action = args.get(1).map(String::as_str).unwrap_or("");
+            let mut disk_num: Option<u32> = None;
+            let mut serial = String::new();
+            let mut confirm = String::new();
+            let mut fs = String::from("ntfs");
+            let mut label = String::from("MapIO-Test");
+            let mut letter: Option<String> = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--disk" => { if i + 1 < args.len() { disk_num = args[i + 1].parse().ok(); i += 1; } }
+                    "--serial" => { if i + 1 < args.len() { serial = args[i + 1].clone(); i += 1; } }
+                    "--confirm" => { if i + 1 < args.len() { confirm = args[i + 1].clone(); i += 1; } }
+                    "--fs" => { if i + 1 < args.len() { fs = args[i + 1].to_ascii_lowercase(); i += 1; } }
+                    "--label" => { if i + 1 < args.len() { label = args[i + 1].clone(); i += 1; } }
+                    "--letter" => { if i + 1 < args.len() { letter = Some(args[i + 1].clone()); i += 1; } }
+                    _ => {}
+                }
+                i += 1;
+            }
+            let Some(n) = disk_num else {
+                eprintln!("usage: mapio-bench drive-prep <clean|format> --disk N --serial <serial> --confirm ERASE [--fs ntfs|exfat|fat32] [--label name] [--letter X]");
+                std::process::exit(2);
+            };
+            if confirm != "ERASE" {
+                eprintln!("mapio-bench drive-prep: refused; pass --confirm ERASE to acknowledge destroying all data on {disk_name}.", disk_name = mapio_lib::bench::disk_label(n));
+                std::process::exit(2);
+            }
+            let live_serial = match bench::physical_serial(n) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("mapio-bench drive-prep: refused ({e})");
+                    std::process::exit(2);
+                }
+            };
+            if serial.trim().is_empty() || live_serial.trim() != serial.trim() {
+                eprintln!("mapio-bench drive-prep: refused; serial mismatch for {disk_name} (expected '{}', live '{}').", serial.trim(), live_serial.trim(), disk_name = mapio_lib::bench::disk_label(n));
+                std::process::exit(2);
+            }
+            let script = if action == "clean" {
+                format!("select disk {n}\nclean\nexit\n")
+            } else if action == "format" {
+                if !matches!(fs.as_str(), "ntfs" | "exfat" | "fat32") {
+                    eprintln!("mapio-bench drive-prep: --fs must be ntfs, exfat, or fat32.");
+                    std::process::exit(2);
+                }
+                let safe_label: String = label.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == ' ').take(32).collect();
+                let label_part = if safe_label.trim().is_empty() { String::new() } else { format!(" label=\"{}\"", safe_label.trim()) };
+                let assign_line = match letter.as_deref().map(|s| s.trim().trim_end_matches(':')).filter(|s| s.len() == 1 && s.chars().next().unwrap().is_ascii_alphabetic()) {
+                    Some(ch) => format!("assign letter={}", ch.to_ascii_uppercase()),
+                    None => "assign".into(),
+                };
+                format!("select disk {n}\nclean\nconvert gpt\ncreate partition primary\nformat fs={fs}{label_part} quick\n{assign_line}\nexit\n")
+            } else {
+                eprintln!("usage: mapio-bench drive-prep <clean|format> --disk N --serial <serial> --confirm ERASE [--fs ntfs|exfat|fat32] [--label name] [--letter X]");
+                std::process::exit(2);
+            };
+            use std::io::Write;
+            use std::process::{Command, Stdio};
+            let mut child = Command::new("diskpart.exe").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap_or_else(|e| {
+                eprintln!("mapio-bench drive-prep: could not launch diskpart.exe: {e}");
+                std::process::exit(2);
+            });
+            if let Some(mut stdin) = child.stdin.take() { let _ = stdin.write_all(script.as_bytes()); }
+            let out = child.wait_with_output().unwrap_or_else(|e| {
+                eprintln!("mapio-bench drive-prep: diskpart failed: {e}");
+                std::process::exit(2);
+            });
+            println!("{}", String::from_utf8_lossy(&out.stdout));
+            if !out.status.success() {
+                eprintln!("{}", String::from_utf8_lossy(&out.stderr));
+                std::process::exit(1);
+            }
+            std::process::exit(0);
+        }
+    }
     if args.first().map(String::as_str) == Some("trim-effect") {
         // Opt-in TRIM-effect check (bench::trim_effect). A dry run by default: it prints the plan and writes nothing. With
         // --execute it creates one test file in --target (a folder), TRIMs it, waits, reads it back, and removes it.
@@ -507,6 +623,7 @@ fn cli_main() {
     let mut out_path: Option<String> = None;
     let mut drives: Vec<String> = Vec::new();
     let mut parallel = false;
+    let mut redact = false;
     // Existing-file target: `--existing-file <path>` replaces the config's target (and its drive). It is read-only (a config
     // with a writing test is refused); `--contents-known-valid` is recorded as "declared by caller", never trusted.
     let mut existing_file: Option<String> = None;
@@ -554,13 +671,17 @@ fn cli_main() {
                 parallel = true;
                 i += 1;
             }
+            "--redact" => {
+                redact = true;
+                i += 1;
+            }
             "--health" if i + 1 < args.len() => {
                 // Read only: the NVMe SMART / Health log as JSON.
                 let disk: u32 = args[i + 1].parse().unwrap_or_else(|_| std::process::exit(2));
-                match mapio_lib::purge::health(disk) {
-                    Some(h) => println!("{}", output_json(&h)),
-                    None => {
-                        println!("health log not read");
+                match mapio_lib::purge::health_read(disk) {
+                    Ok(h) => println!("{}", output_json(&h)),
+                    Err(why) => {
+                        println!("health log not read: {why}");
                         std::process::exit(1);
                     }
                 }
@@ -582,13 +703,16 @@ fn cli_main() {
                         println!("{id:#?}");
                         println!("purge gate: {}", match verdict { Ok(()) => "passes".to_string(), Err(e) => e });
                         println!("volatile write cache: {}", match vwc { Some(true) => "enabled", Some(false) => "disabled", None => "not read" });
-                        match mapio_lib::purge::sanitize_preflight(disk, want, false) {
-                            Ok((cap, log, v)) => {
-                                println!("SANICAP: {cap:08x}h (crypto {}, block {}, overwrite {})", cap & 1 != 0, cap & 2 != 0, cap & 4 != 0);
-                                println!("Sanitize Status log: {}", log.map_or("not read (read-only check)".to_string(), |l| format!("{l:?}")));
-                                println!("sanitize gate: {}", match v { Ok(()) => "passes".to_string(), Err(e) => e });
+                        match mapio_lib::purge::erase_options(disk) {
+                            Ok(o) => {
+                                for x in &o.options {
+                                    println!("offered: {} ({}), estimate {}", x.label, x.command, x.estimate_s.map_or("none".into(), |s| format!("{s} s")));
+                                }
+                                for n in &o.not_offered {
+                                    println!("not offered: {n}");
+                                }
                             }
-                            Err(e) => println!("sanitize preflight: {e}"),
+                            Err(e) => println!("erase options: {e}"),
                         }
                     }
                     Err(e) => {
@@ -599,7 +723,8 @@ fn cli_main() {
                 std::process::exit(0);
             }
             "--help" | "-h" => {
-                eprintln!("Usage: mapio-bench --config <bench-config.json> [--out <result.json>] [--drives a,b,c [--parallel]] [--existing-file <path> [--contents-known-valid]] [--skip-quiet-gate | --acknowledge-nonquiet-file-target] [--trace-dir <folder>]");
+                eprintln!("Usage: mapio-bench --config <bench-config.json> [--out <result.json>] [--redact] [--drives a,b,c [--parallel]] [--existing-file <path> [--contents-known-valid]] [--skip-quiet-gate | --acknowledge-nonquiet-file-target] [--trace-dir <folder>]");
+                eprintln!("  --redact: take user names, folder and file paths, drive letters, serial numbers and process names out of the output JSON. The drive model, the firmware and the label you gave the run stay.");
                 eprintln!("  --trace-dir: the folder replay and record trace names are inside (default: traces in MapIO's data folder).");
                 eprintln!("  --skip-quiet-gate: explicit Windows-only waiver for read-only existing-file comparisons; recorded in the result.");
                 eprintln!("  --acknowledge-nonquiet-file-target: after sampling, proceed past a failed quiet gate for a created file target only; all measured rows are flagged quiet_gate_failed.");
@@ -727,7 +852,7 @@ fn cli_main() {
         all.sort_by_key(|r| r.group.as_ref().map(|g| g.index).unwrap_or(0));
         let left_offline = report_run_errors(&all);
         if result.is_ok() || !all.is_empty() {
-            let json = output_json(&all);
+            let json = output_json_opt(&all, redact);
             match &out_path {
                 Some(p) => mapio_lib::save_atomic_text(std::path::Path::new(&p), &json).unwrap_or_else(|e| { eprintln!("Failed to write {p}: {e}"); std::process::exit(1); }),
                 None => println!("{json}"),
@@ -776,7 +901,7 @@ fn cli_main() {
         std::process::exit(1);
     };
     // The run is written and its problems printed before any signal exit: an interrupted run still says if its disk was left offline.
-    let json = output_json(&run);
+    let json = output_json_opt(&run, redact);
     if let Some(p) = out_path {
         mapio_lib::save_atomic_text(std::path::Path::new(&p), &json).unwrap_or_else(|e| {
             eprintln!("Failed to write {p}: {e}");
@@ -846,6 +971,46 @@ mod cli_tests {
         assert!(!is_version_flag("--verbose"));
         assert!(!is_version_flag("--version=1"));
         assert_eq!(version_text(), format!("mapio-bench {}", env!("CARGO_PKG_VERSION")));
+    }
+
+    #[test]
+    fn redact_strips_local_identifiers_and_preserves_metrics() {
+        let sample = serde_json::json!({
+            "schema_version": 3,
+            "format_version": 2,
+            "drive_serial_hash": "8f51ea03bb54",
+            "journal_file": "C:\\Users\\Alice\\AppData\\Local\\run-1.jsonl",
+            "manifest": {
+                "target_path_hash": "deadbeef",
+                "started_by": { "source": "env", "value": "Alice" },
+                "launched_from": "C:\\Users\\Alice\\bin\\mapio-bench.exe",
+                "parent_process": "pwsh.exe",
+                "start_control": "cli",
+                "firmware": "EIFG31.3"
+            },
+            "results": [{
+                "name": "4 KiB read",
+                "mbps": 1404221770.3,
+                "series_file_dir": "C:\\Users\\Alice\\AppData\\Local\\series",
+                "note": "path /home/alice/runs/r.json"
+            }]
+        });
+        let redacted = output_json_opt(&sample, true);
+        assert!(!redacted.contains("Alice"));
+        assert!(!redacted.contains("alice"));
+        assert!(!redacted.contains("8f51ea03bb54"));
+        assert!(!redacted.contains("deadbeef"));
+        assert!(!redacted.contains("journal_file"));
+        assert!(!redacted.contains("series_file_dir"));
+        assert!(!redacted.contains("launched_from"));
+        assert!(!redacted.contains("parent_process"));
+        assert!(!redacted.contains("start_control"));
+        let v: serde_json::Value = serde_json::from_str(&redacted).unwrap();
+        assert_eq!(v["schema_version"], 3);
+        assert_eq!(v["manifest"]["started_by"]["value"], "[redacted]");
+        assert_eq!(v["manifest"]["firmware"], "EIFG31.3");
+        assert_eq!(v["results"][0]["mbps"], 1404221770.3);
+        assert_eq!(v["results"][0]["note"], "path [path]");
     }
 }
 

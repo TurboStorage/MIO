@@ -1,7 +1,7 @@
 // Shared frame and colour helpers for the results views. Every chart here carries: a title that says what it shows,
 // one computed takeaway line, n, units in the labels, a text summary for screen readers, and a table view.
 import type { CSSProperties, ReactNode } from "react";
-import { ChartExport } from "../../../ChartExport";
+import { ChartExport, type ChartRows } from "../../../ChartExport";
 
 export interface FrameProps {
   title: string;
@@ -13,16 +13,17 @@ export interface FrameProps {
   children: ReactNode;
   table?: ReactNode;
   className?: string;
+  rows?: () => ChartRows | null;
 }
 
 /** Figure shell: title, takeaway, n and caveat around the plot, with the table view folded below it. */
-export function VizFrame({ title, takeaway, n, caveat, summary, children, table, className }: FrameProps) {
+export function VizFrame({ title, takeaway, n, caveat, summary, children, table, className, rows }: FrameProps) {
   return (
     <figure className={`vizr-frame ${className ?? ""}`} aria-label={title} style={frameStyle}>
       <figcaption style={{ display: "grid", gap: "var(--sp-1)", marginBottom: "var(--sp-2)" }}>
         <span style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "var(--sp-2)" }}>
           <span style={{ fontSize: "var(--fs-base)", fontWeight: 600, color: "var(--text)" }}>{title}</span>
-          <ChartExport title={title} />
+          <ChartExport title={title} rows={rows} />
         </span>
         <span style={{ fontSize: "var(--fs-sm)", color: "var(--text)" }}>{takeaway}</span>
         <span style={{ fontSize: "var(--fs-xs)", color: "var(--muted)" }}>

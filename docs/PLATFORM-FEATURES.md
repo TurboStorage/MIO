@@ -8,6 +8,7 @@ MapIO is a beta desktop application and command-line benchmark for Windows and L
 | Native file benchmark | Overlapped I/O and I/O completion ports | io_uring where available, with a fallback I/O path |
 | Live activity | ETW capture; system-wide tracing requires administrator rights | A separate collector provides activity when its kernel and permission requirements are met |
 | Reference engines | Optional tools are identified by name and version | Optional tools are identified by name and version |
+| [Coordinate multiple hosts](GROUP-RUNS.md) | ✓ Native file reads, local review and signed countdown | ✓ Native file reads, local review and signed countdown |
 | Existing-file reads | Existing-file benchmark targets are read-only | Existing-file benchmark targets are read-only |
 | Raw-drive workflows | Additional identity and in-use checks and explicit write confirmation | Additional identity and in-use checks and explicit write confirmation |
 

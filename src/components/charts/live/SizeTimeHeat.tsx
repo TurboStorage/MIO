@@ -10,6 +10,7 @@ import { useCanvas2D } from "./hooks";
 import { useSelection } from "./selection";
 import { withAlpha } from "./color";
 import { ChartExport } from "../../ChartExport";
+import { csvCell } from "../../../export/chartRows";
 
 const M = { l: 62, r: 8, t: 6, b: 20 };
 
@@ -97,7 +98,18 @@ export default function SizeTimeHeat({ rows, version }: { rows: readonly Sample[
         <canvas ref={canvasRef} role="img" aria-label={summary} style={{ position: "absolute", inset: 0 }} />
       </div>
       <p className="sr-only">{summary}</p>
-      {caption && <div className="cb-head"><figcaption style={{ fontSize: "var(--fs-sm)", marginTop: "var(--sp-1)" }}>{caption}</figcaption><ChartExport /></div>}
+      {caption && <div className="cb-head"><figcaption style={{ fontSize: "var(--fs-sm)", marginTop: "var(--sp-1)" }}>{caption}</figcaption><ChartExport
+        title="Size by time heat strip"
+        rows={() => ({
+          headers: ["Time (s)", "Request size (B)", "Direction", "Bytes (B)"],
+          rows: data.cells.map((c) => [
+            csvCell(data.cols[c.col]?.t),
+            binBytes(c.bin),
+            c.dir === "r" ? "read" : "write",
+            csvCell(c.bytes),
+          ]),
+        })}
+      /></div>}
       <div aria-hidden="true" style={{ fontSize: "var(--fs-xs)", marginTop: "var(--sp-1)" }}>
         Upper half of each row: reads (--read). Lower half: writes (--write). Darker = more bytes (log scale).
       </div>

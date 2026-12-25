@@ -7,6 +7,7 @@ import type { BenchResult, BenchRun } from "../../types";
 import { flagLines } from "../../benchValidity";
 import { CellHeatmap, cssVar, MarkChart, type MarkBand, type MarkLine, type MarkSeries } from "../AxisChart";
 import { ChartExport } from "../ChartExport";
+import { benchResultsSummaryRows } from "../../export/chartRows";
 import { buildIntegrity, buildPasses, buildPhasesThermal, buildSeries, buildSpec, buildSplit, buildSubmit, buildTiming, buildWorkers, changepointText, fmtBytes, fmtUs, LADDER, PASS_COLUMNS, WORKER_COLUMNS, WORKER_GROUPS, type Field, type TailCurve, type WorkerTable } from "../../charts/rowDetail";
 import { ProbeCompare } from "../ProbeView";
 import { RowLatencySpectrogram, RowPassDrift, RowWorkerFairness } from "./viz/results/mounts";
@@ -30,7 +31,7 @@ const PALETTE: [string, string][] = [
   ["--read", "#22d3ee"],
   ["--write", "#fbb024"],
   ["--ok", "#34d399"],
-  ["--del", "#fb7185"],
+  ["--del", "#ff895b"],
   ["--mix", "#8cb2d2"],
   ["--accent", "#e3b45a"],
 ];
@@ -48,7 +49,12 @@ export default function RowDetailViews({ results, runLabel, run }: Props) {
   if (!results.length) return <div className="dim">No results in this run.</div>;
   return (
     <div className="orv rdv">
-      <div className="cb-head"><div className="dk-sub">Row detail · {runLabel}</div><ChartExport scope=".rdv" formats={["png"]} /></div>
+      <div className="cb-head"><div className="dk-sub">Row detail · {runLabel}</div><ChartExport
+        scope=".rdv"
+        formats={["png"]}
+        title={`Row detail · ${runLabel} (${results[r]?.name ?? kind})`}
+        rows={() => benchResultsSummaryRows(results[r] ? [results[r]] : [], { runLabel, view: kind })}
+      /></div>
       <div className="orv-tabs">
         {VIEWS.map((v) => (
           <button key={v.kind} className={`btn ${kind === v.kind ? "primary" : ""}`} onClick={() => setKind(v.kind)}>
@@ -633,7 +639,7 @@ function IntegrityView({ results, row, run }: { results: BenchResult[]; row: num
 
 function ThermalView({ results, row, runLabel }: RowProps) {
   const t = useMemo(() => buildPhasesThermal(results)[row], [results, row]);
-  const kindColor: Record<string, [string, string]> = { fast: ["--ok", "#34d399"], reduced: ["--warn", "#fbb024"], stalled: ["--danger", "#e11d48"], erratic: ["--del", "#fb7185"] };
+  const kindColor: Record<string, [string, string]> = { fast: ["--ok", "#34d399"], reduced: ["--warn", "#fbb024"], stalled: ["--danger", "#e11d48"], erratic: ["--del", "#ff895b"] };
   const bands: MarkBand[] = t.bands.map((b) => {
     const [v, f] = kindColor[b.kind] ?? ["--muted", "#94a3b8"];
     return { axis: "x", from: b.from, to: b.to, color: cssVar(v, f), label: b.kind };

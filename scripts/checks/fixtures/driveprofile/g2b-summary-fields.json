@@ -50,7 +50,7 @@
    "reason": null
   },
   "settle_gate": {
-   "value": "quiet: TIMEOUT; min_idle_s: 60; start temp 29 C (limit 40, baseline + 3); waited for temperature 0 s; hot: False",
+   "value": "quiet: TIMEOUT; min_idle_s: 60; start temp 32 C (limit 40, baseline + 3); waited for temperature 0 s; hot: False",
    "reason": null
   },
   "fill_logical_pct": {
@@ -90,15 +90,15 @@
    "reason": null
   },
   "temp_idle_baseline_c": {
-   "value": 29,
+   "value": 32,
    "reason": null
   },
   "temp_start_c": {
-   "value": 29,
+   "value": 32,
    "reason": null
   },
   "temp_end_c": {
-   "value": 66,
+   "value": 69,
    "reason": null
   },
   "thermal_warn_s_delta": {

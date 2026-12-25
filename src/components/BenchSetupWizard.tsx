@@ -12,8 +12,12 @@ import { normDrive } from "../drivePick";
 import { summarize, type SummaryProfile, type SummaryTarget } from "../preRunSummary";
 import { InfoTip } from "./InfoTip";
 import { CategoryChip } from "./CategoryChip";
-import { CATEGORY_BY_ID, categoryIdOfProfile, categoryOf } from "../benchmarks/categories";
+import { CATEGORY_BY_ID, categoryOf } from "../benchmarks/categories";
+import { REVIEWER_WORKFLOWS } from "../benchmarks/reviewer-workflows";
+import { shortFileReadProfile, unavailableEngineNames } from "../firstRun";
 import { PreRunSummary } from "./PreRunSummary";
+import { DrivePrepPanel } from "./DrivePrepPanel";
+import { diskName } from "../hostOs";
 
 /** The Benchmark page sections. Only one is shown at a time; the others stay mounted (hidden), so no state is lost. */
 export type BenchSection = "setup" | "workloads" | "reviewer" | "compare" | "results";
@@ -28,7 +32,7 @@ export const SECTION_OF_ANCHOR: Record<string, BenchSection> = {
   "bench-editor": "workloads",
   "bench-comparison": "compare",
 };
-import { DownloadIcon, SlidersIcon } from "./Icons";
+import { DownloadIcon } from "./Icons";
 import TuningControls from "./TuningControls";
 
 const ENGINE_GUIDE: Record<string, { group: "native" | "external"; title: string; license: string; summary: string; detail: string; url?: string; limits?: string }> = {
@@ -52,6 +56,13 @@ const ENGINE_GUIDE: Record<string, { group: "native" | "external"; title: string
     license: "Built-in",
     summary: "Issues NVMe commands directly to the controller, bypassing the OS filesystem and storage filter stack.",
     detail: "Requires a raw physical target (no mounted volume). Useful for isolating raw controller behavior from NTFS/filter overhead.",
+  },
+  dstorage: {
+    group: "external",
+    title: "DirectStorage 1.4 (Windows)",
+    license: "Microsoft runtime",
+    summary: "Runs read workloads through Microsoft DirectStorage 1.4 (GPU GDeflate / Zstd / GACL / uncompressed).",
+    detail: "External Microsoft runtime. Applies DirectStorage to read rows in the Tests table (#5), where you can tune format, destination, staging MiB, and batch size per row alongside block I/O rows.",
   },
   libaio: {
     group: "native",
@@ -102,6 +113,9 @@ const ENGINE_GUIDE: Record<string, { group: "native" | "external"; title: string
     url: "https://github.com/breuner/elbencho/releases",
   },
 };
+
+/** The system volume by its name, until the drive check answers: C: on Windows, the root or boot mount on Linux. */
+const holdsSystem = (volumes: string[]) => volumes.some((v) => /^C:/i.test(v) || / on \/(boot(\/efi)?)?$/.test(v));
 
 export function BenchSetupWizard({
   drive,
@@ -197,13 +211,48 @@ export function BenchSetupWizard({
   const runNameId = useId();
   const speedUnitId = useId();
   const initialLane = (profile.lane as Lane) || "consumer";
-  const [activeLane, setActiveLane] = useState<Lane | "pts">(LANES.some((l) => l.id === initialLane) ? initialLane : "consumer");
+  const [activeLane, setActiveLane] = useState<Lane | "pts" | "reviewer">(LANES.some((l) => l.id === initialLane) ? initialLane : "consumer");
+  const [showAllWorkloads, setShowAllWorkloads] = useState(false);
   const [installPrompt, setInstallPrompt] = useState<string | null>(null);
   const [installingTool, setInstallingTool] = useState<string | null>(null);
   const [installMessage, setInstallMessage] = useState<string | null>(null);
   const [physicalCores, setPhysicalCores] = useState<number | null>(null);
   const [autoWorkers, setAutoWorkers] = useState(false);
   const [targetOio, setTargetOio] = useState<number>(256);
+  const [showRawDrives, setShowRawDrives] = useState(!!rawTarget);
+  const [physicalList, setPhysicalList] = useState<{ n: number; model: string; serial: string; bus?: string; size: number; letters: string[] }[]>([]);
+  const [physicalOsMap, setPhysicalOsMap] = useState<Record<number, boolean>>({});
+  const [physicalLoading, setPhysicalLoading] = useState(false);
+
+  useEffect(() => {
+    if (rawTarget) setShowRawDrives(true);
+  }, [rawTarget]);
+
+  useEffect(() => {
+    if (!showRawDrives) return;
+    let active = true;
+    setPhysicalLoading(true);
+    void api.physicalDisks()
+      .then((list) => {
+        if (!active) return;
+        setPhysicalList(list);
+        void Promise.all(
+          list.map((d) =>
+            api.drivePrepInfo(d.n, d.serial ?? "")
+              .then((info) => [d.n, info.is_boot_system_paging] as const)
+              .catch(() => [d.n, holdsSystem(d.letters)] as const),
+          ),
+        ).then((pairs) => {
+          if (!active) return;
+          const map: Record<number, boolean> = {};
+          for (const [n, isOs] of pairs) map[n] = isOs;
+          setPhysicalOsMap(map);
+        });
+      })
+      .catch(() => { if (active) setPhysicalList([]); })
+      .finally(() => { if (active) setPhysicalLoading(false); });
+    return () => { active = false; };
+  }, [showRawDrives]);
 
   useEffect(() => {
     void api.benchPhysicalCores().then((n) => {
@@ -246,7 +295,9 @@ export function BenchSetupWizard({
   const autoWorkersWaiting = autoWorkers && physicalCores == null;
 
   const laneBenchmarks = useMemo(
-    () => activeLane === "pts"
+    () => activeLane === "reviewer"
+      ? []
+      : activeLane === "pts"
       ? BENCHMARKS.filter((b) => b.id.startsWith("pts-") || b.id === "mapio-service-class-mixed" || b.id === "steady-state-random-write" || b.id === "tail-latency")
       : byLane(activeLane),
     [activeLane],
@@ -263,6 +314,16 @@ export function BenchSetupWizard({
 
   const externalStatus = (tool: "diskspd" | "fio" | "iometer" | "elbencho") =>
     engineStatuses.find((s) => s.name.toLowerCase().includes(tool));
+  const unavailableEngines = useMemo(
+    () => unavailableEngineNames(engineStatuses, toolPaths),
+    [engineStatuses, toolPaths],
+  );
+  const selectedEngineAvailable = useMemo(() => {
+    if (activeEngineKey === "diskspd" || activeEngineKey === "fio" || activeEngineKey === "iometer" || activeEngineKey === "elbencho") {
+      return !!externalStatus(activeEngineKey)?.available || !!(toolPaths[activeEngineKey]?.trim());
+    }
+    return true;
+  }, [activeEngineKey, engineStatuses, toolPaths]);
 
   const toggleExtraDrive = (d: string) => {
     if (extraDrives.includes(d)) onExtraDrives(extraDrives.filter((x) => x !== d));
@@ -275,7 +336,7 @@ export function BenchSetupWizard({
   const estFmt = estSecs < 90 ? `${estSecs} s` : `${Math.round(estSecs / 60)} min`;
   const approx = profile.pts ? "at least " : "~";
   const allTargets = rawTarget
-    ? [`PhysicalDrive${rawTarget.disk_number}`]
+    ? [diskName(rawTarget.disk_number)]
     : drive
       ? [drive, ...extraDrives.filter((d) => normDrive(d) !== normDrive(drive))]
       : [];
@@ -305,8 +366,15 @@ export function BenchSetupWizard({
       : selectedDriveInfo
         ? { kind: "file", drive, fs: selectedDriveInfo.fs, freeBytes: selectedDriveInfo.free }
         : null;
-    return summarize({ profile: summaryProfile, target });
-  }, [profile, rawTarget, selectedDriveInfo, drive]);
+    return summarize({
+      profile: summaryProfile,
+      target,
+      unavailableEngines,
+      selectedEngineName: ENGINE_GUIDE[activeEngineKey]?.title ?? selectedEngine,
+      selectedEngineAvailable,
+      estimatedSecs: estSecs,
+    });
+  }, [profile, rawTarget, selectedDriveInfo, drive, unavailableEngines, activeEngineKey, selectedEngine, selectedEngineAvailable, estSecs]);
 
   const selectNativeEngine = (eng: NativeEngine) => {
     onSelectEngine("");
@@ -342,6 +410,32 @@ export function BenchSetupWizard({
           <button key={id} type="button" className="btn" onClick={() => goTo(id)}>{label}</button>
         ))}
       </nav>
+      <section className="bw-card dk-box bw-quickstart" aria-label="First-run quick start" hidden={section !== "setup"}>
+        <div className="bw-card-head">
+          <div className="bw-step-title">
+            <span className="bw-step-num">★</span>
+            <div>
+              <strong>First-run quick start: Short file-read check</strong>
+              <span className="dim small">
+                Pick a target drive below, then run a ~6 s read-only check (256 MiB temporary test file written once and deleted afterward; standard user permissions).
+                {unavailableEngines.length > 0 ? ` Unavailable external tools: ${unavailableEngines.join(", ")}.` : ""}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn"
+            disabled={running}
+            onClick={() => {
+              onSelectEngine("");
+              onProfile(shortFileReadProfile(profile.tuning));
+              onLabel("Short file-read check");
+            }}
+          >
+            Use short file-read check
+          </button>
+        </div>
+      </section>
       {/* Step 1: Target & Multi-Drive */}
       <section id="bench-target" className="bw-card dk-box" hidden={section !== "setup"}>
         <div className="bw-card-head">
@@ -355,75 +449,136 @@ export function BenchSetupWizard({
           <label className="be-chk bw-raw-toggle">
             <input
               type="checkbox"
-              checked={!!rawTarget}
+              checked={showRawDrives}
               disabled={running}
               onChange={(e) => {
-                onRawTarget(e.target.checked ? { disk_number: 1, model: "Raw PhysicalDrive", serial: "" } : null);
-                onConfirmReset();
+                const next = e.target.checked;
+                setShowRawDrives(next);
+                if (!next && rawTarget) {
+                  onRawTarget(null);
+                  onConfirmReset();
+                }
               }}
             />
             Raw disk
             <InfoTip
               title="Raw Physical Disk Mode"
-              text="Targets \\.\PhysicalDriveN directly without a filesystem. Required for NVMe passthrough. Destructive if writes are enabled (requires the ERASE confirmation)."
+              text="Shows physical disks (\\.\PhysicalDriveN on Windows, /dev/nvmeNn1 on Linux) alongside formatted volumes. Targets the whole disk without a filesystem — required for NVMe passthrough. Destructive if writes are enabled (requires the ERASE confirmation)."
             />
           </label>
         </div>
 
-        {rawTarget ? (
-          <div className="bw-raw-box">
-            <span className="mono">\\.\PhysicalDrive</span>
-            <input
-              className="be-in"
-              style={{ width: 56 }}
-              type="number"
-              min={0}
-              disabled={running}
-              value={rawTarget.disk_number}
-              onChange={(e) => onRawTarget({ ...rawTarget, disk_number: Math.max(0, Number(e.target.value) || 0) })}
-            />
-            <span className="mono dim">{rawIdentity ? `${rawIdentity.model} · serial ${rawIdentity.serial}` : "drive identity appears here once read"}</span>
-            <span className="dim small">Raw targets bypass mounted volumes and use strict identity guards.</span>
-          </div>
-        ) : (
-          <>
-            <div className="bw-drive-grid" role="group" aria-label="Target drives">
-              {drives.map((d) => {
-                const isPrimary = normDrive(d.d) === normDrive(drive);
-                const isExtra = extraDrives.some((x) => normDrive(x) === normDrive(d.d));
+        <div className="bw-drive-grid" role="group" aria-label="Target drives">
+          {drives.map((d) => {
+            const isPrimary = !rawTarget && normDrive(d.d) === normDrive(drive);
+            const isExtra = !rawTarget && extraDrives.some((x) => normDrive(x) === normDrive(d.d));
+            return (
+              <div key={d.d} className={`bw-drive-card${isPrimary ? " primary" : isExtra ? " extra" : ""}`}>
+                <button
+                  type="button"
+                  className="bw-drive-main"
+                  disabled={running}
+                  onClick={() => {
+                    if (rawTarget) {
+                      onRawTarget(null);
+                      onConfirmReset();
+                    }
+                    onSelectDrive(d.d);
+                  }}
+                >
+                  <div className="bw-drive-top">
+                    <strong className="mono">{d.d}</strong>
+                    <span className="bw-drive-fs">{d.fs || "Volume"}</span>
+                    {isPrimary && <span className="bw-pill accent">Primary</span>}
+                    {isExtra && <span className="bw-pill">+{extraDrives.indexOf(d.d) + 2}</span>}
+                  </div>
+                  <span className="bw-drive-label">{d.label || "Local volume"}</span>
+                  <span className="dim small mono">{fmtBytes(d.free)} free / {fmtBytes(d.total)}</span>
+                </button>
+                {drive && !rawTarget && !isPrimary && (
+                  <button
+                    type="button"
+                    className={`bw-add-btn${isExtra ? " on" : ""}`}
+                    disabled={running}
+                    onClick={() => toggleExtraDrive(d.d)}
+                    title={isExtra ? "Remove from multi-drive group" : "Add to multi-drive test group"}
+                  >
+                    {isExtra ? "✓ Added" : "+ Add to group"}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          {!drives.length && <div className="dim small">No mounted volumes detected yet.</div>}
+        </div>
+
+        {showRawDrives && (
+          <div className="bw-raw-section" role="region" aria-label="Physical raw disks">
+            <div className="bw-raw-head">
+              <strong>Physical Disks (Raw / Direct Access)</strong>
+              <div className="bw-raw-legend">
+                <span><i style={{ background: "#ef4444" }} />OS / System drive</span>
+                <span><i style={{ background: "#eab308" }} />Data drive (formatted)</span>
+                <span><i style={{ background: "#22c55e" }} />RAW / Unformatted</span>
+              </div>
+            </div>
+            <div className="bw-drive-grid" role="group" aria-label="Physical raw disks">
+              {physicalList.map((disk) => {
+                const isSelected = rawTarget?.disk_number === disk.n;
+                const isOs = physicalOsMap[disk.n] ?? holdsSystem(disk.letters);
+                const hasVols = disk.letters.length > 0;
+                const roleClass = isOs ? "raw-os" : hasVols ? "raw-data" : "raw-free";
+                const roleLabel = isOs ? "OS Drive" : hasVols ? "Data (Formatted)" : "RAW";
+                const pillClass = isOs ? "os" : hasVols ? "data" : "raw-ok";
+                const volText = hasVols ? `Volumes: ${disk.letters.join(", ")}` : "Unformatted / no letter";
                 return (
-                  <div key={d.d} className={`bw-drive-card${isPrimary ? " primary" : isExtra ? " extra" : ""}`}>
+                  <div key={`raw-${disk.n}`} className={`bw-drive-card ${roleClass}${isSelected ? " primary" : ""}`}>
                     <button
                       type="button"
                       className="bw-drive-main"
                       disabled={running}
-                      onClick={() => onSelectDrive(d.d)}
+                      onClick={() => {
+                        onRawTarget({ disk_number: disk.n, model: disk.model || diskName(disk.n), serial: disk.serial || "" });
+                        onConfirmReset();
+                      }}
                     >
                       <div className="bw-drive-top">
-                        <strong className="mono">{d.d}</strong>
-                        <span className="bw-drive-fs">{d.fs || "Volume"}</span>
-                        {isPrimary && <span className="bw-pill accent">Primary</span>}
-                        {isExtra && <span className="bw-pill">+{extraDrives.indexOf(d.d) + 2}</span>}
+                        <strong className="mono">{diskName(disk.n)}</strong>
+                        <span className={`bw-pill ${pillClass}`}>{roleLabel}</span>
+                        {isSelected && <span className="bw-pill accent">Selected</span>}
                       </div>
-                      <span className="bw-drive-label">{d.label || "Local volume"}</span>
-                      <span className="dim small mono">{fmtBytes(d.free)} free / {fmtBytes(d.total)}</span>
+                      <span className="bw-drive-label">{disk.model || `Disk ${disk.n}`}{disk.bus ? ` · ${disk.bus}` : ""}</span>
+                      <span className="dim small mono">{disk.size ? fmtBytes(disk.size) : "Size unknown"} · {volText}</span>
                     </button>
-                    {drive && !isPrimary && (
-                      <button
-                        type="button"
-                        className={`bw-add-btn${isExtra ? " on" : ""}`}
-                        disabled={running}
-                        onClick={() => toggleExtraDrive(d.d)}
-                        title={isExtra ? "Remove from multi-drive group" : "Add to multi-drive test group"}
-                      >
-                        {isExtra ? "✓ Added" : "+ Add to group"}
-                      </button>
-                    )}
                   </div>
                 );
               })}
-              {!drives.length && <div className="dim small">No mounted volumes detected yet.</div>}
+              {physicalLoading && !physicalList.length && <div className="dim small">Reading physical disks…</div>}
+              {!physicalLoading && !physicalList.length && <div className="dim small">No physical disks detected.</div>}
             </div>
+          </div>
+        )}
+
+        {showRawDrives && rawTarget && (
+          <DrivePrepPanel
+            diskNumber={rawTarget.disk_number}
+            diskModel={rawIdentity?.model || rawTarget.model}
+            diskSerial={rawTarget.serial || rawIdentity?.serial || ""}
+            diskSize={rawIdentity?.size}
+            disabled={running}
+            onDone={(assignedLetter) => {
+              void api.physicalDisks().then((list) => setPhysicalList(list)).catch(() => {});
+              if (assignedLetter) {
+                onRawTarget(null);
+                onConfirmReset();
+                onSelectDrive(assignedLetter);
+              }
+            }}
+          />
+        )}
+
+        {!rawTarget && (
+          <>
 
             {drive && extraDrives.length > 0 && (
               <div className="bw-multi-wrap">
@@ -485,7 +640,7 @@ export function BenchSetupWizard({
       </section>
 
       {/* Step 2: Test Type & Workload Selection */}
-      <section id="bench-workload" className="bw-card dk-box" hidden={section !== "workloads"}>
+      <section id="bench-workload" className="bw-card dk-box" hidden={section !== "setup" && section !== "workloads"}>
         <div className="bw-card-head">
           <div className="bw-step-title">
             <span className="bw-step-num">2</span>
@@ -524,6 +679,28 @@ export function BenchSetupWizard({
             >
               <span className="cat-chip-glyph" aria-hidden="true">{CATEGORY_BY_ID.pts.glyph}</span> SNIA PTS 2.0.2 tests &amp; MapIO profiles
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-controls="bench-workload"
+              aria-selected={activeLane === "reviewer"}
+              className={`cat-tab${activeLane === "reviewer" ? " on" : ""}`}
+              title="Published reviewer workflows and staged methods"
+              disabled={running}
+              onClick={() => setActiveLane("reviewer")}
+            >
+              Reviewer
+            </button>
+            {activeLane !== "reviewer" && (
+              <button
+                type="button"
+                className="btn ghost"
+                style={{ marginLeft: "auto", fontSize: "var(--fs-xs)" }}
+                onClick={() => setShowAllWorkloads((v) => !v)}
+              >
+                {showAllWorkloads ? "Compact (2 rows)" : "Expand all"}
+              </button>
+            )}
           </div>
         </div>
         {activeLane === "pts" && (
@@ -532,7 +709,32 @@ export function BenchSetupWizard({
           </div>
         )}
 
-        <div className="bw-workload-grid">
+        {activeLane === "reviewer" ? (
+          <div className={`bw-workload-grid${showAllWorkloads ? "" : " compact"}`}>
+            {REVIEWER_WORKFLOWS.map((wf) => (
+              <div key={wf.id} className="bw-workload-card">
+                <div className="bw-wl-top">
+                  <span className="bw-pill accent">Reviewer</span>
+                  <span className="bw-pill mono">{wf.stages.length} stages</span>
+                </div>
+                <strong className="bw-wl-title">{wf.name}</strong>
+                <span className="bw-wl-desc">{wf.summary}</span>
+                <div className="bw-wl-foot">
+                  <span className="dim small">Staged workflow · {wf.stages.length} steps</span>
+                  <button
+                    type="button"
+                    className="btn bw-wl-add"
+                    onClick={() => onSection("reviewer")}
+                    title="Open full staged workflow view"
+                  >
+                    Open stages →
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+        <div className={`bw-workload-grid${showAllWorkloads ? "" : " compact"}`}>
           {laneBenchmarks.map((b) => {
             const active = profile.name === b.name;
             const secs = Math.ceil(estimateSecs(b));
@@ -541,30 +743,58 @@ export function BenchSetupWizard({
             const rwTag = hasRead && hasWrite ? "Read/Write" : hasWrite ? "Write" : "Read-only";
             const maxQd = Math.max(...b.rows.map((r) => r.qd * r.threads));
             return (
-              <button
+              <div
                 key={b.id}
-                type="button"
                 className={`bw-workload-card cat-card cat-${categoryOf(b).id}${active ? " active" : ""}`}
-                disabled={running}
-                onClick={() => {
-                  onProfile({ ...b, tuning: profile.tuning });
-                  if (!label.trim() || BENCHMARKS.some((x) => x.name === label)) onLabel(b.name);
-                }}
               >
-                <div className="bw-wl-top">
-                  <CategoryChip id={categoryOf(b).id} />
-                  <strong>{b.name}</strong>
-                  <span className="bw-pill mono">{b.rows.length} {b.rows.length === 1 ? "row" : "rows"} · {b.pts ? "at least " : "~"}{secs < 90 ? `${secs}s` : `${Math.round(secs / 60)}m`}</span>
+                <button
+                  type="button"
+                  className="bw-workload-select"
+                  disabled={running}
+                  onClick={() => {
+                    onProfile({ ...b, tuning: profile.tuning });
+                    if (!label.trim() || BENCHMARKS.some((x) => x.name === label)) onLabel(b.name);
+                  }}
+                >
+                  <div className="bw-wl-top">
+                    <CategoryChip id={categoryOf(b).id} />
+                    <span className="bw-pill mono">{b.rows.length} {b.rows.length === 1 ? "row" : "rows"} · {b.pts ? "at least " : "~"}{secs < 90 ? `${secs}s` : `${Math.round(secs / 60)}m`}</span>
+                  </div>
+                  <strong className="bw-wl-title">{b.name}</strong>
+                  <span className="bw-wl-desc">{b.summary || "Configurable storage workload."}</span>
+                </button>
+                <div className="bw-wl-foot">
+                  <div className="bw-wl-meta mono">
+                    <span>{rwTag}</span>
+                    <span>QD{maxQd}</span>
+                    <span>{b.size_mb >= 1024 ? `${(b.size_mb / 1024).toFixed(0)} GiB` : `${b.size_mb} MiB`}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn bw-wl-add"
+                    disabled={running}
+                    title={`Append all ${b.rows.length} row(s) from "${b.name}" onto the current test flow`}
+                    onClick={() => {
+                      const appended = b.rows.map((r) => ({ ...r, id: `${r.id}-${crypto.randomUUID().slice(0, 6)}` }));
+                      onProfile({
+                        ...profile,
+                        name: profile.rows.length ? `${profile.name} + ${b.name}` : b.name,
+                        rows: [...profile.rows, ...appended],
+                      });
+                    }}
+                  >
+                    + Add to flow
+                  </button>
                 </div>
-                <span className="bw-wl-desc">{b.summary || "Configurable storage workload."}</span>
-                <div className="bw-wl-meta mono">
-                  <span>{rwTag}</span>
-                  <span>Up to QD{maxQd}</span>
-                  <span>{b.size_mb >= 1024 ? `${(b.size_mb / 1024).toFixed(0)} GiB` : `${b.size_mb} MiB`}</span>
-                </div>
-              </button>
+              </div>
             );
           })}
+        </div>
+        )}
+
+        <div id="bench-editor" className="bw-adv-body" style={{ marginTop: "var(--sp-3)", paddingTop: "var(--sp-3)", borderTop: "1px solid var(--line)" }}>
+          <PreRunSummary summary={beforeStartSummary} />
+          {children}
         </div>
       </section>
 
@@ -617,6 +847,42 @@ export function BenchSetupWizard({
               <div className="bw-engine-group">
                 <span className="bw-group-lbl">External Reference Tools</span>
                 <div className="bw-engine-list">
+                  {(() => {
+                    const meta = ENGINE_GUIDE.dstorage;
+                    const anyDs = profile.rows.some((r) => r.engine === "dstorage");
+                    return (
+                      <div key="dstorage" className={`bw-engine-item${anyDs ? " on" : ""}`}>
+                        <button
+                          type="button"
+                          className="bw-engine-pick"
+                          disabled={running}
+                          onClick={() => {
+                            onSelectEngine("");
+                            onProfile({
+                              ...profile,
+                              rows: profile.rows.map((r) =>
+                                (!r.step_kind || r.step_kind === "workload") && r.read === 100 && r.stop === "time"
+                                  ? {
+                                      ...r,
+                                      engine: "dstorage",
+                                      ds_format: r.ds_format ?? "uncompressed",
+                                      ds_destination: r.ds_destination ?? "gpu",
+                                      ds_staging_mb: r.ds_staging_mb ?? 128,
+                                      ds_batch_size: r.ds_batch_size ?? 32,
+                                      ds_sustained: r.ds_sustained ?? true,
+                                    }
+                                  : r,
+                              ),
+                            });
+                          }}
+                        >
+                          <span>{meta.title}</span>
+                          <span className={`bw-pill ${anyDs ? "ok" : ""}`}>{anyDs ? "Active" : meta.license}</span>
+                        </button>
+                        <InfoTip title={`${meta.title} (${meta.license})`} text={meta.summary} detail={meta.detail} align="right" />
+                      </div>
+                    );
+                  })()}
                   {(["diskspd", "fio", "iometer", "elbencho"] as const).map((key) => {
                     const meta = ENGINE_GUIDE[key];
                     const st = externalStatus(key);
@@ -820,47 +1086,11 @@ export function BenchSetupWizard({
             </div>
           </div>
 
-          <div id="bench-sequence" className="bw-subpanel bw-modular" style={{ gridColumn: "1 / -1" }}>
-            <div className="bw-subhead">
-              <strong>Modular Drag &amp; Drop Sequence ({profile.rows.length} {profile.rows.length === 1 ? "step" : "steps"})</strong>
-              <CategoryChip id={categoryIdOfProfile(profile)} />
-              <InfoTip
-                title="Modular Workload Sequence"
-                text="Edit and reorder the run sequence in the detailed editor and execution blueprint."
-              />
-            </div>
-            <div className="bw-experiment-canvas" role="group" aria-label="Experiment flow canvas">
-              {[
-                { title: "Target", value: allTargets.length ? allTargets.join(" + ") : "Choose a drive", target: "bench-target", glyph: "▣" },
-                { title: "Prepare", value: `${profile.size_mb} MiB · ${profile.pattern} · ${profile.unbuffered ? "unbuffered" : "buffered"}`, target: "bench-engine", glyph: "◉" },
-                { title: "Condition", value: [profile.sprandom && "SPRandom", profile.warmup && "warm-up", ...profile.rows.filter((row) => row.pre).map((row) => row.name || "precondition row")].filter(Boolean).join(" · ") || "No conditioning phase", target: "bench-sequence", glyph: "⟳" },
-                { title: "Measure", value: `${profile.rows.length} ordered rows · ${approx}${estFmt}`, target: "bench-sequence", glyph: "⌁" },
-                { title: "Verify & save", value: `${profile.verify && profile.verify !== "off" ? `Verify ${profile.verify}` : "Verification off"} · keep full run record`, target: "bench-verify-control", glyph: "✓" },
-              ].map((node, index, nodes) => <div className="bw-canvas-unit" key={node.title}>
-                <button type="button" className={`bw-canvas-node${node.title === "Measure" ? " active" : ""}`} onClick={() => goTo(node.target)} title={`Jump to ${node.title} settings`}>
-                  <span className="bw-canvas-kicker">{String(index + 1).padStart(2, "0")} · {node.title}</span><span className="bw-canvas-glyph">{node.glyph}</span><b>{node.value}</b>
-                </button>
-                {index < nodes.length - 1 && <span className="bw-canvas-link" aria-hidden="true">⟶</span>}
-              </div>)}
-            </div>
-          </div>
         </div>
 
       </section>
 
-      {/* Workloads: the detailed editor (its cards follow the picker). The execution blueprint shares this sequence. */}
-      <section id="bench-editor" className="bw-card dk-box" aria-label="Detailed workload editor" hidden={section !== "workloads"}>
-        <div className="bw-adv-bar">
-          <strong><SlidersIcon /> Detailed workload editor</strong>
-          <span className="dim small">All row settings, DirectStorage, SPRandom, verify, affinity, sweeps, and JSON/fio import and export stay visible here.</span>
-        </div>
-        <div className="bw-adv-body">
-          <PreRunSummary summary={beforeStartSummary} />
-          {children}
-        </div>
-      </section>
-
-      {/* Step 3: Always-Visible Review & Start Bar */}
+      {/* Always-Visible Review & Start Bar */}
       <section id="bench-review" className="bw-launch-bar dk-box" hidden={section !== "setup" && section !== "workloads"}>
         <div className="bw-launch-summary">
           <div className="bw-sum-item">
@@ -881,6 +1111,16 @@ export function BenchSetupWizard({
               {writeSummary}
             </strong>
           </div>
+          <div className="bw-sum-item">
+            <span className="bw-sum-k">Duration &amp; permissions</span>
+            <strong>{approx}{estFmt} · {beforeStartSummary.permissions}</strong>
+          </div>
+          {unavailableEngines.length > 0 && (
+            <div className="bw-sum-item">
+              <span className="bw-sum-k">Unavailable engines</span>
+              <strong className="dim">{unavailableEngines.join(", ")}</strong>
+            </div>
+          )}
         </div>
         <div className="bw-readiness" role="region" aria-label="Run readiness and effects">
           <strong>Before you start</strong>

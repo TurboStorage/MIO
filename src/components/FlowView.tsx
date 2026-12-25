@@ -4,6 +4,7 @@ import type { FNode, FeedEv, Scope, SeriesSet } from "../types";
 import { api } from "../api";
 import { isUnresolvedPath, unresolvedNodeLabel } from "./charts/viz/flow/shared";
 import { ChartExport } from "./ChartExport";
+import { csvCell, type ChartRows } from "../export/chartRows";
 import { DARK, LIGHT, baseName, fmtBytes, fmtRate, heatColor, mixRGB, rgbCss, speedLevel, type Palette, type RGB } from "../format";
 import { RIVER_BLOCK_GAP, RIVER_INSET, RIVER_LANE_GAP, RIVER_SUMMARY_H, bucketSpan, cumulate, heightOf, indexAt, lanes, markGaps, planRows, rankRows, rowBox, runs, sharedScale, xAt, xForTime, type RiverLanes } from "../riverLayout";
 
@@ -171,6 +172,7 @@ export default function FlowView(props: FlowProps) {
   const growthRef = useRef(growth);
   growthRef.current = growth;
   const [riverInfo, setRiverInfo] = useState<string>("");
+  const exportRef = useRef<() => ChartRows | null>(() => null);
 
   useEffect(() => {
     const el = host.current!;
@@ -987,6 +989,7 @@ export default function FlowView(props: FlowProps) {
         s = buildLiveSeries(to - span, to, step, 10);
       }
       if (!s || !s.series.length) {
+        exportRef.current = () => null;
         g.textAlign = "center";
         g.font = `500 ${fsPx("base")}px Inter, Segoe UI, sans-serif`;
         g.fillStyle = rgbCss(P.textDim, 0.85);
@@ -1004,6 +1007,32 @@ export default function FlowView(props: FlowProps) {
       });
       // What is drawn: the rate, or the running total (growth) built from the same buckets.
       const shown = rows.map((x) => (grow ? { r: cumulate(x.r, step), w: cumulate(x.w, step) } : { r: x.r, w: x.w }));
+      exportRef.current = () => ({
+        headers: [
+          "Bucket index",
+          "Timestamp (UTC ISO)",
+          "Elapsed (s)",
+          "Scope",
+          "Focus",
+          "Metric mode",
+          "Folder",
+          grow ? "Cumulative read (B)" : "Read (B/s)",
+          grow ? "Cumulative write (B)" : "Write (B/s)",
+        ],
+        rows: rows.flatMap((x, rowIdx) =>
+          Array.from({ length: n }, (_, bi) => [
+            bi,
+            new Date((s.from + bi * step) * 1000).toISOString(),
+            bi * step,
+            p.current.scope,
+            focus || "This PC",
+            grow ? "growth (cumulative bytes)" : "speed (B/s)",
+            x.se.p,
+            csvCell(shown[rowIdx].r[bi]),
+            csvCell(shown[rowIdx].w[bi]),
+          ]),
+        ),
+      });
       const sumR = sumArr(rows.map((x) => x.r), n);
       const sumW = sumArr(rows.map((x) => x.w), n);
       const sumShown = grow ? { r: cumulate(sumR, step), w: cumulate(sumW, step) } : { r: sumR, w: sumW };
@@ -1250,6 +1279,18 @@ export default function FlowView(props: FlowProps) {
         }
         if (now - sparkAt > 3000) void fetchSpark();
         updateRoutes(now, dt);
+        exportRef.current = () => {
+          const edgeRows = [...edges.values()].filter((e) => e.r + e.w + e.hR + e.hW > 0);
+          const list = edgeRows.length
+            ? edgeRows.map((e) => ["routes", p.current.scope, focus || "This PC", e.f, e.p, csvCell(e.r), csvCell(e.w), csvCell(e.hR), csvCell(e.hW)])
+            : [...folders.values()]
+                .filter((f) => f.hr + f.hw + f.node.rb + f.node.wb > 0)
+                .map((f) => ["routes", p.current.scope, focus || "This PC", f.node.p, "(all programs)", csvCell(f.hr), csvCell(f.hw), csvCell(f.node.rb), csvCell(f.node.wb)]);
+          return {
+            headers: ["Mode", "Scope", "Focus", "Folder", "Process", "Read (B/s)", "Write (B/s)", "Window read (B)", "Window write (B)"],
+            rows: list,
+          };
+        };
         drawRoutes(now);
       } else {
         const span = scopeSpan(p.current.scope, p.current.since);
@@ -1392,7 +1433,11 @@ export default function FlowView(props: FlowProps) {
             ))}
           </div>
         )}
-        <ChartExport title={props.mode === "river" ? "River: reads and writes per folder over time" : "Where data is moving: folders and programs"} formats={["png"]} />
+        <ChartExport
+          title={props.mode === "river" ? "River: reads and writes per folder over time" : "Where data is moving: folders and programs"}
+          formats={["png"]}
+          rows={() => exportRef.current()}
+        />
       </div>
     </div>
   );

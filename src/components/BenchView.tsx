@@ -1,3 +1,4 @@
+import {slices, sliceRows} from "../meterSlices";
 import { useEffect, useMemo, useReducer, useState } from "react";
 import BenchRunner from "./BenchRunner";
 import TrimEffectPanel from "./TrimEffectPanel";
@@ -10,6 +11,7 @@ import { LineChart, ScatterChart, cssVar, type Dot } from "./AxisChart";
 import { fmtNum, fmtSize, fmtUs } from "./disks/units";
 import { useVolumes } from "./disks/shared";
 import { diskKey, pickTarget } from "../diskTarget";
+import { rawDiskNumber } from "../hostOs";
 import type { DriveTick } from "../types";
 import { WORKLOADS, benchFor, pctl, resetBench, subscribeBench, type Sample } from "../bench";
 import { SCATTER_LABEL, SCATTER_MIN_POINTS, SCATTER_PAIRS, scatterPair, type ScatterSignal } from "../readings";
@@ -31,44 +33,6 @@ function fmtDur(s: number): string {
   if (s < 90) return `${Math.round(s)} s`;
   if (s < 5400) return `${Math.round(s / 60)} min`;
   return `${(s / 3600).toFixed(1)} h`;
-}
-
-/** Fill idle seconds with zeros, then shrink to at most `cap` points keeping each bucket's peak. */
-function timeline(rows: Sample[], key: (s: Sample) => number, cap = 240): { v: number[]; step: number } {
-  if (!rows.length) return { v: [], step: 1 };
-  const t1 = rows[rows.length - 1].t;
-  const rawSpan = Math.max(1, t1 - rows[0].t + 1);
-  const span = Math.min(rawSpan, 86400 * 7);
-  const t0 = t1 - span + 1;
-  const step = Math.max(1, Math.ceil(span / cap));
-  const len = Math.ceil(span / step);
-  const out = new Array<number>(len).fill(0);
-  for (const r of rows) {
-    const dt = r.t - t0;
-    if (dt < 0 || dt >= span) continue;
-    const idx = Math.floor(dt / step);
-    const val = key(r);
-    if (val > out[idx]) out[idx] = val;
-  }
-  return { v: out, step };
-}
-
-/** Like timeline(), but a second with no valid reading is NaN (drawn as a gap), never zero. Keeps the peak of each slice. */
-function gapTimeline(rows: Sample[], key: (s: Sample) => number, cap = 240): { v: number[]; step: number } {
-  if (!rows.length) return { v: [], step: 1 };
-  const t1 = rows[rows.length - 1].t;
-  const span = Math.min(Math.max(1, t1 - rows[0].t + 1), 86400 * 7);
-  const t0 = t1 - span + 1;
-  const step = Math.max(1, Math.ceil(span / cap));
-  const out = new Array<number>(Math.ceil(span / step)).fill(NaN);
-  for (const r of rows) {
-    const dt = r.t - t0;
-    if (dt < 0 || dt >= span) continue;
-    const idx = Math.floor(dt / step);
-    const val = key(r);
-    if (Number.isFinite(val) && (Number.isNaN(out[idx]) || val > out[idx])) out[idx] = val;
-  }
-  return { v: out, step };
 }
 
 function BenchDetail({ d }: { d: DiskFrame }) {
@@ -108,14 +72,14 @@ function BenchDetail({ d }: { d: DiskFrame }) {
 
   const { thr, thw, ior, iow, lat, latw, qda, qdp } = useMemo(
     () => ({
-      thr: timeline(rows, (s) => s.r_bps),
-      thw: timeline(rows, (s) => s.w_bps),
-      ior: timeline(rows, (s) => s.r_iops),
-      iow: timeline(rows, (s) => s.w_iops),
-      lat: timeline(rows, (s) => s.r_p99),
-      latw: timeline(rows, (s) => s.w_p99),
-      qda: gapTimeline(rows, (s) => s.qd_avg),
-      qdp: gapTimeline(rows, (s) => s.qd_peak),
+      thr: slices(rows, (s) => s.r_bps),
+      thw: slices(rows, (s) => s.w_bps),
+      ior: slices(rows, (s) => s.r_iops),
+      iow: slices(rows, (s) => s.w_iops),
+      lat: slices(rows, (s) => s.r_iops > 0 ? s.r_p99 : NaN),
+      latw: slices(rows, (s) => s.w_iops > 0 ? s.w_p99 : NaN),
+      qda: slices(rows, (s) => s.qd_avg,"mean"),
+      qdp: slices(rows, (s) => s.qd_peak),
     }),
     [rows],
   );
@@ -163,7 +127,49 @@ function BenchDetail({ d }: { d: DiskFrame }) {
       </header>
 
       <div className="dk-box bn-tablebox">
-        <div className="cb-head"><div className="dk-sub">Results by kind of work · best = highest single second, typical = median of active seconds</div><ChartExport /></div>
+        <div className="cb-head"><div className="dk-sub">Results by kind of work · best = highest single second, typical = median of active seconds</div><ChartExport
+          title="Results by kind of work"
+          rows={() => ({
+            headers: [
+              "Workload",
+              "Rule",
+              "Seconds",
+              "Best read (B/s)",
+              "Best write (B/s)",
+              "Typical read (B/s)",
+              "Typical write (B/s)",
+              "Peak read IOPS",
+              "Peak write IOPS",
+              "Median read p50 (µs)",
+              "Median write p50 (µs)",
+              "Max read p99 (µs)",
+              "Max write p99 (µs)",
+              "Avg queue depth",
+              "Peak queue depth",
+              "Avg size (B)",
+              "Moved (B)",
+            ],
+            rows: table.map((row) => [
+              row.label,
+              row.rule,
+              row.n,
+              row.bestR,
+              row.bestW,
+              row.medR,
+              row.medW,
+              row.iopsR,
+              row.iopsW,
+              row.latR,
+              row.latW,
+              row.p99R,
+              row.p99W,
+              row.qdAvg,
+              row.qdPeak,
+              row.size,
+              row.moved,
+            ]),
+          })}
+        /></div>
         <table className="bn-table">
           <thead>
             <tr>
@@ -208,23 +214,24 @@ function BenchDetail({ d }: { d: DiskFrame }) {
         {rows.length === 0 && <div className="dim bn-note">Nothing recorded yet. Use the drive (copy a big file, open a game) and the rows fill in.</div>}
       </div>
 
+      <p className="small dim">Charts use retained active seconds. Gaps have no readings. Export a chart to inspect its samples.</p>
       <div className="dk-grid">
         <div className="dk-live3d" aria-label="Live drive charts">
           <LiveCharts n={d.n} />
         </div>
-        <ChartBox title="Throughput since start · peak of each slice">
+        <ChartBox title="Throughput · peak per slice" rows={() => sliceRows(thr, thw, "Peak read (B/s)", "Peak write (B/s)")}>
           <LineChart height={130} stepS={thr.step} yfmt={fmtRate} series={[{ values: thr.v, color: read, label: "read" }, { values: thw.v, color: write, label: "write" }]} />
         </ChartBox>
-        <ChartBox title="IOPS since start · peak of each slice">
+        <ChartBox title="IOPS · peak per slice" rows={() => sliceRows(ior, iow, "Peak read IOPS", "Peak write IOPS")}>
           <LineChart height={130} stepS={ior.step} yfmt={fmtNum} series={[{ values: ior.v, color: read, label: "read" }, { values: iow.v, color: write, label: "write" }]} />
         </ChartBox>
-        <ChartBox title="Slowest requests (p99) since start">
+        <ChartBox title="Latency · highest one-second p99 per slice" rows={() => sliceRows(lat, latw, "Read p99 (µs)", "Write p99 (µs)")}>
           <LineChart height={130} stepS={lat.step} yfmt={(v) => (v <= 0 ? "0" : fmtUs(v))} series={[{ values: lat.v, color: read, label: "read p99" }, { values: latw.v, color: write, label: "write p99" }]} />
         </ChartBox>
-        <ChartBox title="Speed vs request size · each dot is one second">
+        <ChartBox title="Speed vs request size · each dot is one second" rows={() => ({headers:["Direction","Request bytes","Bytes/s"],rows:sizeDots.map(d=>[d.label,d.x,d.y])})}>
           <ScatterChart height={150} dots={sizeDots} xlog xfmt={fmtSize} yfmt={fmtRate} xTitle="average request size" yTitle="speed" />
         </ChartBox>
-        <ChartBox title="Queue depth since start · average and peak of each slice">
+        <ChartBox title="Queue depth since start of window · active mean and peak" rows={() => sliceRows(qda, qdp, "Mean queue depth", "Peak queue depth")}>
           <LineChart height={130} stepS={qda.step} yfmt={qdFmt} series={[{ values: qda.v, color: accent, label: "average queue depth" }, { values: qdp.v, color: accent, label: "peak queue depth", dashed: true }]} />
           <div className="dim small">A gap is a second with no valid queue-depth reading; it is not drawn as zero.</div>
         </ChartBox>
@@ -239,7 +246,7 @@ function BenchDetail({ d }: { d: DiskFrame }) {
           }
           const dots: Dot[] = data.points.map((p) => ({ x: p.x, y: p.y, color: wcol(rows[p.i].w), label: rows[p.i].w }));
           return (
-            <ChartBox key={`${y}-${x}`} title={`${SCATTER_LABEL[data.y]} vs ${SCATTER_LABEL[data.x]} · each dot is one second`} ariaLabel={`${SCATTER_LABEL[data.y]} vs ${SCATTER_LABEL[data.x]} scatter`}>
+            <ChartBox rows={() => ({headers:["Workload",SCATTER_LABEL[data.x],SCATTER_LABEL[data.y]],rows:dots.map(d=>[d.label,d.x,d.y])})} key={`${y}-${x}`} title={`${SCATTER_LABEL[data.y]} vs ${SCATTER_LABEL[data.x]} · each dot is one second`} ariaLabel={`${SCATTER_LABEL[data.y]} vs ${SCATTER_LABEL[data.x]} scatter`}>
               <ScatterChart height={150} dots={dots} xlog={data.x === "iops" && data.y === "latency"} ylog={data.y === "latency"} xfmt={SCATTER_FMT[data.x]} yfmt={SCATTER_FMT[data.y]} xTitle={SCATTER_LABEL[data.x]} yTitle={SCATTER_LABEL[data.y]} />
               {data.excluded > 0 && <div className="dim">{data.excluded} {data.excluded === 1 ? "second" : "seconds"} excluded (a reading was unavailable or invalid)</div>}
               <div className="bn-key">
@@ -311,7 +318,8 @@ export default function BenchView({
   const t = pickTarget(disks, vols, drive);
   const d = t.disk;
   const rawDrive = !!drive?.startsWith("DISK:");
-  const rawDisk = d && drive === diskKey(d.n) && d.letters.length === 0 ? { disk_number: d.n, model: d.model, serial: d.serial, bytes: d.size } : undefined;
+  const rawNumber = d ? rawDiskNumber(d) : null;
+  const rawDisk = d && rawNumber != null && drive === diskKey(d.n) && d.letters.length === 0 ? { disk_number: rawNumber, model: d.model, serial: d.serial, bytes: d.size } : undefined;
   return (
     <div className="dk-view solo" role="region" aria-label="Benchmark">
       <div className="dk-main">

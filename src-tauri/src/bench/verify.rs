@@ -1391,7 +1391,8 @@ mod tests {
         let bctx = std::sync::Arc::new(VerifyCtx::new(VerifyMode::OnRead, Some(seed), Some(map.clone())));
         let e = runner::run_test(&file, size, 1, &read_row, &o, seed, &stop, &traffic_total, Some(bctx.clone()), |_, _, _| {}).unwrap_err();
         assert!(e.contains("Verify mismatch at byte offset 20480"), "{e}");
-        assert_eq!(bctx.report().mismatches, 1);
+        // The row reads the file round and round, and the checks run behind it: the same block can be read again before the stop.
+        assert!(bctx.report().mismatches >= 1);
         // The map's own file and folder go before the test folder (Windows keeps a mapped file from being deleted).
         drop(bctx);
         drop(map);

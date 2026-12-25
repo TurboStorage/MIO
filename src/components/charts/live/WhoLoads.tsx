@@ -15,6 +15,7 @@ import { catHue } from "./categorical";
 import { joinSys, topProcesses, totalBytes, summarizeWho, whoCaption, WHO_TOP } from "./sysSignals";
 import { mbps } from "./series";
 import { ChartExport } from "../../ChartExport";
+import { csvCell } from "../../../export/chartRows";
 
 const M = { l: 62, r: 10, t: 8, b: 22 };
 /** The CPU lane: at least 80 px tall, so its dots read. */
@@ -156,7 +157,24 @@ export default function WhoLoads({ rows, frames, version }: { rows: readonly Sam
         <canvas ref={canvasRef} role="img" aria-label={caption} style={{ position: "absolute", inset: 0 }} />
       </div>
       <p className="sr-only">{caption}</p>
-      <div className="cb-head"><figcaption style={{ fontSize: "var(--fs-sm)", marginTop: "var(--sp-1)" }}>{caption}</figcaption><ChartExport /></div>
+      <div className="cb-head"><figcaption style={{ fontSize: "var(--fs-sm)", marginTop: "var(--sp-1)" }}>{caption}</figcaption><ChartExport
+        title="Who loads the drive"
+        rows={() => ({
+          headers: [
+            "Time (s)",
+            "Drive total (B/s)",
+            ...top.flatMap((t) => [`${t.name} (pid ${t.pid}) I/O (B/s)`, `${t.name} (pid ${t.pid}) CPU (%)`]),
+          ],
+          rows: rows.map((r, k) => [
+            csvCell(r.t),
+            csvCell(totalBytes(r)),
+            ...top.flatMap((t) => {
+              const p = joined[k]?.procs?.find((q) => q.pid === t.pid);
+              return p ? [csvCell(p.r_bps + p.w_bps), csvCell(p.cpu_pct)] : ["", ""];
+            }),
+          ]),
+        })}
+      /></div>
       <div aria-hidden="true" style={{ fontSize: "var(--fs-xs)", marginTop: "var(--sp-1)", display: "flex", flexWrap: "wrap", gap: "var(--sp-3)" }}>
         {top.map((t, slot) => (
           <span key={t.pid} style={{ display: "inline-flex", alignItems: "center", gap: "var(--sp-1)" }}>

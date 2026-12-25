@@ -1,0 +1,41 @@
+{
+  "about": "Gaps between Windows and Linux on 2026-12-23. This list only gets shorter: nothing new goes in, it gets built on both.",
+  "sameFeature": {
+    "linux_memory_snapshot": "sys_history",
+    "linux_gpu_snapshot": "sys_history",
+    "linux_gpu_adapters": "sys_history",
+    "linux_disk_snapshot": "disk_history",
+    "block_disks": "physical_disks"
+  },
+  "gaps": {
+    "relaunch_admin": "Windows elevation; Linux uses its own root collector service (CAP-01-008).",
+    "offline_notices": "Windows takes a disk offline and may leave it so; Linux holds it with an exclusive open that ends with the process. What an unproven erase leaves is listed on both (format_markers).",
+    "sector_change_state": "Not built in the Linux app yet: the change of the sector size on its own. The PTS run does it on both.",
+    "change_sector_size": "Not built in the Linux app yet: the change of the sector size on its own. The PTS run does it on both.",
+    "install_pawnio": "PawnIO is a Windows driver; Linux reads the same sensors from the kernel.",
+    "ds_probe": "DirectStorage is a Windows runtime; no Linux counterpart is chosen yet.",
+    "bypassio_state": "BypassIO is a Windows path; no Linux counterpart is chosen yet.",
+    "CAP-01-008": "Windows elevation; Linux uses a root collector service.",
+    "CAP-01-014": "Hardening of Windows shell calls.",
+    "CAP-02-006": "The root helper and its socket; Windows captures in the app itself.",
+    "CAP-02-008": "eBPF collector; Windows uses ETW.",
+    "CAP-04-008": "Not built on Linux yet: health of drives behind a USB bridge by vendor command.",
+    "CAP-04-009": "Bounds checks of Windows PDH and HWiNFO buffers.",
+    "CAP-04-011": "Not built on Windows yet: hardware queue count and depth in the disk detail.",
+    "CAP-04-015": "Not built on Linux yet: RAM disks in the Disks view.",
+    "CAP-05-007": "PawnIO is a Windows driver.",
+    "CAP-07-002": "The Windows IoRing engine; Linux runs io_uring.",
+    "CAP-07-004": "Polled completion of io_uring.",
+    "CAP-07-005": "The io_uring kernel submit thread.",
+    "CAP-07-011": "The fallback of a Linux kernel without a usable io_uring.",
+    "CAP-07-095": "The opt-out of Windows power throttling.",
+    "CAP-08-003": "Windows handle snapshot.",
+    "CAP-08-004": "PawnIO is a Windows driver.",
+    "CAP-08-005": "Checks of the Linux collector's socket peer.",
+    "CAP-10-002": "The Linux collector's service unit.",
+    "CAP-10-006": "Notices for a Windows driver.",
+    "CAP-11-006": "Reads the NVMe controller from sysfs; Windows asks the driver.",
+    "CAP-13-007": "Text for a refused NVMe command without root.",
+    "CAP-13-009": "Mirror of the Linux sysfs queue settings."
+  }
+}

@@ -7,7 +7,10 @@
 import type { BenchResult, BenchRun } from "../types";
 import type { Gate, GateItem } from "../compareGate";
 import { fmtRate } from "../format";
-import { escapeHtml, headlineBasis, latencySource } from "../resultProvenance";
+import { engineUsed } from "../engineUsed";
+import { runCondition } from "../runCondition";
+import { escapeHtml, headlineBasis, latencySource, pooledLatencyLine } from "../resultProvenance";
+import { engineVersionLabel, passBreakdown } from "../resultTrust";
 import {
   compareModel,
   outcomeOf,
@@ -93,6 +96,10 @@ function runBlock(run: BenchRun, heading: string): string {
 <tr><th>Outcome</th><td>${cell(outcomeOf(run))}${run.fixture_only ? " · synthetic fixture" : " · MapIO"}</td></tr>
 <tr><th>Target model</th><td>${cell(f.model)}</td></tr>
 <tr><th>App and OS</th><td>MapIO ${cell(f.app)} · ${cell(f.os)}</td></tr>
+<tr><th>I/O engine used</th><td>${cell(engineUsed(run))}</td></tr>
+<tr><th>Storage driver</th><td>${cell(runCondition(run, "driver"))}</td></tr>
+<tr><th>Driver version</th><td>${cell(runCondition(run, "driver_version"))}</td></tr>
+<tr><th>Filter drivers and layers</th><td>${cell(runCondition(run, "filters"))}</td></tr>
 <tr><th>Recorded</th><td class="mono">${cell(f.when)}</td></tr>
 <tr><th>Rows</th><td>${cell(run.results.length)} · ${cell(run.secs)} s per row</td></tr>
 </tbody></table>`;
@@ -102,10 +109,14 @@ function resultsTable(run: BenchRun): string {
   const body = run.results
     .map((r) => {
       const v = r.flags ? (r.flags.length ? r.flags.join(", ") : "none") : "none";
-      return `<tr><td>${cell(r.name)}</td><td class="num mono">${cell(r.bs)}</td><td class="num mono">${cell(r.qd)}</td><td class="num mono">${cell(Math.max(1, r.threads))}</td><td class="num mono">${cell(r.read_pct)}%</td><td class="num mono">${cell(fmtRate(r.mbps))}</td><td class="num mono">${cell(fmtMicros(r.p99_us))}</td><td class="num mono">${cell(fmtMicros(r.p999_us))}</td><td>${cell(v)}</td></tr>`;
+      const bd = passBreakdown(r);
+      const passes = bd.passes.length ? bd.passes.map((p) => `${p.label}: ${fmtRate(p.bps)}`).join("; ") : "–";
+      const bestWorst = bd.best != null && bd.worst != null ? `${fmtRate(bd.best)} / ${fmtRate(bd.worst)}` : "–";
+      const spread = bd.spreadPct != null ? `${bd.spreadPct.toFixed(1)}%` : "–";
+      return `<tr><td>${cell(r.name)}</td><td>${cell(engineVersionLabel(r, run.io_engine, run.app_version))}</td><td class="num mono">${cell(r.bs)}</td><td class="num mono">${cell(r.qd)}</td><td class="num mono">${cell(Math.max(1, r.threads))}</td><td class="num mono">${cell(r.read_pct)}%</td><td class="num mono">${cell(fmtRate(r.mbps))} (${cell(bd.representativeLabel)})</td><td class="num mono">${cell(bestWorst)}</td><td class="num mono">${cell(spread)}</td><td class="small">${cell(passes)}</td><td class="num mono">${cell(fmtMicros(r.p99_us))}</td><td class="num mono">${cell(fmtMicros(r.p999_us))}</td><td>${cell(v)}</td></tr>`;
     })
     .join("");
-  return `<table><thead><tr><th>Test</th><th class="num">Block (B)</th><th class="num">QD</th><th class="num">Threads</th><th class="num">Read</th><th class="num">Headline</th><th class="num">p99</th><th class="num">p99.9</th><th>Flags</th></tr></thead><tbody>${body}</tbody></table>`;
+  return `<table><thead><tr><th>Test</th><th>Engine / version</th><th class="num">Block (B)</th><th class="num">QD</th><th class="num">Threads</th><th class="num">Read</th><th class="num">Representative</th><th class="num">Best / Worst</th><th class="num">Spread</th><th>Passes</th><th class="num">p99</th><th class="num">p99.9</th><th>Flags</th></tr></thead><tbody>${body}</tbody></table>`;
 }
 
 function compareTable(a: BenchResult[], b: BenchResult[], deltasVisible: boolean): string {
@@ -113,14 +124,15 @@ function compareTable(a: BenchResult[], b: BenchResult[], deltasVisible: boolean
   const rows = model.rows
     .map((r) => {
       const d = r.delta;
-      const deltaText = d ? `${d.pct >= 0 ? "+" : ""}${d.pct.toFixed(2)}% (${d.basis})` : deltasVisible ? "not comparable" : "withheld";
+      const deltaText = d ? (r.isTie ? "+0.00% (tie)" : `${d.pct >= 0 ? "+" : ""}${d.pct.toFixed(2)}% (${d.basis})`) : deltasVisible ? "not comparable" : "withheld";
       const tone = !d ? "muted" : Math.abs(d.pct) < (r.noisePct ?? 0) ? "muted" : d.pct > 0 ? "ok" : "bad";
       const noise = r.noisePct == null ? "pass CV unknown" : `pass CV ±${r.noisePct.toFixed(1)}%`;
-      return `<tr><td>${cell(r.name)}${r.nameB ? ` <span class="muted">(B: ${cell(r.nameB)})</span>` : ""}</td><td class="num mono">${cell(fmtRate(r.aMbps))}</td><td class="num mono">${cell(fmtRate(r.bMbps))}</td><td class="num mono ${tone}">${cell(deltaText)}</td><td>${cell(noise)}</td><td>${r.inside == null ? "one pass: unknown" : r.inside ? "yes" : "no"}</td><td>${cell(r.verdictA)} / ${cell(r.verdictB)}</td></tr>`;
+      const why = r.flagReasons.length ? r.flagReasons.join(" ") : "No issues flagged";
+      return `<tr><td>${cell(r.name)}${r.nameB ? ` <span class="muted">(B: ${cell(r.nameB)})</span>` : ""}</td><td class="num mono">${cell(fmtRate(r.aMbps))}</td><td class="num mono">${cell(fmtRate(r.bMbps))}</td><td class="num mono ${tone}">${cell(deltaText)}</td><td>${cell(noise)}</td><td>${r.inside == null ? "one pass: unknown" : r.inside ? "yes" : "no"}</td><td>${cell(r.verdictA)} / ${cell(r.verdictB)}</td><td>${cell(why)}</td></tr>`;
     })
     .join("");
   const note = model.unpaired > 0 ? `<p class="caption">${cell(model.unpaired)} test(s) of Run A have no test with the same definition in Run B and are not listed.</p>` : "";
-  return `<table><thead><tr><th>Test (paired by definition)</th><th class="num">Run A</th><th class="num">Run B</th><th class="num">Delta B vs A</th><th>Noise</th><th>Inside A spread?</th><th>Validity A / B</th></tr></thead><tbody>${rows || `<tr><td colspan="7" class="muted">No test has the same definition in both runs.</td></tr>`}</tbody></table>${note}`;
+  return `<table><thead><tr><th>Test (paired by definition)</th><th class="num">Run A</th><th class="num">Run B</th><th class="num">Delta B vs A</th><th>Noise</th><th>Inside A spread?</th><th>Validity A / B</th><th>Why flagged</th></tr></thead><tbody>${rows || `<tr><td colspan="8" class="muted">No test has the same definition in both runs.</td></tr>`}</tbody></table>${note}`;
 }
 
 function gridTable(grid: LatencyGrid, heading: string): string {
@@ -178,7 +190,10 @@ export function buildAnalysisReportHtml(input: AnalysisReportInput): string {
   }
 
   parts.push(`<h2>Results of Run A</h2>`);
-  if (res) parts.push(`<p class="caption">Selected row: ${cell(res.name)}. Headline ${cell(fmtRate(res.mbps))} from ${cell(headlineBasis(res))}. Latency from ${cell(latencySource(res))}.</p>`);
+  if (res) {
+    parts.push(`<p class="caption">Selected row: ${cell(res.name)}. Engine ${cell(engineVersionLabel(res, runA.io_engine, runA.app_version))}. Headline ${cell(fmtRate(res.mbps))} from ${cell(headlineBasis(res))}. Latency from ${cell(latencySource(res))}.</p>`);
+    if (res.pooled_lat) parts.push(`<p class="caption">${cell(pooledLatencyLine(res.pooled_lat))}</p>`);
+  }
   parts.push(resultsTable(runA));
 
   const perPass = passLatencyGrid(res);

@@ -199,13 +199,13 @@ test("preset names: the official test name and the standard, Enterprise or Clien
   ]);
 });
 
-test("departures are listed as 'Departs from PTS 2.0.2', and no WIPC time cap is listed (the standard has none)", () => {
+test("PTS presets no longer list implemented plots as missing or set a WIPC time cap", () => {
   const iops = PTS_BENCHMARKS.find((b) => b.id === "pts-iops");
   assert.ok(!iops.caveats.some((line) => line.includes("correlation coefficient")), "the correlation coefficient is now computed");
-  assert.ok(iops.caveats.includes("Departs from PTS 2.0.2: 7.3.6.3: no 3D IOPS plot."));
+  assert.ok(!iops.caveats.includes("Departs from PTS 2.0.2: 7.3.6.3: no 3D IOPS plot."));
   assert.ok(!iops.caveats.some((line) => line.includes("safety stop")), "the WIPC runs with no time cap, so no safety-stop caveat");
   const wsat = PTS_BENCHMARKS.find((b) => b.id === "pts-write-saturation");
-  assert.ok(wsat.caveats.includes("Departs from PTS 2.0.2: 10.3.3: no IOPS v TGBW and no IOPS v drive-writes plots."));
+  assert.ok(!wsat.caveats.includes("Departs from PTS 2.0.2: 10.3.3: no IOPS v TGBW and no IOPS v drive-writes plots."));
   assert.ok(!wsat.caveats.some((line) => line.includes("safety stop")), "WSAT has no WIPC");
   assert.ok(iops.summary.includes("clause 7"));
 });

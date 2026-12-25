@@ -64,7 +64,7 @@ test("preflight names tracking, telemetry, dropped settings, and the start-time 
 
 test("new benchmark setup keeps the full detail editor visible beside drag-and-drop", () => {
   const source = fs.readFileSync(path.join(process.cwd(), "src/components/BenchSetupWizard.tsx"), "utf8");
-  assert.ok(source.includes('<div className="bw-adv-body">') && source.includes("{children}") && source.includes("<PreRunSummary summary={beforeStartSummary} />"));
+  assert.ok(source.includes('<div id="bench-editor" className="bw-adv-body"') && source.includes("{children}") && source.includes("<PreRunSummary summary={beforeStartSummary} />"));
   assert.ok(!source.includes("showAdvancedRows"));
   assert.ok(!source.includes("WORKLOAD_BLOCKS") && !source.includes("bw-seq-list"));
   assert.ok(fs.readFileSync(path.join(process.cwd(), "src/components/BenchEditor.tsx"), "utf8").includes("draggable:"));

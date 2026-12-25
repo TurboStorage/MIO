@@ -21,12 +21,15 @@
         "minHeight": 620,
         "transparent": true,
         "theme": "Dark",
-        "shadow": false
+        "shadow": false,
+        "dragDropEnabled": false
       }
     ],
-    "security": { "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; connect-src ipc: http://ipc.localhost" }
+    "security": { "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:; connect-src ipc: http://ipc.localhost" }
   },
   "bundle": {
+    "publisher": "TurboStorage",
+    "copyright": "Copyright (c) 2026 TurboStorage",
     "active": true,
     "targets": ["nsis"],
     "licenseFile": "EULA.txt",

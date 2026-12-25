@@ -14,6 +14,7 @@ import { useSelection } from "./selection";
 import { liveMode } from "./webglMode";
 import { lineMaterial } from "./threeColor";
 import { ChartExport } from "../../ChartExport";
+import { csvCell } from "../../../export/chartRows";
 
 const SPAN = { x: 10, y: 5, z: 8 };
 const LANE_X = (i: number) => -4 + i * 1.6;
@@ -138,7 +139,13 @@ export default function LatencyRidge3D({ rows, version, height = 420 }: { rows: 
       <p className="sr-only">{summary}</p>
       <div className="cb-head">
         <figcaption style={{ fontSize: "var(--fs-sm)", marginTop: "var(--sp-1)" }}>{caption}</figcaption>
-        <ChartExport />
+        <ChartExport
+          title="Latency ribbons"
+          rows={() => ({
+            headers: ["Time (s)", ...RIDGE_LANES.map((l) => `${l.label} (µs)`)],
+            rows: data.cols.map((c) => [csvCell(c.t), ...RIDGE_LANES.map((_, i) => csvCell(c.v[i]))]),
+          })}
+        />
       </div>
       <div aria-hidden="true" style={{ fontSize: "var(--fs-xs)", marginTop: "var(--sp-1)" }}>
         Height is latency on a log scale (µs). Read lanes and write lanes; within each, p50 is faintest and p99 is solid. Drag to rotate.

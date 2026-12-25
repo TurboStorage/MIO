@@ -60,6 +60,63 @@ pub(crate) use sys::physical_info as purge_physical_info;
 /// The Linux purge checks the coordinator's hold on the namespace it is about to format. Only this function leaves `sys`.
 #[cfg(target_os = "linux")]
 pub(crate) use sys::require_coordinator_hold;
+#[cfg(all(windows, feature = "gui"))]
+pub(crate) use sys::{disk_partitioned, disk_volumes, physical_info, require_volumes_idle};
+#[cfg(all(target_os = "linux", feature = "gui"))]
+pub(crate) use sys::audit_for_prep;
+#[cfg(all(unix, feature = "gui"))]
+pub(crate) use sys::raw_disk_list;
+
+/// What the system calls the disk with this number: PhysicalDrive3 on Windows, /dev/nvme3 on Linux.
+pub fn disk_label(disk_number: u32) -> String {
+    if cfg!(windows) { format!("PhysicalDrive{disk_number}") } else { format!("/dev/nvme{disk_number}") }
+}
+
+/// The app names a raw target by its disk number; a Linux run opens the namespace by name. The run checks the serial on it.
+#[cfg(all(unix, feature = "gui"))]
+pub(crate) fn name_raw_device(mut raw: profile::RawTargetCfg) -> Result<profile::RawTargetCfg, String> {
+    if raw.device.is_none() {
+        raw.device = Some(sys::physical_dev_path(raw.disk_number, &raw.serial)?.display().to_string());
+    }
+    Ok(raw)
+}
+
+/// Windows as major.minor.build.revision, or the Linux kernel release; None when the system does not tell.
+pub fn os_build_text() -> Option<String> {
+    sys::os_build()
+}
+
+/// The build number of a Windows version: the third part of "major.minor.build.revision", and of the form without a
+/// revision. The revision says nothing about which Windows it is.
+#[cfg(any(windows, test))]
+fn windows_build(version: &str) -> Option<u32> {
+    version.split('.').nth(2)?.parse().ok()
+}
+
+#[cfg(test)]
+mod windows_build_tests {
+    #[test]
+    fn the_build_number_is_read_with_and_without_a_revision() {
+        assert_eq!(super::windows_build("10.0.26300.10251"), Some(26300));
+        assert_eq!(super::windows_build("10.0.26300"), Some(26300));
+        assert_eq!(super::windows_build("10.0.19045.6456"), Some(19045));
+        assert_eq!(super::windows_build("6.8.0-45-generic"), None);
+        assert_eq!(super::windows_build(""), None);
+    }
+}
+
+/// True on Windows 11 22H2+ (build >= 22621), where IoRing is supported. It picks no engine: a run uses the one its
+/// profile names, or the default.
+pub fn is_win11_plus() -> bool {
+    #[cfg(windows)]
+    {
+        sys::os_build().as_deref().and_then(windows_build).is_some_and(|build| build >= 22621)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
 
 /// What the raw-target lock shows before a run: the drive's model and serial as one read-only identity query returns them.
 /// No handle is opened for writing and nothing is changed.
@@ -81,6 +138,7 @@ pub use self::spec::*;
 mod engines;
 pub mod method;
 mod external;
+pub(crate) use external::fio_filename;
 #[cfg(feature = "gui")]
 pub mod tool_installer;
 mod io_knobs;
@@ -119,6 +177,7 @@ pub mod drive_map;
 pub mod pinned_dll;
 use self::stats::*;
 mod offsets;
+pub mod cipher_bench;
 use self::offsets::*;
 /// I/O trace record and replay: parsers, writer, busy-time math and the replay schedule.
 pub mod trace;
@@ -183,6 +242,7 @@ mod expected_target_identity_tests {
         assert!(validate_expected_target_identity(&cfg).is_ok());
     }
 }
+pub(crate) mod system_use;
 pub(crate) mod sysvol;
 mod trim_prealloc;
 pub mod profile;
@@ -195,6 +255,9 @@ pub mod console_stop;
 pub mod offline;
 pub(crate) mod format_hold;
 pub mod sector_change;
+pub mod secure_erase;
+pub mod idle_wait;
+pub(crate) mod run_status;
 pub mod telemetry;
 pub mod series_read;
 pub mod series_csv;
@@ -204,6 +267,30 @@ pub mod archive_report;
 pub mod copy_bench;
 pub mod trim_effect;
 pub mod fresh_vs_used;
+
+/// True when the disk behind drive letter `letter` has a serial listed in MAPIO_TEST_SERIALS (comma-separated). Letters move
+/// between drives, so a letter alone never makes a disk a test drive. False when nothing is listed or nothing can be read.
+#[cfg(test)]
+pub(crate) fn serial_listed(letter: char) -> bool {
+    let list = std::env::var("MAPIO_TEST_SERIALS").unwrap_or_default();
+    let tidy = |s: &str| s.trim().trim_end_matches('.').to_ascii_uppercase();
+    let allowed: Vec<String> = list.split(',').map(tidy).filter(|s| !s.is_empty()).collect();
+    if allowed.is_empty() {
+        return false;
+    }
+    let ask = format!("(Get-Partition -DriveLetter {letter} -ErrorAction Stop | Get-Disk).SerialNumber");
+    let out = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &ask]).output();
+    out.is_ok_and(|o| o.status.success() && allowed.contains(&tidy(&String::from_utf8_lossy(&o.stdout))))
+}
+
+/// `test_drive_ok`, and for G: also the serial of the disk behind it. R: and M: are RAM disks.
+#[cfg(test)]
+pub(crate) fn test_drive_checked(base: &std::path::Path) -> bool {
+    use std::sync::OnceLock;
+    static G: OnceLock<bool> = OnceLock::new();
+    let on_g = base.as_os_str().to_string_lossy().starts_with(['G', 'g']);
+    test_drive_ok(base) && (!on_g || *G.get_or_init(|| serial_listed('G')))
+}
 
 /// Windows test-drive check for `MAPIO_TEST_DIR`: the path must be absolute on G:, R: or M:, that is a drive letter
 /// G, R or M (any case), then ':', then '\' or '/'. Relative paths (`mapio-tests`, `gtests`) and every other drive fail.
@@ -219,6 +306,14 @@ pub(crate) fn test_drive_ok(base: &std::path::Path) -> bool {
 mod test_drive_check {
     use super::test_drive_ok;
     use std::path::Path;
+
+    #[test]
+    fn a_letter_alone_never_makes_a_test_drive() {
+        if std::env::var_os("MAPIO_TEST_SERIALS").is_none() {
+            assert!(!super::test_drive_checked(Path::new(r"G:\mapio-tests")), "G: without a listed serial must fail");
+        }
+        assert!(super::test_drive_checked(Path::new(r"R:\mapio-tests")));
+    }
 
     #[test]
     fn test_drive_accepts_only_absolute_g_r_m_paths() {
@@ -263,7 +358,7 @@ pub(crate) fn test_root() -> std::path::PathBuf {
         return set.unwrap_or_else(std::env::temp_dir);
     }
     let base = set.unwrap_or_else(|| panic!("MAPIO_TEST_DIR is not set: set it to an absolute folder on G:, R: or M:; tests never default to a drive"));
-    assert!(test_drive_ok(&base), "MAPIO_TEST_DIR {} is not an absolute path on the test drive (G:, or RAM disk R:/M:)", base.display());
+    assert!(test_drive_checked(&base), "MAPIO_TEST_DIR {} is not an absolute path on a test drive (RAM disk R: or M:, or G: when MAPIO_TEST_SERIALS lists the serial of the disk behind it)", base.display());
     let _ = std::fs::create_dir_all(&base);
     base
 }

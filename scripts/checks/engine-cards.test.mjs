@@ -91,7 +91,58 @@ test("TuningControls widens the selectedNativeEngine type and keeps the RWF chec
   assert.match(tuning, /selectedNativeEngine\?: NativeEngine;/);
   assert.match(tuning, /engineProfilePatch\(profile, e\.target\.value as NativeEngine\)/);
   // The RWF block is gated on the engine only, not on the picker, so it stays visible when the wizard hides the picker.
-  assert.match(tuning, /\{profile\.tuning\?\.engine === "preadv2" && \(/);
+  assert.match(tuning, /const activeEngine = selectedNativeEngine \?\? /);
+  assert.match(tuning, /const isPreadv2 = activeEngine === "preadv2";/);
+  assert.match(tuning, /\{isPreadv2 && \(/);
   assert.doesNotMatch(tuning, /selectedNativeEngine\s*&&\s*profile\.tuning\?\.engine === "preadv2"/);
   assert.match(tuning, /set\(\{ sync_q1: e\.target\.checked, sync_q1_auto: undefined \}\)/, "a manual Sync Q1 change clears the preadv2 marker");
+});
+
+test("a saved profile can be opened again from the profile tools", async () => {
+  const { readFileSync } = await import("node:fs");
+  const editor = readFileSync(new URL("../../src/components/BenchEditor.tsx", import.meta.url), "utf8");
+  assert.match(editor, /Open a saved profile…/);
+  assert.match(editor, /loadSaved\(\)\.find\(\(x\) => x\.name === e\.target\.value\)/);
+});
+
+test("a profile can still be run after any engine was picked by hand", async () => {
+  const P = await import(new URL("../../src/benchProfile.ts", import.meta.url).href);
+  const A = await import(new URL("../../src/assistantActions.ts", import.meta.url).href);
+  const full = P.BUILTIN[0];
+  for (const from of ["native", "ioring", "passthrough", "libaio", "preadv2"]) for (const to of ["native", "ioring", "passthrough", "libaio", "preadv2"]) {
+    const p = P.engineProfilePatch(P.engineProfilePatch(full, from), to);
+    assert.equal(A.validProfile(p, { allowSteps: true }), true, `${from} to ${to}`);
+    if (to !== "preadv2") assert.equal("rwf_hipri" in p.tuning, false);
+  }
+  const flags = { ...full, tuning: { ...full.tuning, engine: "preadv2", rwf_hipri: true, rwf_dsync: undefined } };
+  assert.equal(A.validProfile(flags), true, "the preadv2 options can be used, and one switched off again is no unknown setting");
+  assert.equal(A.validProfile({ ...full, tuning: { ...full.tuning, rwf_hipri: "yes" } }), false);
+  assert.equal(A.validProfile({ ...full, tuning: { ...full.tuning, unknown: 1 } }), false, "an unknown setting is still refused");
+});
+
+test("every setting a profile can hold is known to the check before a start", async () => {
+  const { readFileSync } = await import("node:fs");
+  const read = (f) => readFileSync(new URL(`../../src/${f}`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const check = read("assistantActions.ts"), profiles = read("benchProfile.ts");
+  for (const name of ["Profile", "Row"]) {
+    const at = profiles.indexOf(`export interface ${name} `);
+    const fields = [...profiles.slice(at, profiles.indexOf("\n}", at)).matchAll(/^ {2}(\w+)\??:/gm)].map((m) => m[1]);
+    assert.ok(fields.length > 30, name);
+    // The latency target is retired: the page offers a button that takes it out, and refuses to start with it.
+    assert.deepEqual(fields.filter((f) => f !== "latency_target_us" && !check.includes(`"${f}"`)), [], name);
+  }
+});
+
+test("the page takes its own drive map TRIM opt-in, start signal and archive path; an import or a proposal never does", async () => {
+  const P = await import(new URL("../../src/benchProfile.ts", import.meta.url).href);
+  const A = await import(new URL("../../src/assistantActions.ts", import.meta.url).href);
+  const full = structuredClone(P.BUILTIN[0]);
+  const game = { ...full, rows: [{ ...full.rows[0], read: 100, stop: "time", engine: "dstorage", ds_archive_path: "D:/a.bin" }] };
+  for (const p of [{ ...full, drive_map_trim_opt_in: true }, { ...full, start_control: { name: "go", dir: undefined, wait_limit_s: 60 } }, game]) {
+    assert.equal(A.validProfile(p, { allowSteps: true, own: true }), true);
+    assert.equal(A.validProfile(p, { allowSteps: true }), false, "a file is not trusted with it");
+    assert.equal(A.validProfile(p), false, "a proposal is not trusted with it");
+  }
+  assert.equal(A.validProfile({ ...full, start_control: { name: "go", extra: 1 } }, { allowSteps: true, own: true }), false);
+  assert.equal(A.validProfile({ ...full, drive_map_trim_opt_in: "yes" }, { allowSteps: true, own: true }), false);
 });

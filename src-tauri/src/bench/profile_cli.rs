@@ -18,7 +18,7 @@ pub struct CliArgs {
     pub start_state: Option<String>,
 }
 
-pub const USAGE: &str = "Usage: mapio-bench drive-profile --target <folder on the volume> [--fills 1..3] [--fill-overrun-pct 0..100 or 1/8] [--thermal-limit-c 40..110] [--settle-s 0..3600 (after --purge-first: rest this long before the first fill)] [--lane consumer|prosumer|enterprise] [--recovery] [--qd1-probe] [--power-log <path>] [--plan-only] [--confirm-heavy-write] [--wear-ledger <file>] [--out <folder>] [--start-state purged|trimmed_empty|trimmed_after_fill|filled_valid|dirty_steady] | raw whole disk (Windows): --raw-disk <N> --raw-serial <serial> --confirm-token ERASE [--purge-first [--allow-sanitize (permits whole-subsystem block erase if Format is refused)]] | raw whole namespace (Linux): --raw-device /dev/nvme<C>n<N> --raw-serial <serial> --confirm-token ERASE [--purge-first] (destroys everything on the disk or namespace)\n\
+pub const USAGE: &str = "Usage: mapio-bench drive-profile --target <folder on the volume> [--fills 1..3] [--fill-overrun-pct 0..100 or 1/8] [--thermal-limit-c 40..110] [--settle-s 0..3600 (after --purge-first: seconds without a sign of drive work before the first fill; 0 = 120, at least 30)] [--lane consumer|prosumer|enterprise] [--recovery] [--qd1-probe] [--power-log <path>] [--plan-only] [--confirm-heavy-write] [--wear-ledger <file>] [--out <folder>] [--start-state purged|trimmed_empty|trimmed_after_fill|filled_valid|dirty_steady] | raw whole disk (Windows): --raw-disk <N> --raw-serial <serial> --confirm-token ERASE [--purge-first [--erase format|format_crypto|sanitize_block|sanitize_crypto (which erase: format is the NVMe secure erase; the default)]] | raw whole namespace (Linux): --raw-device /dev/nvme<C>n<N> --raw-serial <serial> --confirm-token ERASE [--purge-first] (destroys everything on the disk or namespace)\n\
 Writes a new file sequentially (1 MiB, QD8, direct) until the volume is full, then repeats in place (fills, default 2), logs per second with the drive's health log, finds the throughput tiers and deletes the file. It writes the free space of the volume once per fill: without --confirm-heavy-write it prints the plan and refuses (--plan-only prints it and exits 0). The target must pass the built-in safety checks; there is no override. The volume is trimmed after the delete (Windows ReTrim, elevated; Linux fstrim, root), and a run does not start where that cannot happen.";
 
 pub fn parse_args(a: &[String]) -> Result<CliArgs, String> {
@@ -30,7 +30,7 @@ pub fn parse_args(a: &[String]) -> Result<CliArgs, String> {
 pub fn parse_args_for(a: &[String], is_windows: bool) -> Result<CliArgs, String> {
     let mut o = CliArgs { target: String::new(), cfg: ProfileConfig::default(), plan_only: false, out_dir: None, start_state: None };
     let mut i = 0;
-    let mut allow_sanitize = false;
+    let mut erase: Option<crate::purge::EraseChoice> = None;
     let (mut raw_disk, mut raw_serial, mut raw_confirm, mut raw_purge): (Option<u32>, Option<String>, Option<String>, bool) = (None, None, None, false);
     let mut raw_device: Option<String> = None;
     let val = |i: usize, name: &str| a.get(i + 1).cloned().ok_or_else(|| format!("{name} needs a value"));
@@ -88,7 +88,11 @@ pub fn parse_args_for(a: &[String], is_windows: bool) -> Result<CliArgs, String>
             "--raw-device" => { raw_device = Some(val(i, "--raw-device")?); i += 2; }
             "--raw-serial" => { raw_serial = Some(val(i, "--raw-serial")?); i += 2; }
             "--confirm-token" => { raw_confirm = Some(val(i, "--confirm-token")?); i += 2; }
-            "--allow-sanitize" => { allow_sanitize = true; i += 1; }
+            "--erase" => {
+                let v = val(i, "--erase")?;
+                erase = Some(serde_json::from_value(serde_json::Value::String(v.clone())).map_err(|_| format!("--erase must be format, format_crypto, sanitize_block or sanitize_crypto (got {v})"))?);
+                i += 2;
+            }
             "--purge-first" => { raw_purge = true; i += 1; }
             x => return Err(format!("unknown argument {x}")),
         }
@@ -102,18 +106,18 @@ pub fn parse_args_for(a: &[String], is_windows: bool) -> Result<CliArgs, String>
     if raw_disk.is_some() && !is_windows {
         return Err("--raw-disk is Windows only: on Linux name the whole namespace with --raw-device /dev/nvme<C>n<N> --raw-serial <serial>".into());
     }
-    if allow_sanitize && (!is_windows || raw_disk.is_none() || !raw_purge) {
-        return Err("--allow-sanitize requires --raw-disk and --purge-first on Windows".into());
+    if erase.is_some() && ((raw_disk.is_none() && raw_device.is_none()) || !raw_purge) {
+        return Err("--erase requires --purge-first and a raw target (--raw-disk on Windows, --raw-device on Linux)".into());
     }
     if let Some(dev) = raw_device {
         let (ctrl, _nsid) = profile::nvme_namespace_device(&dev).map_err(|e| format!("--raw-device: {e}"))?;
         let serial = raw_serial.ok_or("--raw-device needs --raw-serial (the namespace is found by serial, never by path alone)")?;
         let dev = dev.trim().to_string();
-        o.cfg.raw = Some(profile::RawTargetCfg { disk_number: ctrl, serial, confirm_token: raw_confirm, purge_first: raw_purge, allow_sanitize: false, device: Some(dev.clone()) });
+        o.cfg.raw = Some(profile::RawTargetCfg { disk_number: ctrl, serial, confirm_token: raw_confirm, purge_first: raw_purge, erase: erase.unwrap_or_default(), device: Some(dev.clone()) });
         o.target = dev;
     } else if let Some(n) = raw_disk {
         let serial = raw_serial.ok_or("--raw-disk needs --raw-serial (the disk is found by serial, never by number alone)")?;
-        o.cfg.raw = Some(profile::RawTargetCfg { disk_number: n, serial, confirm_token: raw_confirm, purge_first: raw_purge, allow_sanitize, device: None });
+        o.cfg.raw = Some(profile::RawTargetCfg { disk_number: n, serial, confirm_token: raw_confirm, purge_first: raw_purge, erase: erase.unwrap_or_default(), device: None });
         o.target = format!("\\\\.\\PhysicalDrive{n}");
     } else if raw_serial.is_some() || raw_confirm.is_some() || raw_purge {
         return Err("--raw-serial, --confirm-token and --purge-first belong to --raw-disk or --raw-device".into());
@@ -333,7 +337,7 @@ mod tests {
         assert_eq!(a.cfg.fills, 3);
         assert_eq!(a.cfg.lane, Lane::Prosumer);
         assert_eq!(a.cfg.size_limit_bytes, None);
-        assert!(a.cfg.confirm_heavy_write && a.plan_only && !a.cfg.allow_system_drive);
+        assert!(a.cfg.confirm_heavy_write && a.plan_only);
         assert_eq!(a.cfg.wear_ledger.as_deref(), Some("L.json"));
         assert!(parse_args(&v(&["--target", "x", "--size-limit-mb", "4"])).is_err(), "the write cap is computed, never typed");
         for gone in [["--allow-serial", "ABC"], ["--no-retrim", ""], ["--fstrim", ""]] {
@@ -426,12 +430,12 @@ mod tests {
         // Windows rules, passed explicitly so the test holds on any host.
         let ok = parse_args_for(&a(&["--raw-disk", "3", "--raw-serial", "SN1", "--confirm-token", "ERASE", "--purge-first"]), true).unwrap();
         let raw = ok.cfg.raw.clone().unwrap();
-        assert!(!raw.allow_sanitize);
-        let args = a(&["--raw-disk", "3", "--raw-serial", "SN1", "--allow-sanitize"]);
+        assert_eq!(raw.erase, crate::purge::EraseChoice::Format);
+        let args = a(&["--raw-disk", "3", "--raw-serial", "SN1", "--erase", "sanitize_block"]);
         assert!(parse_args_for(&args, true).is_err());
         let mut args = args;
         args.push("--purge-first".into());
-        assert!(parse_args_for(&args, true).unwrap().cfg.raw.unwrap().allow_sanitize);
+        assert_eq!(parse_args_for(&args, true).unwrap().cfg.raw.unwrap().erase, crate::purge::EraseChoice::SanitizeBlock);
         assert!(parse_args_for(&args, false).is_err());
         assert_eq!((raw.disk_number, raw.serial.as_str(), raw.confirm_token.as_deref(), raw.purge_first, raw.device.clone()), (3, "SN1", Some("ERASE"), true, None));
         assert_eq!(ok.target, "\\\\.\\PhysicalDrive3");
@@ -511,6 +515,9 @@ mod raw_flag_os_tests {
         let ok = parse_args_for(&a(&["--raw-device", "/dev/nvme1n1", "--raw-serial", "SN1", "--confirm-token", "ERASE", "--purge-first"]), false).unwrap();
         let raw = ok.cfg.raw.clone().unwrap();
         assert_eq!((raw.disk_number, raw.device.as_deref(), raw.serial.as_str(), raw.confirm_token.as_deref(), raw.purge_first), (1, Some("/dev/nvme1n1"), "SN1", Some("ERASE"), true));
+        let raw = parse_args_for(&a(&["--raw-device", "/dev/nvme1n1", "--raw-serial", "SN1", "--purge-first", "--erase", "sanitize_crypto"]), false).unwrap().cfg.raw.unwrap();
+        assert_eq!(raw.erase, crate::purge::EraseChoice::SanitizeCrypto);
+        assert!(parse_args_for(&a(&["--raw-device", "/dev/nvme1n1", "--raw-serial", "SN1", "--erase", "sanitize_crypto"]), false).is_err(), "an erase nobody asked to run");
         assert_eq!(ok.target, "/dev/nvme1n1");
         assert!(parse_args_for(&a(&["--raw-device", "/dev/nvme1n1"]), false).unwrap_err().contains("--raw-serial"), "the namespace is found by serial too");
         for bad in ["/dev/nvme1n1p1", "/dev/nvme1", "/dev/sda"] {

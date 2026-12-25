@@ -1,6 +1,6 @@
 /**
  * Pre-run summary: what a benchmark is about to do, in words, before the reader reaches Start and the safety gates.
- * Pure, no React and no imports, so `scripts/checks/pre-run-summary.test.mjs` can test it with plain node.
+ * Pure and no React, so `scripts/checks/pre-run-summary.test.mjs` can test it with plain node.
  *
  * DISPLAY ONLY. Nothing here decides whether a run may start: the write confirmation (ERASE confirmation), the Start button's
  * `canStart` and the backend's `check_raw_gate` stay exactly as they are in BenchRunner.tsx and bench.rs, and a test fails if
@@ -13,6 +13,7 @@
  *     is given only when a reference speed is known (the fastest write the same app has measured on this drive); otherwise
  *     the summary says so and shows the seconds of writing instead of inventing a number.
  */
+import { ON_LINUX, diskName } from "./hostOs";
 
 const KB = 1024;
 const MB = 1024 * KB;
@@ -64,6 +65,10 @@ export interface SummaryInput {
   platform?: "windows" | "linux";
   /** Fastest write speed (bytes/s) this app has measured on the target, when known. */
   refWriteBps?: number | null;
+  unavailableEngines?: string[];
+  selectedEngineName?: string;
+  selectedEngineAvailable?: boolean;
+  estimatedSecs?: number;
 }
 
 export interface WriteEstimate {
@@ -96,6 +101,10 @@ export interface PreRunSummary {
   passes: string;
   headline: string;
   pattern: string;
+  duration: string;
+  setupWrites: string;
+  permissions: string;
+  unavailableEngines: string;
   /** Things to read before starting. Not a gate: Start stays governed by the existing checks. */
   notes: string[];
 }
@@ -227,9 +236,9 @@ export function estimateWrites(input: SummaryInput): WriteEstimate {
   return { writes, fileBytes, minBytes, timedWriteSeconds: timed, refWriteBps: ref, totalBytes: total, lowerBound, basis };
 }
 
-export function describeTarget(t: SummaryTarget | null): string {
+export function describeTarget(t: SummaryTarget | null, linux = ON_LINUX): string {
   if (!t) return "none picked yet";
-  if (t.kind === "physical") return `raw disk \\\\.\\PhysicalDrive${t.disk_number}${t.model ? ` · ${t.model}` : ""}${t.serial ? ` · serial ${t.serial}` : " · serial not entered"}`;
+  if (t.kind === "physical") return `raw disk ${linux ? "" : "\\\\.\\"}${diskName(t.disk_number, linux)}${t.model ? ` · ${t.model}` : ""}${t.serial ? ` · serial ${t.serial}` : " · serial not entered"}`;
   return `${t.drive}${t.fs ? ` · ${t.fs}` : ""}${isNum(t.freeBytes) ? ` · ${fmtBytesDec(t.freeBytes)} free` : ""}`;
 }
 
@@ -238,12 +247,30 @@ export function summarize(input: SummaryInput): PreRunSummary {
   const writes = estimateWrites(input);
   const notes: string[] = [];
 
-  if (target?.kind === "physical" && writes.writes) notes.push(`Writes to a raw disk destroy all data on PhysicalDrive${target.disk_number}. Starting still requires the ERASE confirmation below.`);
+  if (target?.kind === "physical" && writes.writes) notes.push(`Writes to a raw disk destroy all data on ${diskName(target.disk_number)}. Starting still requires the ERASE confirmation below.`);
   if (target?.kind === "file" && isNum(target.freeBytes) && p.size_mb * MB > target.freeBytes) notes.push(`The test file needs ${fmtBytesDec(p.size_mb * MB)} but ${target.drive} has ${fmtBytesDec(target.freeBytes)} free.`);
   if (target?.kind === "file" && target.fs && target.fs !== "NTFS") notes.push(`${target.drive} is ${target.fs}, not NTFS: results can differ from an NTFS volume of the same drive.`);
   if (!p.unbuffered) notes.push("Buffered I/O: reads may come from RAM, so the numbers may not describe the drive.");
   if (p.rows.length === 0) notes.push("No tests are selected.");
   if (writes.writes && writes.totalBytes == null) notes.push("The write volume cannot be estimated yet: run a short write test on this drive first, or read the seconds of writing above.");
+  if (input.selectedEngineAvailable === false) {
+    notes.push(`Selected engine ${input.selectedEngineName || "external tool"} is unavailable; install it or choose MapIO Native.`);
+  }
+
+  const measuredSecs = p.rows.reduce((acc, r) => acc + (r.step_kind && r.step_kind !== "workload" ? 0 : (r.secs ?? p.secs) * Math.max(1, Math.round(p.repeat || 1))), 0);
+  const estSecs = isNum(input.estimatedSecs) && input.estimatedSecs > 0 ? input.estimatedSecs : measuredSecs;
+  const duration = estSecs > 0 ? `${p.rows.some((r) => r.stop === "steady") ? "at least " : "~"}${fmtSecs(estSecs)}` : "0 s";
+  const setupWrites = target?.kind === "file"
+    ? `${fmtBytesDec(writes.fileBytes)} temporary test file on ${target.drive} (written once, deleted after the run)`
+    : target?.kind === "physical"
+      ? (writes.writes ? "Direct writes to raw physical disk" : "None (read-only raw disk)")
+      : "Temporary test file on the chosen drive (size set by profile)";
+  const permissions = target?.kind === "physical"
+    ? "Administrator / root raw-disk privileges required"
+    : "Standard user permissions on your chosen folder or drive";
+  const unavailableEngines = input.unavailableEngines?.length
+    ? input.unavailableEngines.join(", ")
+    : "None";
 
   return {
     target: describeTarget(target),
@@ -256,6 +283,10 @@ export function summarize(input: SummaryInput): PreRunSummary {
     passes: describePasses(p),
     headline: p.headline_policy === "peak" ? "fastest pass (the median and spread are still stored)" : "median of the passes",
     pattern: p.pattern,
+    duration,
+    setupWrites,
+    permissions,
+    unavailableEngines,
     notes,
   };
 }

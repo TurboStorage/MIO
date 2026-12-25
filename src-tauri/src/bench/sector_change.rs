@@ -43,28 +43,32 @@ pub fn was_result(w: super::offline::Was, serial: &str) -> Result<(), String> {
     use super::offline::Was;
     match w {
         Was::Offline | Was::Online => Ok(()),
-        Was::Moved | Was::Gone => Err(format!("The disk with serial {serial} was {}; MapIO left it alone and kept its hold and marker. Do not set it online yourself (a Format may have changed its sector size): use Verify and bring online in MapIO's Drives view.", if w == Was::Moved { "found at another disk number" } else { "no longer present" })),
+        Was::Moved | Was::Gone => Err(format!("The disk with serial {serial} was {}; MapIO left it alone and kept its hold and marker. Do not set it online yourself (a secure erase may have changed its sector size): use Verify and bring online in MapIO's Drives view.", if w == Was::Moved { "found at another disk number" } else { "no longer present" })),
     }
 }
 
 #[cfg(windows)]
-pub fn state(disk_number: u32, serial: &str) -> Option<SectorState> {
+pub fn state(disk_number: u32, serial: &str) -> Result<Option<SectorState>, String> {
     if serial.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
-    let info = super::sys::physical_info(disk_number).ok()?;
+    let Ok(info) = super::sys::physical_info(disk_number) else { return Ok(None) };
     if info.is_boot_system_paging {
-        return None;
+        return Ok(None);
     }
     if crate::probe::serial_guard::normalize_serial(&info.serial) != crate::probe::serial_guard::normalize_serial(serial) {
-        return None;
+        return Ok(None);
     }
-    let (_, lbaf, bytes) = crate::purge::identify_state(disk_number).ok()?;
-    Some(SectorState { lbaf, bytes })
+    match crate::purge::identify_state(disk_number) {
+        Ok((_, lbaf, bytes)) => Ok(Some(SectorState { lbaf, bytes })),
+        // A drive that was not asked says why; one that has no Identify has no sector size to change.
+        Err(why) if crate::drive_query::is_adapter_refusal(&why) => Err(why),
+        Err(_) => Ok(None),
+    }
 }
 #[cfg(not(windows))]
-pub fn state(_disk_number: u32, _serial: &str) -> Option<SectorState> {
-    None
+pub fn state(_disk_number: u32, _serial: &str) -> Result<Option<SectorState>, String> {
+    Ok(None)
 }
 
 #[cfg(windows)]
@@ -75,19 +79,19 @@ pub fn change_sector_size(disk_number: u32, serial: &str, confirm_token: &str, t
     let mut log = Vec::new();
     let info = sys::physical_info(disk_number)?;
     if info.is_boot_system_paging {
-        return Err(format!("Refused: PhysicalDrive{disk_number} ({}) is a boot, system, or paging disk.", info.model));
+        return Err(format!("Refused: {disk_name} ({}) is a boot, system, or paging disk.", info.model, disk_name = super::disk_label(disk_number)));
     }
     let norm = crate::probe::serial_guard::normalize_serial;
     if norm(&info.serial) != norm(serial) {
-        return Err(format!("Refused: PhysicalDrive{disk_number} reports serial {:?}, not the drive that was chosen.", info.serial));
+        return Err(format!("Refused: {disk_name} reports serial {:?}, not the drive that was chosen.", info.serial, disk_name = super::disk_label(disk_number)));
     }
     let (ident, cur_lbaf, from_bytes) = crate::purge::identify_state(disk_number)?;
-    log.push(format!("PhysicalDrive{disk_number}: Identify serial {ident}, LBA format {cur_lbaf} ({from_bytes}-byte sectors); asking for LBA format {target_lbaf}"));
+    log.push(format!("{disk_name}: Identify serial {ident}, LBA format {cur_lbaf} ({from_bytes}-byte sectors); asking for LBA format {target_lbaf}", disk_name = super::disk_label(disk_number)));
     if let Some(m) = crate::purge::same_format_refusal(cur_lbaf, target_lbaf) {
         return Err(m);
     }
     // One look decides the command and the format that must result; the same refusal is made again on the handle that sends.
-    let plan = crate::purge::plan_purge(disk_number, Some(&ident), Some(target_lbaf)).map_err(|e| e.msg)?;
+    let plan = crate::purge::plan_purge(disk_number, Some(&ident), Some(target_lbaf), crate::purge::EraseChoice::Format).map_err(|e| e.msg)?;
     // The same guard a PTS run takes: volumes refused, the disk set offline with a marker, nothing changed on a refusal.
     let locks = sys::lock_raw_target_volumes(disk_number, serial)?;
     if let Some(msg) = runner::purge_blocked_by_users_offline(locks.guard_not_owned()) {
@@ -95,7 +99,7 @@ pub fn change_sector_size(disk_number: u32, serial: &str, confirm_token: &str, t
     }
     log.push("disk held offline by MapIO".into());
     let purge_run = |gate: &crate::bench::format_hold::SendGate<'_>| crate::purge::purge_user_data_at(disk_number, Some(&ident), Some(target_lbaf), true, None, &plan, gate);
-    let res = locks.with_format_hold(HoldReason::FormatUnverified, plan.want.clone(), purge_run, |e| e.format_sent, |r| r.sector_bytes_after > 0, |msg| crate::purge::PurgeError { msg, format_sent: false, sanitize: false }, |msg| crate::purge::PurgeError { msg, format_sent: true, sanitize: plan.method == crate::purge::Method::Sanitize }, |rec| plan.check_record(rec));
+    let res = locks.with_format_hold(HoldReason::FormatUnverified, plan.want.clone(), purge_run, |e| e.format_sent, |r| r.sector_bytes_after > 0, |msg| crate::purge::PurgeError { msg, format_sent: false, sanitize: false }, |msg| crate::purge::PurgeError { msg, format_sent: true, sanitize: plan.method.is_sanitize() }, |rec| plan.check_record(rec));
     let rec = match res {
         Ok(rec) => rec,
         Err(e) => {
@@ -106,12 +110,13 @@ pub fn change_sector_size(disk_number: u32, serial: &str, confirm_token: &str, t
         }
     };
     log.extend(rec.completions.iter().cloned());
+    super::idle_wait::owe(&[&info.serial, &ident], rec.plain_name(), rec.estimate_left_s());
     let want = rec.sector_bytes_after;
     if want == 0 {
         // Cannot happen after the same-format refusal; if it ever does, the disk is NOT brought online unverified.
         let end = locks.finish_with(Some(HoldReason::FormatUnverified));
         let tail = end.err().map(|t| format!(" {t}")).unwrap_or_default();
-        return Err(format!("The Format reported no change of sector size; nothing was verified and the disk is kept offline: use Verify and bring online.{tail}"));
+        return Err(format!("The secure erase reported no change of sector size; nothing was verified and the disk is kept offline: use Verify and bring online.{tail}"));
     }
     // Windows must report the new sector size (same wait as the run).
     let (mut seen, mut last_err, mut got) = (None, String::new(), None);
@@ -125,7 +130,7 @@ pub fn change_sector_size(disk_number: u32, serial: &str, confirm_token: &str, t
                         break;
                     }
                 } else {
-                    last_err = format!("the disk at PhysicalDrive{disk_number} now reports serial {:?}", i.serial);
+                    last_err = format!("the disk at {disk_name} now reports serial {:?}", i.serial, disk_name = super::disk_label(disk_number));
                 }
             }
             Err(e) => last_err = e,
@@ -179,7 +184,7 @@ mod tests {
         assert!(e.starts_with("Refused:") && e.contains("ERASE confirmation"), "{e}");
         assert!(change_sector_size(0, "FIXTURE-SERIAL-01", "SOMETHING-ELSE", 0).unwrap_err().starts_with("Refused:"));
         assert!(change_sector_size(0, "FIXTURE-SERIAL-01", "ERASE", 7).is_err());
-        assert!(state(0, "").is_none());
+        assert!(matches!(state(0, ""), Ok(None)));
     }
 
     #[test]

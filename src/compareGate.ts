@@ -85,6 +85,8 @@ export interface GateInput {
   /** The check failed (or came back with no result): fail closed. */
   failed: boolean;
   error?: string;
+  /** How many tests of the two runs have the same definition. 0: nothing says that the settings are the same. */
+  pairs?: number;
   diffs: RunDiff[] | null;
 }
 
@@ -135,6 +137,7 @@ export function compareGate(input: GateInput): Gate {
 
   if (blocking.length) return { status: "mismatch", mustAcknowledge: true, title: "Not like for like: the measurement settings differ", summary, blocking, unverified, context };
   if (unverified.length) return { status: "unverified", mustAcknowledge: true, title: "Cannot confirm these runs match: some settings were not recorded", summary, blocking, unverified, context };
+  if (input.pairs === 0) return { status: "context", mustAcknowledge: false, title: "No test is in both runs: nothing to compare", summary: "", blocking, unverified, context };
   if (context.length) return { status: "context", mustAcknowledge: false, title: "Same measurement settings; other details differ", summary: "", blocking, unverified, context };
   return { status: "match", mustAcknowledge: false, title: "Same measurement settings", summary: "", ...empty };
 }

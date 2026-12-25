@@ -1602,11 +1602,24 @@ struct PortState {
     /// Set for a passthrough port: requests become NVMe commands on `Port::file` (the `/dev/ngXnY` device). Such a port
     /// never falls back to pread/pwrite: a ring that cannot be built fails its requests.
     pt: Option<PtSetup>,
+    /// Test builds: every ring this port builds fails.
+    #[cfg(test)]
+    refuse_ring: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test builds: ports opened on this thread cannot build a ring, although the probe said one can be had.
+    pub(super) static REFUSE_RING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Builds a ring with the port's polling setup and registrations applied. A registration the kernel refuses fails the
 /// build with its reason (the memory limit is the usual cause); the caller decides what that means.
 fn make_ring(st: &PortState, fd: RawFd, qd: usize) -> Result<(RealUring, RingSetupMode), String> {
+    #[cfg(test)]
+    if st.refuse_ring {
+        return Err("refused by the test".into());
+    }
     let (ring, mode) = build_io_uring_poll(qd, st.poll).ok_or_else(|| match st.poll {
         PollMode::Iopoll => "io_uring refused a polled (IOPOLL) ring here: the kernel or this file system does not support it".to_string(),
         PollMode::Sqpoll => "io_uring refused a kernel-polled (SQPOLL) ring here: the kernel does not allow it for this user".to_string(),
@@ -1690,6 +1703,8 @@ fn new_port(file: File) -> Port {
             regs: Vec::new(),
             file_reg: false,
             pt: None,
+            #[cfg(test)]
+            refuse_ring: REFUSE_RING.with(std::cell::Cell::get),
         }),
         _gate: None,
     }
@@ -1702,7 +1717,7 @@ pub(crate) fn new_passthrough_port(ng: File, gate: Option<File>, setup: PtSetup)
     Port {
         file: ng,
         leak: driver.leak_flag(),
-        state: std::cell::RefCell::new(PortState { uring_available: true, kind: PortKind::Uring, mode: RingSetupMode::Basic, driver, fallback_done: Vec::new(), pt: Some(setup), poll: PollMode::None, regs: Vec::new(), file_reg: false }),
+        state: std::cell::RefCell::new(PortState { uring_available: true, kind: PortKind::Uring, mode: RingSetupMode::Basic, driver, fallback_done: Vec::new(), pt: Some(setup), poll: PollMode::None, regs: Vec::new(), file_reg: false, #[cfg(test)] refuse_ring: false }),
         _gate: gate,
     }
 }
@@ -2252,10 +2267,9 @@ pub(crate) struct CanonicalBlockDev {
     pub(crate) serial: String,
     pub(crate) model: String,
 }
-/// Same shape as the Windows function (raw writes are refused earlier on Linux, so there is nothing to lock).
-#[allow(dead_code)] // no caller in the tree yet
-pub fn lock_raw_target_volumes(_disk_number: u32, _expect_serial: &str) -> Result<VolumeLocks, String> {
-    Err("Linux raw targets are not supported for writes: nothing here can be locked.".into())
+/// Same shape as the Windows function: the exclusive hold an erase runs under.
+pub fn lock_raw_target_volumes(disk_number: u32, expect_serial: &str) -> Result<VolumeLocks, String> {
+    lock_and_dismount_volumes_for(disk_number, expect_serial, true)
 }
 
 /// The related devices of a held disk must not change after the hold was taken. A purge that Formats erases the partition table,
@@ -2529,6 +2543,28 @@ pub(crate) fn resolve_named_namespace(sys_root: &Path, dev_root: &Path, name: &s
         return Err("Refused: a blank serial cannot identify a disk; the disk's serial is required for this open.".into());
     }
     resolve_named_namespace_with(sys_root, dev_root, name, Some(expected_serial))
+}
+
+/// Drive preparation may erase a partitioned disk, but never one that is in use. `name` is the block device the caller
+/// found by `serial`; the serial is checked again here against sysfs. Returns whether partitions are present.
+pub(crate) fn audit_for_prep(name: &str, serial: &str) -> Result<bool, String> {
+    if serial.trim().is_empty() {
+        return Err("Refused: a blank serial cannot identify a disk.".into());
+    }
+    let (sys, dev_path) = (Path::new("/sys"), Path::new("/dev").join(name));
+    let dev = canonical_from_sys_dir(name.to_string(), &sys.join("block").join(name), dev_path, false, Some(serial))?;
+    let audit = inspect_block_safety(sys, Path::new("/proc"), Path::new("/dev"), &dev)?;
+    let p = dev.dev_path.display();
+    if audit.is_boot_system_paging {
+        return Err(format!("Refused: {p} is the boot, system or swap disk."));
+    }
+    if audit.mounted || audit.mount_or_swap_volume {
+        return Err(format!("Refused: {p} is mounted or holds swap. Unmount it first."));
+    }
+    if audit.has_holders {
+        return Err(format!("Refused: {p} has holders (LVM, dm-crypt, md or another stacked device)."));
+    }
+    Ok(audit.has_partitions)
 }
 
 /// Canonical `/dev/<name>` path for `runner.rs` (used for `drive_temp::temp_c` instead of Windows `PhysicalDrive`).
@@ -2836,6 +2872,22 @@ pub struct VolumeLocks {
     format_hold: std::sync::Mutex<Option<super::offline::HoldReason>>,
     /// The reason raw writes were refused for this run, when a readback did not verify.
     refusal: std::sync::Mutex<Option<String>>,
+    /// What tells the planned Sanitize from an older one, recorded with its marker.
+    armed: std::sync::Mutex<Option<crate::purge::sanitize::Armed>>,
+}
+
+/// Holds whose erase is not proven, for the rest of this process or until the user's Verify passes.
+static KEPT: std::sync::Mutex<Vec<(String, VolumeLocks)>> = std::sync::Mutex::new(Vec::new());
+
+fn keep_hold(lock: VolumeLocks) {
+    let serial = lock.binding().map(|b| b.serial).unwrap_or_default();
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).push((serial, lock));
+}
+
+fn take_kept(serial: &str) -> Option<VolumeLocks> {
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let at = kept.iter().position(|(s, _)| same_serial(s, serial))?;
+    Some(kept.swap_remove(at).1)
 }
 /// What a coordinator hold was taken for: the device, the serial it must keep, and the safety audit at acquire. A later audit
 /// must not show a mount, partition or holder that was not there then.
@@ -2862,11 +2914,32 @@ unsafe impl Send for VolumeLocks {}
 impl VolumeLocks {
     /// The purge that can Format runs through `format_hold::run_format_hold`: the hold is recorded before the send, and the
     /// result is returned unchanged. A purge that returned `Ok` but whose readback did not verify comes back as `sent_fail`;
-    /// so does a failing `check`, which runs inside the hold after the readback. Sanitize is refused there, before anything runs.
+    /// so does a failing `check`, which runs inside the hold after the readback.
     /// The purge receives the in-send gate (the hold's pre-send check) and runs it right before its Format round.
     #[allow(clippy::too_many_arguments)] // the hold, the purge, its three closures and the two error builders; the Windows wrapper has the same shape
     pub fn with_format_hold<T, E: super::format_hold::HoldNote>(&self, initial: super::offline::HoldReason, want: Option<super::offline::Want>, f: impl FnOnce(&super::format_hold::SendGate<'_>) -> Result<T, E>, sent: impl Fn(&E) -> bool, _size_changed: impl Fn(&T) -> bool, fail: impl FnOnce(String) -> E, sent_fail: impl FnOnce(String) -> E, check: impl FnOnce(&T) -> Result<(), String>) -> Result<T, E> {
-        super::format_hold::run_format_hold(self, initial, want, f, sent, fail, sent_fail, check)
+        crate::purge::linux_dev::with_held_fd(self.file.as_ref().map(AsRawFd::as_raw_fd), || super::format_hold::run_format_hold(self, initial, want, f, sent, fail, sent_fail, check))
+    }
+    /// What tells the planned Sanitize from an older one, recorded with the hold (as on Windows).
+    pub fn plan_sanitize(&self, armed: Option<crate::purge::sanitize::Armed>) {
+        *self.armed.lock().unwrap_or_else(|e| e.into_inner()) = armed;
+    }
+    /// The end of an erase on its own: the hold goes, or stays when the erase is not proven (as `finish_with` on Windows).
+    pub fn finish_with(self, _hold: Option<super::offline::HoldReason>) -> Result<(), String> {
+        self.release(false)
+    }
+    /// Everything this hold owns, moved out; what is left holds nothing.
+    fn take_all(&mut self) -> VolumeLocks {
+        let take = |m: &std::sync::Mutex<Option<String>>| std::sync::Mutex::new(m.lock().unwrap_or_else(|e| e.into_inner()).take());
+        VolumeLocks {
+            file: self.file.take(),
+            held: self.held.take(),
+            o_excl: self.o_excl,
+            binding: std::sync::Mutex::new(self.binding.lock().unwrap_or_else(|e| e.into_inner()).take()),
+            format_hold: std::sync::Mutex::new(self.format_hold.lock().unwrap_or_else(|e| e.into_inner()).take()),
+            refusal: take(&self.refusal),
+            armed: std::sync::Mutex::new(None),
+        }
     }
     /// The namespace this hold is on (`nvme1n1`), or `None` when no identity is bound. The purge checks the name it is about to
     /// send to against this one.
@@ -2916,6 +2989,9 @@ impl VolumeLocks {
                 let pid = std::process::id();
                 let mut marker = super::format_hold::hold_marker(&b.serial, &b.dev.model, hold, want, started_ms, pid);
                 marker.nsid = Some(self.held_nsid_of()?);
+                if hold.is_sanitize() {
+                    marker.sanitize = *self.armed.lock().unwrap_or_else(|e| e.into_inner());
+                }
                 marker.boot_id = read_boot_id().unwrap_or_default();
                 marker.proc_start = read_proc_start(pid).unwrap_or(0);
                 store.create(&marker)?;
@@ -3051,15 +3127,19 @@ impl VolumeLocks {
         if !workers_unproven && !format_hold {
             return Ok(());
         }
-        let path = self.held.take().map(|p| p.display().to_string()).unwrap_or_default();
+        let path = self.held.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        if format_hold && !workers_unproven {
+            let note = self.refusal.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+            let serial = self.binding().map(|b| b.serial).unwrap_or_default();
+            keep_hold(self.take_all());
+            return Err(format!(
+                "The exclusive hold on {path} is kept, not released: an erase may have changed the disk and its state is not verified ({note}). {}",
+                super::format_hold::verify_advice(&serial)
+            ));
+        }
+        self.held.take();
         if let Some(f) = self.file.take() {
             std::mem::forget(f);
-        }
-        if format_hold {
-            let note = self.refusal.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
-            return Err(format!(
-                "The exclusive hold on {path} is kept, not released: a Format may have changed the disk and its state is not verified ({note}). Restart MapIO to release the device."
-            ));
         }
         Err(format!(
             "The exclusive hold on {path} is kept, not released: a benchmark worker's I/O could not be confirmed finished, so the kernel may still be writing to it. Restart MapIO to release the device."
@@ -3070,6 +3150,10 @@ impl Drop for VolumeLocks {
     /// Dropping the hold releases it, unless a panic is unwinding or a Format hold is recorded: the workers may still be doing
     /// I/O, or the drive's state is not verified, so the hold is kept the same way `release(true)` keeps it.
     fn drop(&mut self) {
+        if self.format_hold_set() && !std::thread::panicking() {
+            keep_hold(self.take_all());
+            return;
+        }
         if std::thread::panicking() || self.format_hold_set() {
             if let Some(f) = self.file.take() {
                 std::mem::forget(f);
@@ -3096,7 +3180,7 @@ impl super::format_hold::FormatHoldDevice for VolumeLocks {
             return Some("Refused: a media hold is already recorded for this namespace in this process; nothing was sent.".into());
         }
         if self.held.as_deref().is_some_and(format_unverified) {
-            return Some("Refused: a Format on this namespace was sent earlier in this process and its readback did not verify; nothing was sent.".into());
+            return Some("Refused: a secure erase on this namespace was sent earlier in this process and its readback did not verify; nothing was sent.".into());
         }
         None
     }
@@ -3142,6 +3226,13 @@ impl super::format_hold::FormatHoldDevice for VolumeLocks {
     fn reread_partitions(&self) -> Result<(), String> {
         let b = self.binding().ok_or("the hold has no bound device identity")?;
         let f = self.file.as_ref().ok_or("the hold has no open handle")?;
+        // The erase went past the page cache, which still holds the first and last MiB the lock's audit read: drop those pages, or
+        // the signature check after this would find the old partition table.
+        const BLKFLSBUF: libc::c_ulong = 0x1261; // _IO(0x12, 97)
+        // SAFETY: BLKFLSBUF takes no argument; the fd is the namespace this run holds.
+        if unsafe { libc::ioctl(f.as_raw_fd(), BLKFLSBUF as _, 0) } < 0 {
+            return Err(format!("{}: BLKFLSBUF failed ({})", b.dev.name, std::io::Error::last_os_error()));
+        }
         // SAFETY: BLKRRPART takes no argument; the fd is the namespace this run holds.
         if unsafe { libc::ioctl(f.as_raw_fd(), admin::BLKRRPART as _) } < 0 {
             return Err(format!("{}: BLKRRPART failed ({})", b.dev.name, std::io::Error::last_os_error()));
@@ -3191,7 +3282,7 @@ fn format_unverified(path: &Path) -> bool {
 /// The persisted media-hold markers. The folder is `data_dir()/offline-markers` (`/var/lib/mapio` for root), the same
 /// marker format the Windows folder uses. A folder that is a link, not owned by this account or by root, or writable by
 /// others is refused: a marker there steers what this process refuses to run on.
-fn marker_store() -> Result<super::offline::FileMarkers, String> {
+pub(crate) fn marker_store() -> Result<super::offline::FileMarkers, String> {
     let dir = crate::bench::profile_guard::data_dir().join("offline-markers");
     match std::fs::symlink_metadata(&dir) {
         Ok(m) => {
@@ -3273,6 +3364,84 @@ fn append_recovery_line(dir: &Path, line: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The user's Verify after an erase that was not proven: the disk is held (the hold this process kept, or a new one when the run
+/// that wrote the marker is gone), and its identity, size and, after a Sanitize, the Sanitize Status log are read. Only a pass removes the
+/// marker and frees the disk. The text is there when the disk is fine but the erase is not proven.
+pub(crate) fn verify_held_disk(serial: &str) -> Result<Option<String>, String> {
+    use super::offline::MarkerStore;
+    let store = marker_store()?;
+    let _serial = store.lock(serial)?.ok_or_else(|| format!("another process holds the marker lock for {serial}; nothing was changed"))?;
+    let (path, marker) = store.locate(serial)?.ok_or_else(|| format!("no marker is recorded for serial {serial}; nothing was changed"))?;
+    let lock = match take_kept(&marker.serial) {
+        Some(l) => l,
+        None => {
+            if !writer_gone(&marker) {
+                return Err(format!("the run that wrote the marker for {serial} may still be running; check again after MapIO is restarted"));
+            }
+            let names: Vec<String> = crate::probe::serial_guard::linux_disk_ids(Path::new("/sys/block"))?
+                .into_iter()
+                .filter(|(_, d)| same_serial(&d.serial, &marker.serial))
+                .map(|(n, _)| n)
+                .collect();
+            let [name] = names.as_slice() else {
+                return Err(format!("{} disks report serial {serial}, not one; the marker is kept", names.len()));
+            };
+            // While a Sanitize runs, the drive refuses the reads the hold's audit needs: its log says so first.
+            sanitize_log_verdict(&marker, name)?;
+            let dev = resolve_named_namespace(Path::new("/sys"), Path::new("/dev"), name, &marker.serial)?;
+            let roots = LockRoots { root: Path::new("/"), sys: Path::new("/sys"), proc_fs: Path::new("/proc"), dev_root: Path::new("/dev"), store: &store, devno_of: production_devno_of, verify_identity: verify_live_fd };
+            hold_audited_dev_in(roots, dev, &marker.serial, true, true)?
+        }
+    };
+    match check_held_marker(&lock, &marker) {
+        Ok(note) => {
+            clear_verified_marker(&lock, &path, &marker, &store)?;
+            Ok(note)
+        }
+        // Dropping the lock keeps it when its erase is still open, and frees one taken only for this check.
+        Err(e) => Err(format!("MapIO's check of the disk with serial {serial} did not pass ({e}); the marker is kept")),
+    }
+}
+
+/// After a Sanitize: what the Sanitize Status log says about it now. Nothing for a Format.
+fn sanitize_log_verdict(marker: &super::offline::Marker, name: &str) -> Result<Option<String>, String> {
+    if marker.hold.as_deref() != Some("sanitize") {
+        return Ok(None);
+    }
+    let (ctrl, _) = admin::controller_of_namespace(Path::new("/sys/block"), name)?;
+    crate::purge::linux_dev::sanitize_after_hold_at(&format!("/dev/{ctrl}"), marker.sanitize.as_ref())
+}
+
+fn check_held_marker(lock: &VolumeLocks, marker: &super::offline::Marker) -> Result<Option<String>, String> {
+    use super::format_hold::FormatHoldDevice;
+    let name = lock.bound_namespace().ok_or("the hold has no bound device identity")?;
+    let note = sanitize_log_verdict(marker, &name)?;
+    lock.pre_send_check()?;
+    lock.reread_partitions()?;
+    let held_nsid = lock.held_nsid_of()?;
+    let (serial, lbaf, data_bytes, nsze) = held_namespace_identify(lock)?;
+    let facts = super::format_hold::RecoveryFacts { held_nsid, identify: (serial.as_str(), lbaf, data_bytes), nsze, block_bytes: lock.block_bytes()?, capacity: lock.capacity_bytes()? };
+    super::format_hold::verify_outcome(marker, &facts)?;
+    Ok(super::offline::proof_note(marker.hold.as_deref(), note))
+}
+
+/// Removes a marker whose disk passed the user's Verify, with the decision logged first, and lets the hold end normally.
+fn clear_verified_marker(lock: &VolumeLocks, path: &Path, marker: &super::offline::Marker, store: &super::offline::FileMarkers) -> Result<(), String> {
+    let now = super::offline::now_ms();
+    let what = marker.hold.as_deref().unwrap_or("unknown");
+    append_recovery_line(store.dir(), &format!("{now} intent: clearing the {what} marker for serial {} after the user's Verify passed, file {}\n", marker.serial, path.display()))
+        .map_err(|e| format!("the check passed, but the decision could not be logged, so the marker for {} is kept: {e}", marker.serial))?;
+    store.remove_at(path).map_err(|e| format!("the check passed, but the marker for {} could not be removed ({e})", marker.serial))?;
+    if let Err(e) = append_recovery_line(store.dir(), &format!("{now} removed the {what} marker for serial {}\n", marker.serial)) {
+        eprintln!("warning: the removal of the marker for {} is not logged ({e}); the marker is gone", marker.serial);
+    }
+    if let Some(p) = &lock.held {
+        FORMAT_UNVERIFIED.lock().unwrap_or_else(|e| e.into_inner()).remove(p);
+    }
+    *lock.format_hold.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    Ok(())
+}
+
 fn recover_stale_marker(
     lock: &VolumeLocks,
     path: &Path,
@@ -3296,13 +3465,13 @@ fn recover_stale_marker(
     // The intent is logged before the removal. Without a record of the decision the marker is kept.
     append_recovery_line(
         store.dir(),
-        &format!("{now} intent: clearing the stale Format marker for serial {}: {writer}, namespace {held_nsid}, file {}\n", checked.serial, path.display()),
+        &format!("{now} intent: clearing the stale secure erase marker for serial {}: {writer}, namespace {held_nsid}, file {}\n", checked.serial, path.display()),
     )
     .map_err(|e| format!("Refused: the intent could not be logged, so the marker for {} is kept: {e}", checked.serial))?;
     store.remove_at(path).map_err(|e| format!("Refused: the marker for {} could not be removed ({e}); its intent is logged.", checked.serial))?;
     // The marker is gone, so a failed log line after the removal is a warning, not a refusal.
-    if let Err(e) = append_recovery_line(store.dir(), &format!("{now} removed the stale Format marker for serial {}: {writer}\n", checked.serial)) {
-        eprintln!("warning: the removal of the stale Format marker for {} is not logged ({e}); the marker is gone", checked.serial);
+    if let Err(e) = append_recovery_line(store.dir(), &format!("{now} removed the stale secure erase marker for serial {}: {writer}\n", checked.serial)) {
+        eprintln!("warning: the removal of the stale secure erase marker for {} is not logged ({e}); the marker is gone", checked.serial);
     }
     Ok(())
 }
@@ -3724,7 +3893,7 @@ pub(crate) fn require_coordinator_hold(dev_path: &Path, write: bool) -> std::io:
     if write && format_unverified(dev_path) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            format!("Refused: a Format on {} was sent and its readback did not verify; raw writes are refused for the rest of this process.", dev_path.display()),
+            format!("Refused: a secure erase on {} was sent and its readback did not verify; raw writes are refused for the rest of this process.", dev_path.display()),
         ));
     }
     match sig {
@@ -3966,6 +4135,7 @@ pub(crate) fn acquire_coordinator_handle(dev_path: &Path, use_block_o_excl: bool
         binding: std::sync::Mutex::new(None),
         format_hold: std::sync::Mutex::new(None),
         refusal: std::sync::Mutex::new(None),
+        armed: std::sync::Mutex::new(None),
     })
 }
 
@@ -4008,6 +4178,7 @@ pub fn lock_and_dismount_namespace(name: &str, expected_serial: &str, purge_next
 fn lock_audited_dev(dev: CanonicalBlockDev, expected_serial: &str, purge_next: bool) -> Result<VolumeLocks, String> {
     let store = marker_store()?;
     let roots = LockRoots {
+        root: Path::new("/"),
         sys: Path::new("/sys"),
         proc_fs: Path::new("/proc"),
         dev_root: Path::new("/dev"),
@@ -4018,10 +4189,11 @@ fn lock_audited_dev(dev: CanonicalBlockDev, expected_serial: &str, purge_next: b
     lock_audited_dev_in(roots, dev, expected_serial, purge_next, true)
 }
 
-/// The roots, the marker folder and the device-number classifier the coordinator's lock reads. Production passes `/sys`, `/proc`,
-/// `/dev`, the marker store and `production_devno_of`; the tests pass fixtures.
+/// The roots, the marker folder and the device-number classifier the coordinator's lock reads. Production passes `/` (for
+/// `/etc/fstab` and udev's records), `/sys`, `/proc`, `/dev`, the marker store and `production_devno_of`; the tests pass fixtures.
 #[derive(Clone, Copy)]
 struct LockRoots<'a> {
+    root: &'a Path,
     sys: &'a Path,
     proc_fs: &'a Path,
     dev_root: &'a Path,
@@ -4032,8 +4204,27 @@ struct LockRoots<'a> {
 
 fn lock_audited_dev_in(roots: LockRoots<'_>, dev: CanonicalBlockDev, expected_serial: &str, purge_next: bool, o_excl: bool) -> Result<VolumeLocks, String> {
     use super::offline::MarkerStore;
-    let LockRoots { sys, proc_fs, dev_root, store, devno_of, verify_identity } = roots;
-    let lock = take_audited_hold(
+    let store = roots.store;
+    let lock = hold_audited_dev_in(roots, dev, expected_serial, purge_next, o_excl)?;
+    // The marker is read after the exclusive open and under the serial's lock, so no other process writes or clears it in between.
+    let _serial = store
+        .lock(expected_serial)?
+        .ok_or_else(|| format!("Refused: another process holds the marker lock for {expected_serial}; nothing was opened for I/O."))?;
+    let found = store.locate(expected_serial).map_err(|e| format!("Refused: the marker for this disk could not be read ({e}); nothing was opened."))?;
+    if let Some((path, marker)) = found {
+        // A marker whose writer may still be running refuses the hold, and the hold is released with the refusal.
+        if !writer_gone(&marker) {
+            return Err(super::format_hold::record_refusal(Some(&marker)).unwrap_err());
+        }
+        recover_stale_marker(&lock, &path, &marker, store)?;
+    }
+    Ok(lock)
+}
+
+/// The hold alone, with every audit but the marker's.
+fn hold_audited_dev_in(roots: LockRoots<'_>, dev: CanonicalBlockDev, expected_serial: &str, purge_next: bool, o_excl: bool) -> Result<VolumeLocks, String> {
+    let LockRoots { root, sys, proc_fs, dev_root, store: _, devno_of, verify_identity } = roots;
+    take_audited_hold(
         || acquire_coordinator_handle(&dev.dev_path, o_excl),
         |lock| {
             // The audit reads the disk now held exclusively, so no mount or holder can appear between audit and open.
@@ -4050,6 +4241,18 @@ fn lock_audited_dev_in(roots: LockRoots<'_>, dev: CanonicalBlockDev, expected_se
             if let Some(why) = super::format_hold::lock_refusal(&facts, purge_next) {
                 return Err(format!("Refused: {} is not free for a coordinator hold: {why}.", dev.dev_path.display()));
             }
+            // An unmounted disk may still be one the system starts or runs from. A purge also leaves every boot or system
+            // partition alone, whichever system it belongs to. What cannot be told refuses.
+            if facts.partitions || facts.signature.is_some() {
+                let known = super::system_use::read_facts(root, sys, proc_fs).map_err(|e| format!("Refused: whether the system uses {} cannot be told: {e}.", dev.dev_path.display()))?;
+                let mut why = super::system_use::system_use(&dev.name, &known);
+                if purge_next {
+                    why.extend(super::system_use::system_partitions(&dev.name, &known));
+                }
+                if !why.is_empty() {
+                    return Err(format!("Refused: {} may be a disk a system starts or runs from: {}.", dev.dev_path.display(), why.join("; ")));
+                }
+            }
             // Every hold, with or without partitions: another process with the disk, a partition, the controller or the namespace's
             // generic node open refuses it.
             let holders = holder_devnos(sys, &dev.name, &audit.related_devnos)?;
@@ -4065,24 +4268,35 @@ fn lock_audited_dev_in(roots: LockRoots<'_>, dev: CanonicalBlockDev, expected_se
             Some(f) => verify_identity(f.as_raw_fd(), &dev, expected_serial),
             None => Err("Refused: the coordinator hold has no open handle to verify.".into()),
         },
-    )?;
-    // The marker is read after the exclusive open and under the serial's lock, so no other process writes or clears it in between.
-    let _serial = store
-        .lock(expected_serial)?
-        .ok_or_else(|| format!("Refused: another process holds the marker lock for {expected_serial}; nothing was opened for I/O."))?;
-    let found = store.locate(expected_serial).map_err(|e| format!("Refused: the marker for this disk could not be read ({e}); nothing was opened."))?;
-    if let Some((path, marker)) = found {
-        // A marker whose writer may still be running refuses the hold, and the hold is released with the refusal.
-        if !writer_gone(&marker) {
-            return Err(super::format_hold::record_refusal(Some(&marker)).unwrap_err());
-        }
-        recover_stale_marker(&lock, &path, &marker, store)?;
-    }
-    Ok(lock)
+    )
 }
 pub fn physical_info(disk_number: u32) -> Result<PhysicalGateInfo, String> {
     let dev = resolve_canonical_block_device(Path::new("/sys"), Path::new("/dev"), disk_number, None)?;
     physical_info_of(dev, disk_number)
+}
+
+/// The disks a raw run can name on Linux (`nvme<N>n<M>`), for the app's list: the number, name, model, serial, size and what is on
+/// it (partitions, or where it is mounted). Read from sysfs and /proc; no device is opened.
+#[cfg(feature = "gui")]
+pub(crate) fn raw_disk_list() -> Result<Vec<serde_json::Value>, String> {
+    let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let mounts = parse_mountinfo_rows(&mountinfo);
+    let mut out = Vec::new();
+    for d in crate::linux_disk::list_block_disks(Path::new("/sys/block"))? {
+        let Some((ctrl, _)) = admin::split_namespace_name(&d.name) else { continue };
+        let Some(n) = ctrl.strip_prefix("nvme").and_then(|n| n.parse::<u32>().ok()) else { continue };
+        let dir = Path::new("/sys/block").join(&d.name);
+        let parts = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| e.path().join("partition").exists()).map(|e| e.file_name().to_string_lossy().into_owned());
+        let mut volumes: Vec<String> = std::iter::once(d.name.clone()).chain(parts)
+            .filter_map(|name| {
+                let at = mounts.iter().find(|m| m.source == format!("/dev/{name}")).map(|m| m.mount_point.clone());
+                at.map(|p| format!("{name} on {p}")).or((name != d.name).then_some(name))
+            })
+            .collect();
+        volumes.sort();
+        out.push(serde_json::json!({ "n": n, "model": d.model, "serial": d.serial.unwrap_or_default(), "bus": "NVMe", "link": d.link_speed.unwrap_or_default(), "protocol": "NVMe", "size": d.size, "letters": volumes }));
+    }
+    Ok(out)
 }
 
 /// The gate facts of the named namespace (`nvme1n2`), read from its own block device. `disk_number` is the caller's number
@@ -4648,9 +4862,11 @@ pub fn check_drive(drive: &str) -> Result<(), String> {
     }
 }
 
+/// The kernel release, such as "6.8.0-45-generic".
 pub fn os_build() -> Option<String> {
-    let s = std::fs::read_to_string("/proc/version").ok()?;
-    Some(s.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?;
+    let release = release.trim();
+    (!release.is_empty()).then(|| release.to_string())
 }
 
 pub(crate) fn parse_sweep_roots(mountinfo: &str) -> Vec<PathBuf> {

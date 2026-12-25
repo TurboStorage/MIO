@@ -116,6 +116,28 @@ fn meter_icon(r: u64, w: u64) -> Image<'static> {
     Image::new_owned(px, S as u32, S as u32)
 }
 
+/// What the tray shows, so it is changed only when the picture or the text changes.
+#[derive(Default)]
+struct Tray {
+    icon: Vec<u8>,
+    text: String,
+}
+
+impl Tray {
+    fn show(&mut self, tray: &tauri::tray::TrayIcon, rates: (u64, u64)) {
+        let icon = meter_icon(rates.0, rates.1);
+        if icon.rgba() != self.icon.as_slice() {
+            self.icon = icon.rgba().to_vec();
+            let _ = tray.set_icon(Some(icon));
+        }
+        let text = format!("MapIO\nRead {}\nWrite {}", fmt_rate(rates.0), fmt_rate(rates.1));
+        if text != self.text {
+            let _ = tray.set_tooltip(Some(text.as_str()));
+            self.text = text;
+        }
+    }
+}
+
 fn show_main(app: &tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -149,25 +171,44 @@ fn spawn_emitter(app: tauri::AppHandle) {
         let mut feed_since = 0;
         let mut last_slow = std::time::Instant::now();
         let mut tick: u64 = 0;
+        let mut visible = false;
+        let mut last_look: Option<std::time::Instant> = None;
+        let mut last_page = std::time::Instant::now();
+        let mut tray_now = Tray::default();
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(33));
+            let slow = crate::background::active();
+            std::thread::sleep(std::time::Duration::from_millis(if slow { 200 } else { 33 }));
             tick = tick.wrapping_add(1);
-            if tick.is_multiple_of(30) { handle_ui_cmd(&app, &ctx); }
+            // The question goes through the main thread, so it is asked five times a second, not for every frame, and not at
+            // all while a benchmark measures.
+            if crate::quiet::active() {
+                crate::background::set(false);
+            } else if last_look.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(200)) {
+                last_look = Some(std::time::Instant::now());
+                visible = app.get_webview_window("main").map(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false)).unwrap_or(false);
+                // A running test keeps the page going, and so does Cell in its own window: it talks to the page.
+                let busy = ctx.bench_stop.lock().as_ref().is_some_and(crate::bench::benchmark_worker_active) || app.get_webview_window("cell").is_some();
+                crate::background::set(!visible && !busy);
+            }
+            if tick.is_multiple_of(if slow { 5 } else { 30 }) { handle_ui_cmd(&app, &ctx); }
             if crate::quiet::active() { continue; }
             if !ctx.status.lock().capturing { continue; }
-            let visible = app.get_webview_window("main").map(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false)).unwrap_or(false);
             if visible {
                 let frame = ctx.engine.lock().frame(&ctx.counters, &mut feed_since);
                 let _ = app.emit("frame", frame);
             }
-            if last_slow.elapsed() >= std::time::Duration::from_secs(1) {
+            let back = slow && !crate::background::active();
+            if back || last_slow.elapsed() >= std::time::Duration::from_secs(1) {
                 last_slow = std::time::Instant::now();
+                // In the background the page gets every second's numbers together, every few seconds.
+                let page_due = !crate::background::active() || last_page.elapsed() >= crate::background::SLOW;
+                if page_due { last_page = std::time::Instant::now(); }
                 let (tops, ticks, alerts, rates, alerts_on) = {
                     let mut engine = ctx.engine.lock();
-                    (engine.tops(), engine.take_ticks(), engine.take_alerts(), engine.last_rates(), engine.settings.alerts)
+                    (visible.then(|| engine.tops()), if page_due { engine.take_ticks() } else { Vec::new() }, engine.take_alerts(), engine.last_rates(), engine.settings.alerts)
                 };
-                if visible { let _ = app.emit("tops", tops); }
-                let _ = app.emit("ticks", ticks);
+                if let Some(tops) = tops { let _ = app.emit("tops", tops); }
+                if !ticks.is_empty() { let _ = app.emit("ticks", ticks); }
                 for alert in alerts {
                     if alerts_on {
                         let _ = app
@@ -180,8 +221,7 @@ fn spawn_emitter(app: tauri::AppHandle) {
                     let _ = app.emit("alert", alert);
                 }
                 if let Some(tray) = app.tray_by_id("mapio-tray") {
-                    let _ = tray.set_icon(Some(meter_icon(rates.0, rates.1)));
-                    let _ = tray.set_tooltip(Some(format!("MapIO\nRead {}\nWrite {}", fmt_rate(rates.0), fmt_rate(rates.1))));
+                    tray_now.show(&tray, rates);
                 }
             }
         }
@@ -199,10 +239,7 @@ async fn phison_info_read(disk: u32, opt_in: bool) -> Result<crate::probe::phiso
 #[tauri::command]
 async fn probe_drive(target: String, disk: Option<String>) -> Result<crate::bench::probe_record::ProbeSnapshot, String> {
     // A bare disk (no volume) is named by `disk`: a Windows disk number, or /dev/nvmeXnY on Linux.
-    tauri::async_runtime::spawn_blocking(move || match disk {
-        Some(d) => crate::bench::probe_record::take_disk_arg(&d),
-        None => crate::bench::probe_record::take_snapshot(&target),
-    })
+    tauri::async_runtime::spawn_blocking(move || crate::bench::probe_record::view_drive(&target, disk.as_deref()))
         .await
         .map_err(|e| format!("Probe task failed: {e}"))?
 }
@@ -425,8 +462,38 @@ async fn linux_gpu_adapters() -> Result<crate::linux_gpu::GpuAdapters, String> {
 /// The whole disks, with their /dev paths, for the Drive page's probe of a bare disk (no volume).
 #[tauri::command]
 async fn block_disks() -> Result<Vec<crate::linux_disk::BlockDisk>, String> {
-    tauri::async_runtime::spawn_blocking(|| crate::linux_disk::list_block_disks(std::path::Path::new("/sys/block"))).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut disks = crate::linux_disk::list_block_disks(std::path::Path::new("/sys/block"))?;
+        // Each disk's driver is read once, when it is first seen.
+        for disk in &mut disks {
+            disk.driver = crate::drive_query::linux_disk(&disk.name).2;
+        }
+        Ok(disks)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
+
+/// The disks a raw run or drive preparation can name: the same list the Windows app shows. Read only.
+#[tauri::command]
+async fn physical_disks() -> Result<Vec<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(bench::raw_disk_list).await.map_err(|e| e.to_string())?
+}
+
+/// The layers, host memory and links of one drive (its /dev name), for its details. Reads only.
+#[tauri::command]
+async fn drive_stack(app: tauri::AppHandle, target: String, model: String, serial: String) -> Result<crate::drive_stack::DriveStack, String> {
+    if crate::local_fixture::enabled() {
+        return Err("Test data has no drive to read.".into());
+    }
+    let expected = crate::drive_stack::Expected { model, serial };
+    // A run that kept live tracking on is a running benchmark too.
+    let running = move || crate::quiet::active() || app.state::<Ctx>().bench_stop.lock().as_ref().is_some_and(crate::bench::benchmark_worker_active);
+    tauri::async_runtime::spawn_blocking(move || crate::drive_stack::read(&target, &expected, &running)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn bench_is_win11_plus() -> bool { false }
 
 #[tauri::command]
 async fn linux_disk_snapshot() -> Result<Vec<crate::linux_disk::DiskCounters>, String> {
@@ -451,6 +518,39 @@ fn bench_engine_status(tool_paths: std::collections::BTreeMap<String, String>) -
 #[tauri::command]
 fn bench_physical_cores() -> usize {
     bench::physical_core_count()
+}
+
+/// Drives MapIO left held after an erase that nobody has verified (the Drives view lists them next to a button).
+#[tauri::command]
+async fn format_markers() -> Result<Vec<bench::offline::MarkerInfo>, String> {
+    tauri::async_runtime::spawn_blocking(bench::offline::unverified_markers).await.map_err(|e| e.to_string())?
+}
+
+/// The Verify button: MapIO's own check of a drive with a format/sanitize marker; only a pass frees it and removes the marker.
+#[tauri::command]
+async fn verify_and_bring_online(serial: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || bench::offline::verify_and_bring_online(&serial)).await.map_err(|e| e.to_string())?
+}
+
+/// The NVMe secure erases the chosen drive offers. Read only.
+#[tauri::command]
+async fn erase_options(disk_number: u32, serial: String) -> Result<crate::purge::EraseOptions, String> {
+    tauri::async_runtime::spawn_blocking(move || bench::secure_erase::options(disk_number, &serial)).await.map_err(|e| e.to_string())?
+}
+
+/// Runs one NVMe secure erase on the chosen drive (ERASE confirmation, never the system disk). Progress lines go out as "secure_erase_progress".
+#[tauri::command]
+async fn secure_erase(app: tauri::AppHandle, ctx: State<'_, Ctx>, disk_number: u32, serial: String, erase: crate::purge::EraseChoice, confirm_token: String) -> Result<bench::secure_erase::EraseReport, String> {
+    if crate::local_fixture::enabled() {
+        return Err("The secure erase is disabled in fixture mode.".into());
+    }
+    if ctx.bench_stop.lock().as_ref().is_some_and(bench::benchmark_worker_active) {
+        return Err("A benchmark is running. Stop it before you erase a drive.".into());
+    }
+    let say = move |text: &str| {
+        let _ = app.emit("secure_erase_progress", text);
+    };
+    tauri::async_runtime::spawn_blocking(move || bench::secure_erase::erase(disk_number, &serial, &confirm_token, erase, say)).await.map_err(|e| e.to_string())?
 }
 
 /// Read-only identity of a physical drive number for the raw-target lock (model, serial, size). Opens nothing for writing.
@@ -574,6 +674,7 @@ fn spawn_disk_history_sampler(app: tauri::AppHandle) {
         let mut live: std::collections::HashMap<u32, crate::linux_disk::LiveTrack> = Default::default();
         let mut health: std::collections::HashMap<String, crate::linux_disk::HealthTrack> = Default::default();
         let mut live_at: Option<std::time::Instant> = None;
+        let mut last_sent = None;
         loop {
             std::thread::sleep(std::time::Duration::from_secs(1));
             if crate::quiet::active() {
@@ -617,7 +718,12 @@ fn spawn_disk_history_sampler(app: tauri::AppHandle) {
                         Err(_) => { live.remove(&id.n); }
                     }
                 }
-                if !frames.is_empty() { let _ = app.emit("disks", frames); }
+                // In the background the page gets a frame every few seconds; each one holds the last two minutes.
+                let due = !crate::background::active() || crate::background::recording() || last_sent.is_none_or(|t: std::time::Instant| t.elapsed() >= crate::background::SLOW);
+                if due && !frames.is_empty() {
+                    last_sent = Some(std::time::Instant::now());
+                    let _ = app.emit("disks", frames);
+                }
             }
             live_at = Some(now_live);
             if !ctx.history_allowed || ctx.history.lock().status == "off" { continue; }
@@ -711,6 +817,12 @@ fn proc_icon(name: String, exe: Option<String>) -> Option<String> {
     crate::linux_desktop::proc_icon(&name, exe.as_deref())
 }
 
+/// The page says whether a workload is being recorded and sends the memory and graphics alert limits.
+#[tauri::command]
+fn set_background_needs(recording: bool, alerts: crate::background::AlertCfg) {
+    crate::background::set_needs(recording, alerts);
+}
+
 #[tauri::command]
 fn notify(app: tauri::AppHandle, title: String, body: String) {
     let _ = app.notification().builder().title(&title).body(&body).show();
@@ -751,10 +863,11 @@ async fn bench_start(app: tauri::AppHandle, ctx: State<'_, Ctx>, mut config: ben
         let _lease = lease;
         let _quiet = quiet; // capture resumes when this thread ends, however it ends
         let recorder = bench_store::Recorder::new(path.parent().unwrap_or(std::path::Path::new(".")));
-        bench::run(config, stop, move |event| {
+        bench::run(config, stop, move |mut event| {
             if let Err(e) = recorder.on_event(&event) {
                 let _ = app.emit("bench-save-error", &e);
                 let _ = app.notification().builder().title("MapIO history").body(format!("Cannot save benchmark: {e}")).show();
+                bench_store::attach_save_fault(&mut event, &e);
             }
             let _ = app.emit("bench", event);
         });
@@ -779,7 +892,8 @@ async fn start_fixture_bench(app: tauri::AppHandle, ctx: State<'_, Ctx>, config:
     let path = ctx.bench_path.clone();
     std::thread::Builder::new().name("mapio-fixture-bench".into()).spawn(move || {
         let _lease = lease;
-        crate::bench_fixture::run_job(stop, crate::bench_fixture::Outcome::Complete, move |event| {
+        crate::bench_fixture::run_job(stop, crate::bench_fixture::Outcome::Complete, move |mut event| {
+            let mut save_fault: Option<String> = None;
             if let bench::BenchEvent::Done { run } | bench::BenchEvent::Failed { run, .. } | bench::BenchEvent::Stopped { run } = &event {
                 if run.fixture_only {
                     if let Ok(value) = serde_json::to_value(run) {
@@ -787,9 +901,13 @@ async fn start_fixture_bench(app: tauri::AppHandle, ctx: State<'_, Ctx>, config:
                             let notice = bench_store::unsaved_run_notice(run.id, &e);
                             let _ = app.emit("bench-save-error", &notice);
                             let _ = app.notification().builder().title("MapIO benchmark").body(&notice).show();
+                            save_fault = Some(notice);
                         }
                     }
                 }
+            }
+            if let Some(fault) = save_fault.as_deref() {
+                bench_store::attach_save_fault(&mut event, fault);
             }
             let _ = app.emit("bench", event);
         });
@@ -803,7 +921,7 @@ async fn start_fixture_bench(app: tauri::AppHandle, ctx: State<'_, Ctx>, config:
 fn drive_profile_plan(target: String, fills: u8, recovery: Option<bool>, raw: Option<bench::profile::RawTargetCfg>, settings: Option<bench::profile_run::DriveProfileSettings>) -> Result<bench::profile::Plan, String> {
     let settings = settings.unwrap_or_default();
     match raw {
-        Some(r) => bench::profile_run::plan_for_raw(r, fills, recovery.unwrap_or(false), &settings),
+        Some(r) => bench::profile_run::plan_for_raw(bench::name_raw_device(r)?, fills, recovery.unwrap_or(false), &settings),
         None => bench::profile_run::plan_for(&target, fills, recovery.unwrap_or(false), &settings),
     }
 }
@@ -814,6 +932,7 @@ fn drive_profile_plan(target: String, fills: u8, recovery: Option<bool>, raw: Op
 #[allow(clippy::too_many_arguments)] // each argument is a separate input; a parameter struct would be a design change
 async fn drive_profile_start(app: tauri::AppHandle, ctx: State<'_, Ctx>, target: String, fills: u8, recovery: Option<bool>, settings: Option<bench::profile_run::DriveProfileSettings>, qd1_probe: Option<bool>, power_log: Option<String>, raw: Option<bench::profile::RawTargetCfg>, start_state: Option<String>, confirmed: bool, token: Option<String>) -> Result<(), String> {
     let settings = settings.unwrap_or_default();
+    let raw = raw.map(bench::name_raw_device).transpose()?;
     let busy = ctx.bench_stop.lock().as_ref().is_some_and(bench::benchmark_worker_active);
     if let Some(why) = bench::profile_run::start_refusal(ctx.history_allowed, confirmed, token.as_deref(), busy) { return Err(why); }
     let assistant = app.state::<crate::assistant_service::AssistantService>().inner().clone();
@@ -829,7 +948,7 @@ async fn drive_profile_start(app: tauri::AppHandle, ctx: State<'_, Ctx>, target:
     std::thread::Builder::new().name("mapio-drive-profile".into()).spawn(move || {
         let _lease = lease;
         let _quiet = guard;
-        bench::profile_run::run_for_gui_raw(&target, raw, fills, recovery.unwrap_or(false), &settings, qd1_probe.unwrap_or(false), power_log, start_state, confirmed, token, &stop, save_dir, |v| { let _ = app.emit("drive_profile", v); });
+        bench::profile_run::run_for_gui_raw(&target, raw, fills, recovery.unwrap_or(false), &settings, qd1_probe.unwrap_or(false), power_log, start_state, confirmed, token, &stop, save_dir, move |v| { let _ = app.emit("drive_profile", v); });
     }).map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -886,10 +1005,11 @@ async fn bench_start_multi(
         let _lease = lease;
         let _quiet = quiet;
         let report = app.clone();
-        let emit: Arc<dyn Fn(bench::BenchEvent) + Send + Sync> = Arc::new(move |ev| {
+        let emit: Arc<dyn Fn(bench::BenchEvent) + Send + Sync> = Arc::new(move |mut ev| {
             if let Err(notice) = bench_group::save_terminal(&path, &ev) {
                 let _ = app.emit("bench-save-error", &notice);
                 let _ = app.notification().builder().title("MapIO benchmark").body(&notice).show();
+                bench_store::attach_save_fault(&mut ev, &notice);
             }
             let _ = app.emit("bench", ev);
         });
@@ -938,6 +1058,13 @@ async fn bench_series(ctx: State<'_, Ctx>, run_id: u64, file: String, from_s: Op
 #[tauri::command]
 async fn bench_series_path(path: String, from_s: Option<f64>, to_s: Option<f64>, max_points: Option<usize>, lines: Option<String>) -> Result<bench::series_read::SeriesResponse, String> {
     tauri::async_runtime::spawn_blocking(move || bench::series_read::read_path(&path, from_s, to_s, max_points, lines.as_deref())).await.map_err(|e| e.to_string())?
+}
+
+/// A run's series CSV, saved where the Save dialog says (`export_save::save_series`).
+#[tauri::command]
+async fn save_series_csv(app: tauri::AppHandle, ctx: State<'_, Ctx>, run_id: u64, name: String, folder: Option<String>) -> Result<Option<String>, String> {
+    if !ctx.history_allowed { return Err("The data directory is a link.".into()); }
+    crate::export_save::save_series(&app, &ctx.bench_path, run_id, &name, folder.as_deref()).await
 }
 
 #[tauri::command]
@@ -992,6 +1119,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             crate::local_fixture::trace("linux.setup.begin");
             app.manage(crate::assistant_service::AssistantService::new());
@@ -1102,6 +1230,10 @@ pub fn run() {
             crate::assistant_service::assistant_ack_external_quiescence,
             crate::assistant_service::assistant_model_destination,
             crate::assistant_service::assistant_download_model,
+            crate::assistant_service::assistant_cancel_download,
+            crate::assistant_service::assistant_download_runtime,
+            crate::assistant_service::assistant_set_api_key,
+            crate::assistant_service::assistant_has_api_key,
             crate::assistant_service::assistant_save_settings,
             crate::assistant_service::assistant_history_list,
             crate::assistant_service::assistant_history_load,
@@ -1140,6 +1272,7 @@ pub fn run() {
             show_properties,
             proc_icon,
             notify,
+            set_background_needs,
             end_process,
             protected_processes,
             tuning_report,
@@ -1150,6 +1283,12 @@ pub fn run() {
             display_autostart_set,
             linux_disk_snapshot,
             block_disks,
+            physical_disks,
+            drive_stack,
+            bench_is_win11_plus,
+            crate::drive_prep::drive_prep_info,
+            crate::drive_prep::drive_prep_clean,
+            crate::drive_prep::drive_prep_format,
             history_state,
             sys_history,
             sys_proc_history,
@@ -1157,11 +1296,17 @@ pub fn run() {
             bench_engine_status,
             bench_physical_cores,
             bench_raw_identity,
+            erase_options,
+            secure_erase,
+            format_markers,
+            verify_and_bring_online,
             bench_methods,
             bench_method_config,
             bench_trim_effect,
             bench_install_tool,
             bench_start,
+            crate::cell::cell_action,
+            crate::cell::cell_find,
             drive_profile_plan,
             drive_profile_start,
             archive_percentile_report,
@@ -1173,6 +1318,8 @@ pub fn run() {
             bench_summaries,
             bench_run,
             bench_series,
+            crate::export_save::save_export,
+            save_series_csv,
             bench_series_path,
             bench_compare,
             bench_delete,

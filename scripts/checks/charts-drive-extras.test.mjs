@@ -284,7 +284,7 @@ test("cleanup, health before/after and config cards: values, gaps named, never 0
   assert.equal(h2["Media Errors"].after, "not read");
   assert.equal(h2["Media Errors"].delta, "");
   assert.equal(X.healthRows(null, null), null);
-  const cfg = Object.fromEntries(X.configCard({ fills: 2, bs: 1048576, qd: 8, lane: "consumer", reserve_bytes: 2e9, size_limit_bytes: null, stop_temp_c: 75, min_mbps: 50, low_secs: 31, confirm_heavy_write: true, allow_system_drive: false, tick_ms: 1000 }).map((l) => [l.label, l.value]));
+  const cfg = Object.fromEntries(X.configCard({ fills: 2, bs: 1048576, qd: 8, lane: "consumer", reserve_bytes: 2e9, size_limit_bytes: null, stop_temp_c: 75, min_mbps: 50, low_secs: 31, confirm_heavy_write: true, tick_ms: 1000 }).map((l) => [l.label, l.value]));
   assert.equal(cfg["Block size / queue depth"], "1 MiB / QD8");
   assert.equal(cfg["Stop at"], "75 °C, or under 50 MB/s for 31 s");
   assert.equal(cfg["Byte check"], "default");

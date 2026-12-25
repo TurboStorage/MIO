@@ -125,10 +125,32 @@ fn env_lock(a: &Args) -> Value {
 }
 
 #[derive(Clone, Debug, Default)]
-struct Sample { mbps: f64, iops: f64, lat_avg_us: f64, p99_us: Option<f64>, p999_us: Option<f64> }
+struct Sample {
+    mbps: f64,
+    iops: f64,
+    lat_avg_us: Option<f64>,
+    p99_us: Option<f64>,
+    p999_us: Option<f64>,
+    flags: Vec<String>,
+    qd_device: Option<f64>,
+}
+
+fn pos_opt(v: Option<f64>) -> Option<f64> {
+    v.filter(|x| x.is_finite() && *x > 0.0)
+}
 
 impl From<RefResult> for Sample {
-    fn from(r: RefResult) -> Sample { Sample { mbps: r.mbps, iops: r.iops, lat_avg_us: r.lat_avg_us, p99_us: r.p99_us, p999_us: r.p999_us } }
+    fn from(r: RefResult) -> Sample {
+        Sample {
+            mbps: r.mbps,
+            iops: r.iops,
+            lat_avg_us: pos_opt(Some(r.lat_avg_us)),
+            p99_us: pos_opt(r.p99_us),
+            p999_us: pos_opt(r.p999_us),
+            flags: Vec::new(),
+            qd_device: None,
+        }
+    }
 }
 
 fn mapio_config(a: &Args, tuning: Option<&Value>) -> Value {
@@ -160,7 +182,16 @@ fn run_mapio(a: &Args, bin: &Path, tuning: Option<&Value>, tag: &str) -> Result<
     };
     let r = &run["results"][0];
     let f = |k: &str| r[k].as_f64();
-    Ok(Sample { mbps: f("mbps").ok_or("no mbps")? / 1e6, iops: f("iops").ok_or("no iops")?, lat_avg_us: f("lat_avg_us").unwrap_or(0.0), p99_us: f("p99_us"), p999_us: f("p999_us") })
+    let flags = r["flags"].as_array().map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+    Ok(Sample {
+        mbps: f("mbps").ok_or("no mbps")? / 1e6,
+        iops: f("iops").ok_or("no iops")?,
+        lat_avg_us: pos_opt(f("lat_avg_us")),
+        p99_us: pos_opt(f("p99_us")),
+        p999_us: pos_opt(f("p999_us")),
+        flags,
+        qd_device: pos_opt(f("qd_device")),
+    })
 }
 
 fn run_ref(a: &Args, exe: &Path, extra: &[String], tag: &str) -> Result<Sample, String> {
@@ -169,8 +200,25 @@ fn run_ref(a: &Args, exe: &Path, extra: &[String], tag: &str) -> Result<Sample, 
     let ctx = Ctx { target: target.clone(), size_mb: a.size_mb, secs: a.secs, ramp_s: a.ramp, unbuffered: true, write_through: false, seed: a.seed, affinity_list: a.affinity.clone(), ioengine: if cfg!(windows) { "windowsaio".into() } else { "io_uring".into() }, verify: "off".into(), verify_algo: "crc32c".into() };
     let t = ref_engines::translate(a.tool, &spec, &ctx)?;
     let mut args = t.args.clone();
+    let elb_json = a.out.join(format!("{tag}.elbencho.json"));
     if a.tool == Tool::Fio { args.push("--unlink=1".into()); }
-    args.extend(extra.iter().cloned());
+    if a.tool == Tool::Elbencho {
+        let _ = std::fs::remove_file(&elb_json);
+        if a.read_pct == 100 && !Path::new(&target).exists() {
+            let prep = hide_console(std::process::Command::new(exe).args(["-w", "-b1m", &format!("-s{}M", a.size_mb), "-t1", "--direct", &target])).output().map_err(|e| format!("elbencho prepare: {e}"))?;
+            if !prep.status.success() {
+                return Err(format!("elbencho prepare failed: {}", String::from_utf8_lossy(&prep.stderr)));
+            }
+        }
+        if let Some(pos) = args.pop() {
+            args.push("--jsonfile".into());
+            args.push(elb_json.display().to_string());
+            args.extend(extra.iter().cloned());
+            args.push(pos);
+        }
+    } else {
+        args.extend(extra.iter().cloned());
+    }
     let o = hide_console(std::process::Command::new(exe).args(&args)).output().map_err(|e| format!("{}: {e}", exe.display()))?;
     let _ = std::fs::remove_file(&target);
     let text = String::from_utf8_lossy(&o.stdout).to_string();
@@ -178,7 +226,10 @@ fn run_ref(a: &Args, exe: &Path, extra: &[String], tag: &str) -> Result<Sample, 
     match a.tool {
         Tool::Fio => ref_engines::parse_fio_json(&text).map(Into::into),
         Tool::DiskSpd => ref_engines::parse_diskspd_xml(&text).map(Into::into),
-        Tool::Elbencho => Err("elbencho has no result parser yet (no binary was available to validate one)".into()),
+        Tool::Elbencho => {
+            let jtxt = std::fs::read_to_string(&elb_json).map_err(|e| format!("elbencho jsonfile missing: {e}"))?;
+            ref_engines::parse_elbencho_json(&jtxt, Some(a.read_pct == 100)).map(Into::into)
+        }
     }
 }
 
@@ -235,7 +286,19 @@ fn main() {
     ref_ab.truncate(if a.ref_ab.is_empty() { 0 } else { n });
     a.pairs = n;
     type Metric = (&'static str, Kind, fn(&Sample) -> Option<f64>);
-    let metrics: [Metric; 5] = [("mbps", Kind::Central, |s| Some(s.mbps)), ("iops", Kind::Central, |s| Some(s.iops)), ("lat_avg_us", Kind::Central, |s| Some(s.lat_avg_us)), ("p99_us", Kind::Tail, |s| s.p99_us), ("p999_us", Kind::Tail, |s| s.p999_us)];
+    let metrics: [Metric; 5] = [("mbps", Kind::Central, |s| Some(s.mbps)), ("iops", Kind::Central, |s| Some(s.iops)), ("lat_avg_us", Kind::Central, |s| s.lat_avg_us), ("p99_us", Kind::Tail, |s| s.p99_us), ("p999_us", Kind::Tail, |s| s.p999_us)];
+    let compat_lean = a.compat.as_ref().is_some_and(|t| t["stats"].as_str() == Some("lean"));
+    let host_notes: Vec<String> = {
+        let mut s = std::collections::BTreeSet::new();
+        for p in peak.iter().chain(compat.iter()) {
+            for f in &p.flags {
+                if matches!(f.as_str(), "host_limited" | "quiet_gate_failed" | "worker_host_limited") {
+                    s.insert(f.clone());
+                }
+            }
+        }
+        s.into_iter().collect()
+    };
     let mut all_pass = a.pairs >= 5;
     let mut report = json!({
         "schema": 1,
@@ -248,9 +311,15 @@ fn main() {
         "workload": { "bs": a.bs, "qd": a.qd, "threads": a.threads, "seq": a.seq, "read_pct": a.read_pct, "secs": a.secs, "ramp": a.ramp, "size_mb": a.size_mb, "pairs": a.pairs },
         "mapio_bench": bench.display().to_string(),
         "compat_tuning": a.compat,
+        "mapio_flags": host_notes,
+        "mapio_qd_device_peak": peak.iter().filter_map(|s| s.qd_device).collect::<Vec<_>>(),
         "metrics": {},
     });
-    let mut md = format!("# Parity: MapIO vs {} {}\n\n{} pairs, {} B, QD{} x {} threads, {}, read {}%.\n\n| metric | series | mean vs ref % | 95% CI % | tolerance % | verdict |\n|---|---|---|---|---|---|\n", a.tool.name(), found.version.clone().unwrap_or_default(), a.pairs, a.bs, a.qd, a.threads, if a.seq { "sequential" } else { "random" }, a.read_pct);
+    let mut md = format!("# Parity: MapIO vs {} {}\n\n{} pairs, {} B, QD{} x {} threads, {}, read {}%.\n", a.tool.name(), found.version.clone().unwrap_or_default(), a.pairs, a.bs, a.qd, a.threads, if a.seq { "sequential" } else { "random" }, a.read_pct);
+    if !host_notes.is_empty() {
+        md += &format!("\n> **Host warning:** MapIO flagged `{}` during this run; throughput/latency parity may be host-CPU or background-load limited.\n", host_notes.join(", "));
+    }
+    md += "\n| metric | series | mean vs ref % | 95% CI % | tolerance % | verdict |\n|---|---|---|---|---|---|\n";
     for (name, kind, f) in metrics {
         let r = series(&refs, f);
         let cv_ref = cv_pct(&r);
@@ -259,14 +328,23 @@ fn main() {
         m["peak_vs_ref"] = diff_json(&dp, kind, cv_ref);
         let mut rows = vec![("peak", dp)];
         if !compat.is_empty() {
-            let dc = paired_rel_diff(&series(&compat, f), &r);
-            m["compat"] = json!(series(&compat, f));
-            m["compat_vs_ref"] = diff_json(&dc, kind, cv_ref);
-            let pc = paired_rel_diff(&series(&peak, f), &series(&compat, f));
-            let ok = pc.is_some_and(|d| if name == "lat_avg_us" || name == "p99_us" || name == "p999_us" { d.lo_pct <= cv_ref.max(1.0) } else { peak_not_below(&d, cv_ref) });
-            m["peak_not_below_compat"] = ok.into();
-            if !ok { all_pass = false; }
-            rows.push(("compat", dc));
+            let cs = series(&compat, f);
+            let is_lat = name == "lat_avg_us" || name == "p99_us" || name == "p999_us";
+            let uncollected = is_lat && compat_lean && cs.iter().all(|v| !v.is_finite());
+            m["compat"] = json!(cs);
+            if uncollected {
+                m["compat_vs_ref"] = json!({ "status": "not collected (stats=lean)" });
+                m["peak_not_below_compat"] = json!("not collected");
+                rows.push(("compat", None));
+            } else {
+                let dc = paired_rel_diff(&cs, &r);
+                m["compat_vs_ref"] = diff_json(&dc, kind, cv_ref);
+                let pc = paired_rel_diff(&series(&peak, f), &cs);
+                let ok = pc.is_some_and(|d| if is_lat { d.lo_pct <= cv_ref.max(1.0) } else { peak_not_below(&d, cv_ref) });
+                m["peak_not_below_compat"] = ok.into();
+                if !ok { all_pass = false; }
+                rows.push(("compat", dc));
+            }
         }
         if !ref_ab.is_empty() {
             let ab = series(&ref_ab, f);
@@ -283,7 +361,15 @@ fn main() {
                     if !g.pass { all_pass = false; }
                     md += &format!("| {name} | {label} | {:+.2} | {:+.2} .. {:+.2} | {:.2}{} | {} |\n", d.mean_pct, d.lo_pct, d.hi_pct, g.tolerance_pct, if g.noise_floor_limited { " (NOISE_FLOOR_LIMITED)" } else { "" }, if g.pass { "pass" } else { "FAIL" });
                 }
-                None => { all_pass = false; md += &format!("| {name} | {label} | n/a | n/a | n/a | not enough data |\n"); }
+                None => {
+                    let is_lat = name == "lat_avg_us" || name == "p99_us" || name == "p999_us";
+                    if label == "compat" && is_lat && compat_lean {
+                        md += &format!("| {name} | {label} | n/a | n/a | n/a | not collected (stats=lean) |\n");
+                    } else {
+                        all_pass = false;
+                        md += &format!("| {name} | {label} | n/a | n/a | n/a | not enough data |\n");
+                    }
+                }
             }
         }
         report["metrics"][name] = m;

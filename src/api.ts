@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { DpEvent, DpPlan, DpSettings } from "./driveProfile";
 import type { ProbeSnapshot } from "./probe";
-import type { RawIdentity } from "./types";
+import type { DriveDriver, DriveStack, RawIdentity } from "./types";
 import linuxE18Probe from "../scripts/checks/fixtures/probe/sample-linux-probe.json" with { type: "json" };
 import gProbe from "../scripts/checks/fixtures/probe/sample-win-probe.json" with { type: "json" };
 import previewNative from "../scripts/checks/fixtures/compare/sample-win-native-result.json" with { type: "json" };
@@ -19,6 +19,34 @@ export interface BlockDisk {
   bus?: string;
   link_speed?: string;
   removable?: boolean;
+  driver?: DriveDriver;
+}
+/** A Windows physical disk returned by `physical_disks` (disk::identify_fast). */
+export interface PhysicalDiskInfo {
+  n: number;
+  model: string;
+  serial: string;
+  fw?: string;
+  bus: string;
+  link: string;
+  protocol: string;
+  size: number;
+  letters: string[];
+  driver?: DriveDriver;
+}
+export interface DrivePrepInfo {
+  disk_number: number;
+  model: string;
+  serial: string;
+  size: number;
+  is_boot_system_paging: boolean;
+  has_formatted_volume: boolean;
+}
+export interface DrivePrepResult {
+  disk_number: number;
+  action: string;
+  assigned_letter: string | null;
+  message: string;
 }
 import type { SeriesRequest, SeriesResponse } from "./charts/contracts";
 import type { LinuxDiskCounters, LinuxGpuAdapters, LinuxGpuFrame, LinuxMemoryFrame } from "./types";
@@ -54,6 +82,7 @@ import type {
   BenchRunSummary,
   BenchResult,
   TuningItem,
+  SysAlerts,
   SysFrame,
   SysHistPoint,
   SysProcHistPoint,
@@ -105,7 +134,15 @@ function phisonPreviewReport(disk: number): PhisonInfoReport {
 }
 
 /** Raw whole-disk target of a drive profile (Windows). The disk is found by serial; the ERASE confirmation (exact text) confirms the erase. */
-export interface RawTargetCfg { disk_number: number; serial: string; confirm_token?: string | null; purge_first: boolean }
+/** Rust `purge::EraseChoice`: the NVMe command behind one erase. */
+export type EraseChoice = "format" | "format_crypto" | "sanitize_block" | "sanitize_crypto";
+/** Rust `purge::EraseOption`: one erase the drive offers. `experimental` is set until it is proven on a real drive on this system. */
+export interface EraseOption { id: EraseChoice; label: string; command: string; estimate_s?: number | null; experimental?: string | null }
+/** Rust `purge::EraseOptions`: what the drive offers, and why the rest is not offered. */
+export interface EraseOptions { model: string; serial: string; firmware: string; options: EraseOption[]; not_offered: string[] }
+/** Rust `secure_erase::EraseReport`. */
+export interface EraseReport { label: string; seconds: number; details: string[]; experimental?: string | null }
+export interface RawTargetCfg { disk_number: number; serial: string; confirm_token?: string | null; purge_first: boolean; erase?: EraseChoice }
 
 /** Phison E18 info read (src-tauri probe/phison_info.rs). Read only; fixed bytes only. */
 export interface PhisonInfoReport {
@@ -165,6 +202,10 @@ export interface Api {
   /** Process names the backend refuses to end (lower case, e.g. "svchost.exe"). */
   protectedProcesses(): Promise<string[]>;
   notify(title: string, body: string): Promise<void>;
+  /** What must keep its pace while the window cannot be seen: a workload recording, and the memory and graphics alerts. */
+  setBackgroundNeeds(recording: boolean, alerts: SysAlerts): Promise<void>;
+  /** Memory and graphics alerts judged by the backend while the window cannot be seen. */
+  onSysAlerts(cb: (active: { id: string; text: string }[]) => void): Promise<Unlisten>;
   sysHistory(fromSec: number, toSec: number): Promise<SysHistPoint[]>;
   sysProcHistory(name: string, fromSec: number, toSec: number): Promise<SysProcHistPoint[]>;
   fsList(path: string): Promise<FsEntry[]>;
@@ -179,8 +220,14 @@ export interface Api {
   onSys(cb: (f: SysFrame) => void): Promise<Unlisten>;
   benchEngineStatus(toolPaths?: Record<string, string>): Promise<EngineStatus[]>;
   benchPhysicalCores(): Promise<number>;
+  benchIsWin11Plus(): Promise<boolean>;
   /** Read-only identity (model, serial, size) of a physical drive number, for the raw-target lock. Opens nothing for writing. */
   benchRawIdentity(diskNumber: number): Promise<RawIdentity>;
+  /** Read-only list of all physical disks independent of live ETW capture. */
+  physicalDisks(): Promise<PhysicalDiskInfo[]>;
+  drivePrepInfo(diskNumber: number, serial: string): Promise<DrivePrepInfo>;
+  drivePrepClean(diskNumber: number, serial: string, confirmToken: string): Promise<DrivePrepResult>;
+  drivePrepFormat(diskNumber: number, serial: string, fs: string, label: string, letter: string | null, confirmToken: string): Promise<DrivePrepResult>;
   benchInstallTool(tool: string, acceptLicense: boolean): Promise<{ tool: string; executable_path: string; license: string; notice_path: string }>;
   benchStart(config: BenchConfig, reviewedProfile?: unknown): Promise<void>;
   /** The reviewer methods MapIO can copy (CrystalDiskMark, ATTO, AS SSD, Anvil ...). */
@@ -221,6 +268,11 @@ export interface Api {
   offlineNotices(): Promise<OfflineNotice[]>;
   formatMarkers(): Promise<FormatMarker[]>;
   verifyAndBringOnline(serial: string): Promise<string>;
+  /** The secure erases the drive offers. Read only. */
+  eraseOptions(diskNumber: number, serial: string): Promise<EraseOptions>;
+  /** Erases the whole drive; returns when the drive's own log says it is done. */
+  secureErase(diskNumber: number, serial: string, erase: EraseChoice, confirmToken: string): Promise<EraseReport>;
+  onSecureErase(cb: (text: string) => void): Promise<Unlisten>;
   sectorChangeState(diskNumber: number, serial: string): Promise<SectorState | null>;
   changeSectorSize(diskNumber: number, serial: string, confirmToken: string, targetLbaf: number): Promise<SectorChangeReport>;
   /** Manual history compaction; resolves with a summary, rejects with the reason. */
@@ -242,6 +294,8 @@ export interface Api {
   phisonInfoRead(disk: number, optIn: boolean): Promise<PhisonInfoReport>;
   /** Linux: the whole disks in /sys/block (no volume needed). Empty or an error on Windows. */
   blockDisks(): Promise<BlockDisk[]>;
+  /** Filters, host memory and links of one drive: its disk number on Windows, its /dev name on Linux. */
+  driveStack(target: string, model: string, serial: string): Promise<DriveStack>;
 }
 
 export type PurgePreflightInput = {
@@ -308,6 +362,8 @@ const tauriApi: Api = {
   endProcess: (pid, name) => invoke("end_process", { pid, name }),
   protectedProcesses: () => invoke("protected_processes"),
   notify: (title, body) => invoke("notify", { title, body }),
+  setBackgroundNeeds: (recording, alerts) => invoke("set_background_needs", { recording, alerts }),
+  onSysAlerts: (cb) => listen<{ id: string; text: string }[]>("sys-alerts", (e) => cb(e.payload)),
   sysHistory: (from, to) => invoke("sys_history", { from, to }),
   sysProcHistory: (name, from, to) => invoke("sys_proc_history", { name, from, to }),
   fsList: (path) => invoke("fs_list", { path }),
@@ -321,6 +377,7 @@ const tauriApi: Api = {
   onSys: (cb) => listen<SysFrame>("sys", (e) => cb(e.payload)),
   benchEngineStatus: (toolPaths = {}) => invoke("bench_engine_status", { toolPaths }),
   benchPhysicalCores: () => invoke("bench_physical_cores"),
+  benchIsWin11Plus: () => invoke<boolean>("bench_is_win11_plus"),
   benchRawIdentity: (diskNumber: number) => invoke("bench_raw_identity", { diskNumber }),
   benchInstallTool: (tool, acceptLicense) => invoke("bench_install_tool", { tool, acceptLicense }),
   // reviewedProfile: the profile an assistant-reviewed start was reviewed with; the backend checks it again before it starts.
@@ -358,6 +415,9 @@ const tauriApi: Api = {
   offlineNotices: () => invoke("offline_notices"),
   formatMarkers: () => invoke("format_markers"),
   verifyAndBringOnline: (serial) => invoke("verify_and_bring_online", { serial }),
+  eraseOptions: (diskNumber, serial) => invoke("erase_options", { diskNumber, serial }),
+  secureErase: (diskNumber, serial, erase, confirmToken) => invoke("secure_erase", { diskNumber, serial, erase, confirmToken }),
+  onSecureErase: (cb) => listen<string>("secure_erase_progress", (e) => cb(e.payload)),
   sectorChangeState: (diskNumber, serial) => invoke("sector_change_state", { diskNumber, serial }),
   changeSectorSize: (diskNumber, serial, confirmToken, targetLbaf) => invoke("change_sector_size", { diskNumber, serial, confirmToken, targetLbaf }),
   historyCompact: () => invoke("history_compact"),
@@ -368,6 +428,11 @@ const tauriApi: Api = {
   probePurgePreflight: (req) => invoke("probe_purge_preflight", { req }),
   phisonInfoRead: (disk, optIn) => invoke<PhisonInfoReport>("phison_info_read", { disk, optIn }),
   blockDisks: () => invoke<BlockDisk[]>("block_disks"),
+  driveStack: (target, model, serial) => invoke<DriveStack>("drive_stack", { target, model, serial }),
+  physicalDisks: () => invoke<PhysicalDiskInfo[]>("physical_disks"),
+  drivePrepInfo: (diskNumber: number, serial: string) => invoke<DrivePrepInfo>("drive_prep_info", { diskNumber, serial }),
+  drivePrepClean: (diskNumber: number, serial: string, confirmToken: string) => invoke<DrivePrepResult>("drive_prep_clean", { diskNumber, serial, confirmToken }),
+  drivePrepFormat: (diskNumber: number, serial: string, fs: string, label: string, letter: string | null, confirmToken: string) => invoke<DrivePrepResult>("drive_prep_format", { diskNumber, serial, fs, label, letter, confirmToken }),
 };
 
 // ---------------------------------------------------------------------------
@@ -424,6 +489,9 @@ function previewDpPlan(fills: number, raw: RawTargetCfg | null | undefined, sett
 
 /** Browser preview: `?mock=errors` shows the error paths (not admin, unreadable settings, history off, failed bench). */
 const mockErrors = typeof location !== "undefined" && new URLSearchParams(location.search).get("mock") === "errors";
+/** The mount points that stand for the preview's drive letters on Linux. */
+const LINUX_MOUNTS: Record<string, string> = { "C:": "/", "D:": "/home", "E:": "/mnt/data" };
+
 /** Browser preview only: `?mock=linux` reports a Linux platform so the Linux memory, GPU and settings views render. */
 const mockLinux = typeof location !== "undefined" && new URLSearchParams(location.search).get("mock") === "linux";
 /** Browser preview: `?mock=unresolved` adds I/O the capture could not resolve to a path ("Unresolved\\<program>"), so the unresolved group renders. */
@@ -485,7 +553,7 @@ function mockApi(): Api {
     // Preview: historical measurements with identifying details replaced, so the Results views have per-second rows, histograms, per-worker
     // and per-pass records, a QD sweep, and an A/B pair. The drive-map entry reuses a run under the drive-map
     // method, so its volume shows only the cells the fixture ran.
-    const asRun = (f: unknown, id: number, label: string): BenchRun => ({ ...(f as BenchRun), id, label });
+    const asRun = (f: unknown, id: number, label: string): BenchRun => ({ ...(f as BenchRun), id, label, app_version: "preview" });
     benchRuns = [
       asRun(previewNative, 101, "Native 4K sweep (preview)"),
       asRun(previewMapA, 102, "MapIO random mix A (preview)"),
@@ -791,8 +859,16 @@ function mockApi(): Api {
     },
     historyState: async () => mockHist,
     offlineNotices: async () => [],
+    physicalDisks: async () => [],
+    benchIsWin11Plus: async () => false,
+    drivePrepInfo: async () => { throw new Error("Drive prep is available in the desktop app."); },
+    drivePrepClean: async () => { throw new Error("Drive prep is available in the desktop app."); },
+    drivePrepFormat: async () => { throw new Error("Drive prep is available in the desktop app."); },
     formatMarkers: async () => [],
     verifyAndBringOnline: async () => "",
+    eraseOptions: async () => { throw new Error("The erase is available in the desktop app."); },
+    secureErase: async () => { throw new Error("The erase is available in the desktop app."); },
+    onSecureErase: async () => () => {},
     sectorChangeState: async () => null,
     changeSectorSize: async () => { throw new Error("not available"); },
     historyCompact: async () => {
@@ -831,6 +907,16 @@ function mockApi(): Api {
       note: "Purge is a device erase: requires MAPIO_PURGE_ENABLE=1, allowlist match, the ERASE confirmation, non-system disk, and no mounted volumes.",
     }),
     // Preview: one bare Linux block device without partitions.
+    driveStack: async () => ({
+      driver: { name: "Linux's NVMe driver", short: "nvme", path: "NVMe: the kernel sends NVMe commands, with no SCSI in between.", service: "nvme", version: "kernel 6.8.0", disk_service: "nvme", disk_version: "kernel 6.8.0", route: null, experimental: false, note: null, hides_drive: false },
+      system: "Linux",
+      filters: { disk: [], volumes: [] },
+      host_memory: { wanted_kib: 65536, least_kib: 2048, on: true, got_kib: 65536, pieces: 1, source: "drive", reason: null },
+      usb: false,
+      cable: null,
+      pcie: { speed: 4, width: 4, max_speed: 4, max_width: 4 },
+      pcie_reason: null,
+    }),
     blockDisks: async () => [{ name: "nvme0n1", dev: "/dev/nvme0n1", model: linuxE18Probe.identify?.model ?? "", size: 2000398934016 }],
     benchCompare: async (a, b) => {
       const ra = benchRuns.find((r) => r.id === a), rb = benchRuns.find((r) => r.id === b);
@@ -1023,10 +1109,10 @@ function mockApi(): Api {
         .sort((a, b) => b.total - a.total);
     },
     drives: async () => [
-      { d: "C:", label: "Windows", total: 2e12, free: 6.1e11, removable: false, fs: "NTFS" },
-      { d: "D:", label: "Games", total: 4e12, free: 1.2e12, removable: false, fs: "NTFS" },
-      { d: "E:", label: "Data", total: 8e12, free: 5.5e12, removable: false, fs: "exFAT" },
-      { d: "M:", label: "RAMDISK", total: 1.6e10, free: 1.5e10, removable: false, fs: "NTFS", virtual_mount: false, iface: "RAM Disk (ImDisk)" },
+      { d: "C:", label: "Example system", total: 2e12, free: 6.1e11, removable: false, fs: "NTFS" },
+      { d: "D:", label: "Example games", total: 4e12, free: 1.2e12, removable: false, fs: "NTFS" },
+      { d: "E:", label: "Example data", total: 8e12, free: 5.5e12, removable: false, fs: "exFAT" },
+      { d: "M:", label: "Example RAM", total: 1.6e10, free: 1.5e10, removable: false, fs: "NTFS", virtual_mount: false, iface: "RAM Disk" },
     ],
     resetSession: async () => {
       sess = { since: Date.now(), rb: 0, wb: 0, ro: 0, wo: 0, dl: 0, rn: 0, drives: [] };
@@ -1050,7 +1136,7 @@ function mockApi(): Api {
           root: n ? toF(n, focus, depth, depth >= 3 ? [28, 10, 6] : [48, 14]) : null,
           feed: newFeed,
           totals: {
-            session: { ...sess, drives: [...sessDrives.entries()].map(([d, v]) => ({ d, ...v })).sort((a, b) => b.rb + b.wb - (a.rb + a.wb)) },
+            session: { ...sess, drives: [...sessDrives.entries()].map(([d, v]) => ({ d: mockLinux ? LINUX_MOUNTS[d] ?? d : d, ...v })).sort((a, b) => b.rb + b.wb - (a.rb + a.wb)) },
             r_bps: last.reduce((s, x) => s + x.r, 0),
             w_bps: last.reduce((s, x) => s + x.w, 0),
             eps: 1500 + Math.random() * 400,
@@ -1207,6 +1293,8 @@ function mockApi(): Api {
     },
     protectedProcesses: async () => MOCK_PROTECTED,
     notify: async () => {},
+    setBackgroundNeeds: async () => {},
+    onSysAlerts: async () => () => {},
     sysHistory: async (fromSec, toSec) => {
       const G = 1e9;
       const n = 180;
@@ -1371,8 +1459,8 @@ function mockApi(): Api {
       // Preview: three disks with believable queue depth, latency and size mixes.
       const specs = [
         { n: 0, model: "Example NVMe SSD A", bus: "NVMe", link: "PCIe 4.0 ×4", protocol: "NVMe (stornvme)", size: 2e12, letters: ["C:"], base: 900, lat: 70, qd: 2.2 },
-        { n: 1, model: "WD_BLACK SN850X 4000GB", bus: "NVMe", link: "PCIe 4.0 ×4", protocol: "NVMe (stornvme)", size: 4e12, letters: ["D:"], base: 300, lat: 90, qd: 1.1 },
-        { n: 2, model: "ST8000DM004-2U9188", bus: "SATA", link: "SATA", protocol: "AHCI (storahci)", size: 8e12, letters: ["E:"], base: 60, lat: 6500, qd: 3.5 },
+        { n: 1, model: "Example NVMe SSD B", bus: "NVMe", link: "PCIe 4.0 ×4", protocol: "NVMe (stornvme)", size: 4e12, letters: ["D:"], base: 300, lat: 90, qd: 1.1 },
+        { n: 2, model: "Example hard drive C", bus: "SATA", link: "SATA", protocol: "AHCI (storahci)", size: 8e12, letters: ["E:"], base: 60, lat: 6500, qd: 3.5 },
       ];
       const hist = new Map<number, DiskSec[]>();
       const lb = (us: number) => Math.max(0, Math.min(24, Math.floor(Math.log2(Math.max(1, us)))));
@@ -1426,6 +1514,9 @@ function mockApi(): Api {
             bus: d.bus,
             link: d.link,
             protocol: d.protocol,
+            driver: d.bus === "SATA"
+              ? { name: "Microsoft's SATA driver", short: "StorAHCI, SATA", service: "storahci", version: "", route: null, experimental: false, note: null, hides_drive: false }
+              : { name: "Microsoft's StorNVMe driver", short: "StorNVMe, classic", service: "stornvme", version: "", route: null, experimental: false, note: null, hides_drive: false },
             size: d.size,
             letters: d.letters,
             now: sec,

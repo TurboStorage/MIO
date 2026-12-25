@@ -29,7 +29,6 @@ pub struct CopyConfig {
     pub cache_state: CopyCacheState,
     pub confirm_heavy_write: bool,
     pub plan_token: Option<String>,
-    pub allow_system_drive: bool,
     pub wear_ledger: Option<String>,
     pub data_dir: Option<String>,
 }
@@ -43,7 +42,6 @@ impl Default for CopyConfig {
             cache_state: CopyCacheState::EmptyTrimmed,
             confirm_heavy_write: false,
             plan_token: None,
-            allow_system_drive: false,
             wear_ledger: None,
             data_dir: None,
         }
@@ -134,7 +132,6 @@ pub fn plan_copy_with(drive: &dyn DriveAccess, cfg: &CopyConfig) -> Result<Plan,
         size_limit_bytes: (!full).then_some(cfg.total_bytes),
         reserve_bytes: if full { 64 << 20 } else { 0 },
         confirm_heavy_write: cfg.confirm_heavy_write,
-        allow_system_drive: cfg.allow_system_drive,
         wear_ledger: cfg.wear_ledger.clone(),
         data_dir: cfg.data_dir.clone(),
         ..ProfileConfig::default()
@@ -373,7 +370,6 @@ mod tests {
             cache_state: CopyCacheState::EmptyTrimmed,
             confirm_heavy_write: true,
             plan_token: None,
-            allow_system_drive: false,
             wear_ledger: Some(dir.join("ledger.json").to_string_lossy().into()),
             data_dir: Some(dir.to_string_lossy().into()),
         };

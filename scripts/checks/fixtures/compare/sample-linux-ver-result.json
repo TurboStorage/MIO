@@ -711,15 +711,15 @@
         "unstable_pct": -0.0,
         "notes": []
       },
-      "temp_c_start": 23.85,
-      "temp_c_end": 31.85,
+      "temp_c_start": 26.85,
+      "temp_c_end": 34.85,
       "thermal_start": {
-        "temp_k": 297,
+        "temp_k": 300,
         "link": "16.0 GT/s PCIe x4",
         "link_below_capable": false
       },
       "thermal_end": {
-        "temp_k": 305,
+        "temp_k": 308,
         "link": "16.0 GT/s PCIe x4",
         "link_below_capable": false
       },
@@ -2661,15 +2661,15 @@
         "unstable_pct": -0.0,
         "notes": []
       },
-      "temp_c_start": 31.85,
-      "temp_c_end": 38.85,
+      "temp_c_start": 34.85,
+      "temp_c_end": 41.85,
       "thermal_start": {
-        "temp_k": 305,
+        "temp_k": 308,
         "link": "16.0 GT/s PCIe x4",
         "link_below_capable": false
       },
       "thermal_end": {
-        "temp_k": 312,
+        "temp_k": 315,
         "link": "16.0 GT/s PCIe x4",
         "link_below_capable": false
       },

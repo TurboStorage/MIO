@@ -1458,6 +1458,62 @@ fn volume_disk_extents(vol_guid: &str) -> Result<Option<Vec<u32>>, String> {
     res
 }
 
+/// (filesystem name, mount paths, volume GUID path) of every volume with an extent on this disk.
+#[cfg(feature = "gui")]
+pub(crate) fn disk_volumes(disk_number: u32) -> Result<Vec<(String, Vec<String>, String)>, String> {
+    Ok(enumerate_all_volumes()?
+        .into_iter()
+        .filter(|v| v.disk_numbers.contains(&disk_number))
+        .map(|v| (v.fs_name, v.mount_paths, v.volume_guid))
+        .collect())
+}
+
+/// Whether the disk's own partition table lists any partition. Unlike the volume list this cannot be confused by
+/// another drive whose extents Windows cannot report.
+#[cfg(feature = "gui")]
+pub(crate) fn disk_partitioned(disk_number: u32) -> Result<bool, String> {
+    use windows::Win32::System::IO::DeviceIoControl;
+    let device = HSTRING::from(format!("\\\\.\\PhysicalDrive{disk_number}"));
+    let handle = unsafe { CreateFileW(&device, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }
+        .map_err(|e| format!("Could not inspect PhysicalDrive{disk_number}: {e}"))?;
+    let mut layout = vec![0u8; 64 * 1024];
+    let mut returned = 0u32;
+    let result = unsafe { DeviceIoControl(handle, 458832, None, 0, Some(layout.as_mut_ptr().cast()), layout.len() as u32, Some(&mut returned), None) };
+    unsafe { let _ = CloseHandle(handle); }
+    if result.is_err() || returned < 8 {
+        return Err(format!("Could not read the partition layout of PhysicalDrive{disk_number}."));
+    }
+    Ok(parse_drive_layout(&layout[..returned as usize])?.has_partitions)
+}
+
+/// Locks every volume of the disk once and releases it again. A volume that will not lock has open files on it
+/// (a running program, VM image or database), and erasing under it would destroy them.
+#[cfg(feature = "gui")]
+pub(crate) fn require_volumes_idle(disk_number: u32) -> Result<(), String> {
+    use windows::Win32::System::IO::DeviceIoControl;
+    const FSCTL_LOCK_VOLUME: u32 = 0x0009_0018;
+    let mut held = Vec::new();
+    let mut result = Ok(());
+    for (_, mounts, guid) in disk_volumes(disk_number)? {
+        let name = mounts.first().unwrap_or(&guid).clone();
+        let path = HSTRING::from(guid.trim_end_matches('\\'));
+        let locked = unsafe { CreateFileW(&path, 0x8000_0000 | 0x4000_0000, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) }
+            .and_then(|handle| {
+                held.push(handle);
+                unsafe { DeviceIoControl(handle, FSCTL_LOCK_VOLUME, None, 0, None, 0, None, None) }
+            });
+        if let Err(e) = locked {
+            result = Err(format!("Refused: {name} is in use ({e}). Close every program using this drive and try again."));
+            break;
+        }
+    }
+    // Closing the handle releases the lock; diskpart needs the volumes free.
+    for handle in held {
+        unsafe { let _ = CloseHandle(handle); }
+    }
+    result
+}
+
 fn enumerate_all_volumes() -> Result<Vec<VolumeRecord>, String> {
     use windows::Win32::Storage::FileSystem::{FindFirstVolumeW, FindNextVolumeW, FindVolumeClose, GetVolumeInformationW};
     struct VolFindGuard(HANDLE);
@@ -1810,6 +1866,12 @@ impl VolumeLocks {
         match &self._offline {
             Some(g) => g.with_format_hold(initial, want, checked, sent, size_changed, fail),
             None => Err(fail(crate::purge::NO_HOLD_REFUSAL.into())),
+        }
+    }
+    /// What tells the planned Sanitize from an older one, recorded with the hold (`OfflineGuard::plan_sanitize`).
+    pub fn plan_sanitize(&self, armed: Option<crate::purge::sanitize::Armed>) {
+        if let Some(g) = &self._offline {
+            g.plan_sanitize(armed);
         }
     }
     /// Linux only: the namespace a hold is on. A Windows hold is a disk offline, so there is no name to bind.

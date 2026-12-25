@@ -1,6 +1,6 @@
 import { memo, useEffect, useId, useRef, useState } from "react";
 import { useTabList } from "../../useTabList";
-import { api } from "../../api";
+import { api, type PhysicalDiskInfo } from "../../api";
 import { fmtUs } from "../disks/units";
 import { diskKey } from "../../diskTarget";
 import type { DriveInfo, DriveTick, RankKind, RankRow, Rankings, Scope, DiskFrame } from "../../types";
@@ -9,6 +9,7 @@ import { rankBytesText } from "../../unknownBytes";
 import { ProcIcon } from "../Panels";
 import { normDrive } from "../../drivePick";
 import { fmtCapacity } from "../../driveCapacity";
+import { driverShort } from "../../driveWays";
 import { isUnresolvedPath, unresolvedGroupLabel, unresolvedProgramOf, VOLUME_NOT_READ } from "../charts/viz/flow/shared";
 
 /** The name a ranking row shows: an unresolved key reads as its process → volume, the bare root as volume not read. */
@@ -300,10 +301,27 @@ export function wheelSideways(el: HTMLDivElement | null) {
 }
 
 /** One chip per drive: used/free, speed now, glow graded by activity. */
-export const DriveStrip = memo(function DriveStrip({ theme, disks, subscribeTicks, onDrive, onContext, selected, showAll, allLabel }: DriveProps) {
+export const DriveStrip = memo(function DriveStrip({ theme, disks, subscribeTicks, onDrive, onContext, selected, showAll, allLabel, benchRunning }: DriveProps & { benchRunning?: boolean }) {
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [rates, setRates] = useState<Record<string, { r: number; w: number }>>({});
   const smooth = useRef<Record<string, { r: number; w: number }>>({});
+  // Without live drive data the drivers come from the list of physical disks, read once.
+  const [physical, setPhysical] = useState<PhysicalDiskInfo[]>([]);
+  const live = disks.length > 0;
+  // The list starts a helper process, so it is not read while a benchmark runs.
+  useEffect(() => {
+    if (live || benchRunning) return;
+    let wanted = true;
+    api.physicalDisks().then((list) => wanted && setPhysical(list)).catch(() => {});
+    return () => {
+      wanted = false;
+    };
+  }, [live, benchRunning]);
+  const driverTip = (letter: string) => {
+    const has = (disk: { letters: string[] }) => disk.letters.some((l) => normDrive(l) === normDrive(letter));
+    const driver = (disks.find(has) ?? physical.find(has))?.driver;
+    return driver ? `\nDriver: ${driverShort(driver)}` : "";
+  };
   const drivesRef = useRef<DriveInfo[]>(drives);
   drivesRef.current = drives;
   useEffect(() => {
@@ -371,7 +389,7 @@ export const DriveStrip = memo(function DriveStrip({ theme, disks, subscribeTick
         >
           <span className="dv-head">
             <b>{allLabel ?? "All Drives"}</b>
-            <span className="dv-label">{backingUnknown && disks.length === 0 ? "drive count unknown" : `${disks.length} drives`}</span>
+            <span className="dv-label">{backingUnknown && disks.length === 0 ? "drive count unknown" : disks.length ? `${disks.length} drives` : "no live data"}</span>
             <span className="dv-rate mono">
               {allActive ? fmtRate(allTot) : "idle"}
             </span>
@@ -384,7 +402,7 @@ export const DriveStrip = memo(function DriveStrip({ theme, disks, subscribeTick
             <span>{backingUnknown ? "mount backing unknown" : `${fmtCapacity(allUsed)} / ${fmtCapacity(allRaw)} raw`}</span>
             <span className="dv-link">Combined</span>
           </span>
-          {!(backingUnknown && disks.length === 0) && <span className="dv-perf mono">
+          {disks.length > 0 && <span className="dv-perf mono">
             <span>QD {allQd.toFixed(allQd < 10 ? 1 : 0)}</span>
             <span>· {fmtUs(allLat)}</span>
             {allOps > 0 && <span>· {fmtCount(allOps)} IOPS</span>}
@@ -414,7 +432,7 @@ export const DriveStrip = memo(function DriveStrip({ theme, disks, subscribeTick
                 ? `${d.d}\nMount capacity: ${fmtBytes(d.total)} · Free: ${fmtBytes(d.free)}\nPhysical backing unknown`
                 : d.virtual_mount
                 ? `${d.d} ${d.label}\n${d.iface || "Virtual/cloud mount"} (backed by host drive — not additional storage)\nRead ${fmtRate(r.r)} · write ${fmtRate(r.w)}`
-                : `${d.d} ${d.label}${k ? `\n${k.model} · ${k.protocol || k.bus}${k.link ? ` · ${k.link}` : ""}` : d.iface ? `\n${d.iface}${d.link ? ` · ${d.link}` : ""}` : ""}\nUsed: ${fmtBytes(used)} (${fmtBinBytes(used)}) · Free: ${fmtBytes(d.free)}\nVolume: ${fmtBytes(d.total)} (${fmtBinBytes(d.total)}) · Raw drive: ${fmtBytes(raw)} (${fmtBinBytes(raw)})\nRead ${fmtRate(r.r)} · write ${fmtRate(r.w)}`
+                : `${d.d} ${d.label}${driverTip(d.d)}${k ? `\n${k.model} · ${k.protocol || k.bus}${k.link ? ` · ${k.link}` : ""}` : d.iface ? `\n${d.iface}${d.link ? ` · ${d.link}` : ""}` : ""}\nUsed: ${fmtBytes(used)} (${fmtBinBytes(used)}) · Free: ${fmtBytes(d.free)}\nVolume: ${fmtBytes(d.total)} (${fmtBinBytes(d.total)}) · Raw drive: ${fmtBytes(raw)} (${fmtBinBytes(raw)})\nRead ${fmtRate(r.r)} · write ${fmtRate(r.w)}`
             }
             onClick={() => onDrive(d.d)}
             onContextMenu={(e) => {
@@ -474,7 +492,7 @@ export const DriveStrip = memo(function DriveStrip({ theme, disks, subscribeTick
               borderColor: active ? rgbCss(color, 0.55 + level * 0.4) : undefined,
               boxShadow: active ? `0 0 ${6 + level * 16}px ${rgbCss(color, 0.25 + level * 0.45)}` : undefined,
             }}
-            title={`Disk ${disk.n} · ${disk.model}\nNo volume · ${fmtBytes(disk.size)} raw\n${disk.protocol || disk.bus}${disk.link ? ` · ${disk.link}` : ""}`}
+            title={`Disk ${disk.n} · ${disk.model}\nNo volume · ${fmtBytes(disk.size)} raw\n${disk.protocol || disk.bus}${disk.link ? ` · ${disk.link}` : ""}${disk.driver ? `\nDriver: ${driverShort(disk.driver)}` : ""}`}
             onClick={() => onDrive(key)}
           >
             <span className="dv-head">

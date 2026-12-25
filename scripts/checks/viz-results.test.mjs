@@ -134,6 +134,7 @@ test("A/B ridge: a run against itself has no shift; unmatched rows are listed", 
   const same = A.abRidge(rowsN, rowsN);
   assert.equal(same.rows.length, 3);
   assert.equal(same.maxAbsLog2, 0);
+  assert.match(same.takeaway, /^No difference/, "equal values are not called slower");
   const renamed = rowsN.map((r, i) => (i === 0 ? { ...r, name: "renamed" } : r));
   const x = A.abRidge(rowsN, renamed);
   assert.deepEqual(x.unmatchedA, [rowsN[0].name]);
@@ -245,4 +246,10 @@ test("fingerprint: faster latency sits further out (outward = better)", () => {
   const f = P.fingerprint(fast).spokes[2].r;
   const s = P.fingerprint(slow).spokes[2].r;
   assert.ok(f > s, `fast ${f} should exceed slow ${s}`);
+});
+
+test("a row without a result is no point of the QD sweep", () => {
+  const r = { name: "x", bs: 4096, threads: 1, seq: false, read_pct: 100 };
+  const rows = [{ ...r, qd: 1, iops: 0, flags: ["no_io_completed"] }, { ...r, qd: 8, iops: 100000, flags: [] }];
+  assert.deepEqual(Q.qdPoints(rows).map((p) => p.qd), [8]);
 });

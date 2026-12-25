@@ -1,3 +1,4 @@
+import { GroupPairs } from "../GroupPairs";
 // Compare view (PLAN-result-charts.md, "Compare view (several results)"): pick saved results by drive, test shape and
 // date; overlay tail curves and percentile ladders; a latency landscape across sessions (3D ridges); a per-tool normal
 // zone (median +- 3 x MAD) with outliers; results from before a known fix drawn hollow and labelled void. The data
@@ -41,6 +42,7 @@ import {
 import { autoRange, formatNumber, makeScale, ticks } from "../../plot3dMath";
 import { fmtUsAxis } from "../../resultCharts";
 import { ChartExport } from "../ChartExport";
+import { csvCell } from "../../export/chartRows";
 import type { Plot3DAxis, Plot3DMark } from "../Plot3D";
 import "./compare.css";
 
@@ -116,8 +118,70 @@ export default function CompareView({ runs, imported, importSlot, onOpenBenchmar
   const voidCount = rows.filter((r) => r.void).length;
   return (
     <div className="cmp">
-      <div className="cb-head"><div className="dk-sub">Compare results</div><ChartExport scope=".cmp" formats={["png"]} /></div>
+      <div className="cb-head">
+        <div className="dk-sub">Compare results</div>
+        <ChartExport
+          title="Compare results"
+          scope=".cmp"
+          formats={["png"]}
+          rows={() => ({
+            headers: [
+              "Tool",
+              "Version",
+              "Run label",
+              "Drive",
+              "Timestamp (UTC ISO)",
+              "Test",
+              "Block size (B)",
+              "QD",
+              "Threads",
+              "Read (%)",
+              "Access",
+              "Metric",
+              "Throughput (MB/s)",
+              "Throughput (B/s)",
+              "IOPS",
+              "p50 (µs)",
+              "p99 (µs)",
+              "p99.9 (µs)",
+              "I/Os",
+              "Void",
+              "Filter (drive)",
+              "Filter (shape)",
+              "Filter (name)",
+              "Filter (direction)",
+            ],
+            rows: rows.map((r) => [
+              r.tool,
+              r.version,
+              r.runLabel,
+              r.drive ?? "",
+              r.when != null && Number.isFinite(r.when) ? new Date(r.when).toISOString() : "",
+              r.name,
+              csvCell(r.shape.bs),
+              csvCell(r.shape.qd),
+              csvCell(r.shape.threads),
+              csvCell(r.shape.read_pct),
+              r.shape.seq ? "sequential" : "random",
+              metric,
+              csvCell(throughputMBps(r)),
+              csvCell(r.mbps),
+              csvCell(r.iops),
+              csvCell(r.p50_us),
+              csvCell(r.p99_us),
+              csvCell(r.p999_us),
+              csvCell(r.ios),
+              r.void ? "yes" : "no",
+              driveSel || "All drives",
+              shapeSel ?? "",
+              nameSel || "All names",
+              dir,
+            ]),
+          })}
+        />
+      </div>
       {importSlot}
+      {includeImported && <GroupPairs runs={runs} imported={imported} />}
       <div className="cmp-pickers">
         <label>
           Drive

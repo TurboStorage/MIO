@@ -1,3 +1,4 @@
+import { diskName } from "../hostOs";
 import type { ProbeSnapshot } from "../probe";
 import type { ReviewerWorkflowAttempt } from "./reviewer-attempt-store";
 
@@ -38,10 +39,10 @@ export function reviewerVolumeIdentity(target: string, snapshot: ProbeSnapshot |
   };
 }
 
-/** Raw-device identity remains tied to the explicit PhysicalDrive serial confirmation. */
+/** Raw-device identity remains tied to the explicit raw-disk serial confirmation. */
 export function reviewerRawTargetIdentity(diskNumber: number, model: string, serialValue: string): ReviewerTargetIdentityResult {
   const serial = serialValue.trim();
-  if (!serial || ["unknown", "not reported", "not recorded", "none"].includes(canonical(serial))) return { identity: null, reason: `PhysicalDrive${diskNumber} did not report a serial. Reviewer starts and resume are blocked until the raw target has a stable serial.` };
+  if (!serial || ["unknown", "not reported", "not recorded", "none"].includes(canonical(serial))) return { identity: null, reason: `${diskName(diskNumber)} did not report a serial. Reviewer starts and resume are blocked until the raw target has a stable serial.` };
   const normalizedModel = model.trim() || null;
   return {
     identity: {
@@ -50,7 +51,7 @@ export function reviewerRawTargetIdentity(diskNumber: number, model: string, ser
       model: normalizedModel,
       namespace: null,
       source: "raw.serial",
-      locator: `PhysicalDrive${diskNumber}`,
+      locator: diskName(diskNumber),
     },
     reason: null,
   };

@@ -3,12 +3,16 @@
 //! MAPIO_TEST_DIR (for example /dev/shm/<folder> or G:\mapio-tests). The test fails when MAPIO_TEST_DIR is not set: a test
 //! that cannot run must not report ok. Run it with `cargo test --test cli_manifest`.
 
+mod common;
+
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 fn scratch_folder() -> PathBuf {
     let base = std::env::var_os("MAPIO_TEST_DIR")
         .expect("MAPIO_TEST_DIR is not set: set it to a scratch folder (for example /dev/shm/<folder> or G:\\mapio-tests)");
+    if cfg!(windows) {
+        common::require_test_drive(Path::new(&base));
+    }
     let dir = PathBuf::from(base).join(format!("cli-manifest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create the scratch folder");
@@ -52,7 +56,7 @@ fn run_once(dir: &Path, attempt: u32) -> serde_json::Value {
         }]
     });
     std::fs::write(&cfg_path, cfg.to_string()).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_mapio-bench"))
+    let out = common::bench()
         .args(["--config", cfg_path.to_str().unwrap(), "--out", out_path.to_str().unwrap()])
         .output()
         .expect("spawn mapio-bench");

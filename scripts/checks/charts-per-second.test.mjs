@@ -71,7 +71,7 @@ test("view 1 on Windows fixture persec.csv: MB/s, GB written and peak temperatur
   assert.deepEqual(s.mbps.mean, [330.768, 375.787, 384.332]);
   close(s.gb[2], 1073741824 / 1e9);
   assert.equal(s.gbLabel, "written");
-  assert.deepEqual(s.peakTemp, { t_s: 1.014, c: 28 });
+  assert.deepEqual(s.peakTemp, { t_s: 1.014, c: 31 });
 });
 
 test("view 1 on E18 bins: 100 ms bytes become MB/s; bucket mean x count keeps the total bytes", () => {
@@ -84,13 +84,13 @@ test("view 1 on E18 bins: 100 ms bytes become MB/s; bucket mean x count keeps th
   close(full.gb.at(-1), total / 1e9, 1e-6);
 });
 
-test("view 1 on E18 telemetry: read row -> MB/s from data_units_read deltas, temperature 25.85 -> 36.85 °C", () => {
+test("view 1 on E18 telemetry: read row -> MB/s from data_units_read deltas, temperature 28.85 -> 39.85 °C", () => {
   const s = P.throughputSeries(series(TEL));
   assert.equal(s.gbLabel, "read");
   assert.equal(s.mbps.mean[0], null, "first bucket has no delta: a gap");
-  // second 1: (1668542876 - 1668538871) data units over ~0.997 s
-  close(s.mbps.mean[1], ((1668542876 - 1668538871) * 512000) / 1e6 / (1.000059758 - 0.002636513), 1e-6);
-  close(s.peakTemp.c, 36.85, 1e-9);
+  // second 1: (10004005 - 10000000) data units over ~0.997 s
+  close(s.mbps.mean[1], ((10004005 - 10000000) * 512000) / 1e6 / (1.000059758 - 0.002636513), 1e-6);
+  close(s.peakTemp.c, 39.85, 1e-9);
   // bins of the same row moved ~2 GB/s; telemetry agrees within 15%
   const b = P.throughputSeries(series(BINS));
   const avgBins = b.mbps.mean.reduce((a, v) => a + v, 0) / b.mbps.mean.length;
@@ -102,13 +102,13 @@ test("view 1 on E18 telemetry: read row -> MB/s from data_units_read deltas, tem
 test("zones: profile tiers are used as given; labels read from→to MB/s at °C", () => {
   const s = P.throughputSeries(series(CSV));
   const tiers = [
-    { kind: "initial", start_s: 0, end_s: 2, start_gb: 0, mean_mbps: 350, median_mbps: 353.3, temp_start_c: 28 },
+    { kind: "initial", start_s: 0, end_s: 2, start_gb: 0, mean_mbps: 350, median_mbps: 353.3, temp_start_c: 31 },
     { kind: "step", start_s: 2, end_s: 3, start_gb: 0.738, mean_mbps: 384, median_mbps: 384.3 },
   ];
   const { zones, changes } = P.zonesAndChanges(s, { tiers });
   assert.equal(zones.length, 2);
   assert.equal(changes.length, 1);
-  assert.equal(changes[0].label, "353→384 MB/s at 28 °C", "temperature looked up from the series at the tier start");
+  assert.equal(changes[0].label, "353→384 MB/s at 31 °C", "temperature looked up from the series at the tier start");
   close(changes[0].gb, 0.738);
 });
 
@@ -126,13 +126,13 @@ test("view 2: 3D path uses GB × °C × MB/s and drops buckets missing any readi
   const segs = P.pathSegments(P.throughputSeries(series(CSV)));
   assert.equal(segs.length, 1);
   assert.deepEqual(segs[0].map((p) => p.z), [330.768, 375.787, 384.332]);
-  assert.ok(segs[0].every((p) => p.y === 28));
+  assert.ok(segs[0].every((p) => p.y === 31));
   const tel = P.pathSegments(P.throughputSeries(series(TEL)));
   assert.equal(tel.flat().length, 31, "first telemetry second has no MB/s");
   const bands = P.pathByTemperature(tel, 4);
   assert.equal(bands.length, 4);
-  close(bands[0].lo, 25.85, 1e-9);
-  close(bands[3].hi, 36.85, 1e-9);
+  close(bands[0].lo, 28.85, 1e-9);
+  close(bands[3].hi, 39.85, 1e-9);
 });
 
 test("view 3: density columns sum to 1, empty columns are null, full-detail samples land in one bin", () => {

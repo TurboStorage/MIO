@@ -194,6 +194,9 @@ if [ $# -ge 1 ]; then
   trap 'rm -rf "$tmp"' EXIT
   dpkg-deb -e "$deb" "$tmp/ctl" || bad "cannot read control data of $deb"
   need "package must depend on bpftrace" "$tmp/ctl/control" '^Depends:.*bpftrace'
+  need "package must name a maintainer with an address" "$tmp/ctl/control" '^Maintainer: .+ <[^<> ]+@[^<> ]+>$'
+  lack "package must have a long description" "$tmp/ctl/control" '^ \(none\)$'
+  need "package description must name the benchmark" "$tmp/ctl/control" '^Description: .*benchmark'
   check_scripts "$tmp/ctl" ""
   check_postrm "$tmp/ctl" ""
   dpkg-deb -c "$deb" > "$tmp/files" || bad "cannot list $deb"

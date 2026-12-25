@@ -403,7 +403,7 @@ export function configCard(c: DpConfig | null | undefined): CardLine[] {
     { label: "Sampling", value: ms(c.tick_ms) },
     { label: "Byte check", value: c.byte_check_every_bytes === undefined ? "default" : `every ${gb(c.byte_check_every_bytes)}, counter lag ${ms(c.byte_check_lag_ms)}` },
     { label: "Health read wait / drain / trim timeout", value: `${ms(c.health_wait_ms)} / ${ms(c.drain_ms)} / ${ms(c.retrim_timeout_ms)}` },
-    { label: "Heavy-write confirmed / system drive allowed", value: `${c.confirm_heavy_write ? "yes" : "no"} / ${c.allow_system_drive ? "yes" : "no"}` },
+    { label: "Heavy-write confirmed", value: c.confirm_heavy_write ? "yes" : "no" },
     { label: "Wear ledger", value: c.wear_ledger ?? "default (per drive serial)" },
   ];
 }

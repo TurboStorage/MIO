@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./flow.css";
 import type { FNode } from "../../../../types";
+import { csvCell } from "../../../../export/chartRows";
 import { buildSankey, layoutSankey, stepTween, type FlowModel } from "./sankeyData";
 import { categoricalPalette, fmtRate, isUnresolvedGroup, isUnresolvedProgramLabel, OTHER, UNRESOLVED_REASON } from "./shared";
 import { ChartExport } from "../../../ChartExport";
@@ -68,18 +69,44 @@ export function IoFlowSankey({ root, folders = 6, programs = 6 }: { root: FNode 
   const progIndex = new Map<string, number>();
   model.nodes.filter((n) => n.col === 0).forEach((n, i) => progIndex.set(n.id, i));
   const hovered = hover ? geo.links.find((l) => l.id === hover) : null;
+  const maxLinkBps = geo.links.reduce((m, l) => Math.max(m, l.bps), 0);
+  const colXs = [0, 1, 2].map((col) => {
+    const first = geo.nodes.find((n) => n.col === col);
+    return first ? first.x : null;
+  });
 
   return (
     <figure className="viz-flow-fig" aria-label="Process to folder to drive flow">
       <div className="cb-head">
         <figcaption className="viz-flow-cap">
-          <strong>Where the I/O goes</strong> <span className="viz-flow-unit">width = bytes/s, read and write strands</span>
+          <strong>Where the I/O goes</strong> <span className="viz-flow-unit">link width = bytes/s (max {fmtRate(maxLinkBps)})</span>
           <p className="viz-flow-take">{model.takeaway}</p>
         </figcaption>
-        <ChartExport />
+        <ChartExport
+          title="I/O flow sankey"
+          rows={() => ({
+            headers: ["Source", "Target", "Direction", "Throughput (B/s)"],
+            rows: model.links.map((l) => [
+              label.get(l.from) ?? l.from,
+              label.get(l.to) ?? l.to,
+              l.dir === "r" ? "read" : "write",
+              csvCell(l.bps),
+            ]),
+          })}
+        />
       </div>
+      <ul className="viz-flow-legend" aria-label="Flow legend">
+        <li><i style={{ background: "var(--read)" }} />Read strand</li>
+        <li><i style={{ background: "var(--write)" }} />Write strand</li>
+        <li><i style={{ background: "var(--muted)" }} />Other / unattributed</li>
+        <li className="viz-flow-unit">Scale: thickest link = {fmtRate(maxLinkBps)}</li>
+      </ul>
       <div ref={boxRef} className="viz-flow-box" style={{ position: "relative" }}>
-        <svg ref={svgRef} className="viz-flow-sankey" style={{ minWidth: drawW }} viewBox={`0 0 ${drawW} ${geo.height}`} width="100%" role="img" aria-label="Storage I/O flow from sources to drives; the table below gives the same values" aria-describedby="viz-flow-sankey-text">
+        <svg ref={svgRef} className="viz-flow-sankey" viewBox={`0 0 ${drawW} ${geo.height + 24}`} width="100%" role="img" aria-label="Storage I/O flow from sources to drives; the table below gives the same values" aria-describedby="viz-flow-sankey-text">
+          {colXs[0] != null && <text x={colXs[0]} y={14} textAnchor="end" className="viz-flow-axis" fontWeight={600}>Programs</text>}
+          {colXs[1] != null && <text x={colXs[1] + 6} y={14} textAnchor="middle" className="viz-flow-axis" fontWeight={600}>Folders</text>}
+          {colXs[2] != null && <text x={colXs[2] + 18} y={14} textAnchor="start" className="viz-flow-axis" fontWeight={600}>Drives</text>}
+          <g transform="translate(0, 20)">
           {geo.links.map((l) => (
             <path
               key={l.id}
@@ -118,6 +145,7 @@ export function IoFlowSankey({ root, folders = 6, programs = 6 }: { root: FNode 
               </text>
             </g>
           ))}
+          </g>
         </svg>
         {hovered && (
           <div className="viz-flow-tip" role="status">

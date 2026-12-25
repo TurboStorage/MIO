@@ -6,6 +6,7 @@ import Plot3D, { type Plot3DAxis, type Plot3DMark } from "./Plot3D";
 import { buildCpuPoints, buildRidges, fmtUsAxis, ridgeColors } from "../resultCharts";
 import { formatNumber } from "../plot3dMath";
 import { ChartExport } from "./ChartExport";
+import { benchResultsSummaryRows } from "../export/chartRows";
 
 type Kind = "ridges" | "cpu";
 const n0 = (v: number) => Math.round(v).toLocaleString();
@@ -17,7 +18,7 @@ const THEME_VARS: [string, string][] = [
   ["--accent", "#e3b45a"],
   ["--mix", "#8cb2d2"],
   ["--ok", "#34d399"],
-  ["--del", "#fb7185"],
+  ["--del", "#ff895b"],
 ];
 function themePalette(): string[] {
   const cs = getComputedStyle(document.documentElement);
@@ -33,7 +34,10 @@ export default function ResultCharts({ results, runLabel, selectedIndex, onSelec
   const [kind, setKind] = useState<Kind>("ridges");
   return (
     <section aria-label={`3D charts for ${runLabel}`}>
-      <div className="cb-head"><div className="dk-sub">Charts · {runLabel}</div><ChartExport /></div>
+      <div className="cb-head"><div className="dk-sub">Charts · {runLabel}</div><ChartExport
+        title={`3D charts · ${runLabel} (${kind})`}
+        rows={() => benchResultsSummaryRows(results, { runLabel, view: kind })}
+      /></div>
       <div role="group" aria-label="Choose 3D chart" style={{ display: "flex", gap: "var(--sp-2)", flexWrap: "wrap", margin: "var(--sp-2) 0" }}>
         <button type="button" className={`btn ${kind === "ridges" ? "primary" : ""}`} aria-pressed={kind === "ridges"} aria-controls="result-3d-chart" onClick={() => setKind("ridges")}>
           Latency histogram per test (3D ridges)
